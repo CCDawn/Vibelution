@@ -7,6 +7,7 @@ import { useSearchParams } from "react-router-dom";
 import {
   getLauncherBranchInstances,
   getLauncherState,
+  hasLauncherIpcBridge,
   hasLauncherStateBridge,
   hasLauncherStateRefreshBridge,
   onLauncherStateChanged,
@@ -1606,16 +1607,18 @@ export function LauncherToolsRoute() {
     && selectedBranch.kind !== "local_branch",
   );
   const selectedAlive = Boolean(selectedBranch?.alive);
+  const canMaintainProject = hasLauncherIpcBridge();
+  const maintenanceVisible = routeSection === "maintenance" && Boolean(statusQuery.data && !statusQuery.isError);
   const developerNoiseQuery = useQuery({
     queryKey: queryKeys.launcherDeveloperNoiseOverview(),
     queryFn: getLauncherDeveloperNoiseOverview,
-    enabled: Boolean(statusQuery.data && !statusQuery.isError),
+    enabled: maintenanceVisible && maintenanceTab === "sandbox",
     refetchInterval: false,
   });
   const maintenanceSummaryQuery = useQuery({
     queryKey: queryKeys.launcherMaintenanceSummary(),
     queryFn: getLauncherMaintenanceSummary,
-    enabled: Boolean(statusQuery.data && !statusQuery.isError),
+    enabled: maintenanceVisible && maintenanceTab === "project" && canMaintainProject,
     refetchInterval: false,
   });
   const runInstanceLifecycle = (instanceId: string, operation: LauncherOperation) => {
@@ -2830,7 +2833,11 @@ export function LauncherToolsRoute() {
                   tabIndex={0}
                   hidden={maintenanceTab !== "project"}
                 >
-                  <Suspense fallback={<VStateSurface className={styles.notice} tone="loading" title={copy.loading} skeletonLines={2} />}>
+                  {!canMaintainProject ? (
+                    <VStateSurface tone="unavailable" title={uiLang === "zh" ? "项目维护需要桌面启动器" : "Desktop Launcher required"}>
+                      {uiLang === "zh" ? "请从系统托盘打开启动器，选择「设置 → 维护」查看清单和预览清理范围。" : "Open Launcher from the system tray, then choose Settings → Maintenance to review what will be cleaned up."}
+                    </VStateSurface>
+                  ) : <Suspense fallback={<VStateSurface className={styles.notice} tone="loading" title={copy.loading} skeletonLines={2} />}>
                     <LauncherProjectMaintenancePanel
                       copy={copy}
                       summary={maintenanceSummaryQuery.isError || statusQuery.isError ? undefined : maintenanceSummaryQuery.data}
@@ -2848,7 +2855,7 @@ export function LauncherToolsRoute() {
                       onPreview={previewMaintenancePlan}
                       onApply={applyMaintenancePlan}
                     />
-                  </Suspense>
+                  </Suspense>}
                 </div>
                 <div
                   className={styles.toolsTabPanel}

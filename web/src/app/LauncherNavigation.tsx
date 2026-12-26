@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowDownRight, ArrowUpCircle, Folder, MessageCircle, Plug, Settings2, Wrench } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { LauncherBranchInstance } from "../api/launcher";
-import { returnLauncherToDesktop } from "../api/launcher";
+import { hasLauncherIpcBridge, returnLauncherToDesktop } from "../api/launcher";
 import { VButton, VDropdownMenu, VRouteLinkButton } from "../components/vui";
 import { launcherAssistantPanelPath } from "./launcherNavigationModel";
 import styles from "./LauncherNavigation.styles";
@@ -42,7 +42,8 @@ export function LauncherNavigation({ lang, onNavigate, taskContent, updateAvaila
       <VDropdownMenu side="top" align="start" aria-label={lang === "zh" ? "设置" : "Settings"}
       trigger={<VButton variant="ghost" className={styles.returnButton} aria-current={!assistant && selected !== "branches" && !(selected === "updates" && (updateAvailable || updateFailed)) ? "page" : undefined} icon={<Settings2 size={16} aria-hidden="true" />}>{lang === "zh" ? "设置" : "Settings"}</VButton>}
       items={settingsEntries.map(({ id, zh, en, to, Icon }) => ({ id, label: lang === "zh" ? zh : en, icon: <Icon size={16} />, onSelect: () => { onNavigate?.(); navigate(to); } }))} />
-      <VButton variant="ghost" className={styles.returnButton} icon={<ArrowDownRight size={16}/>} isPending={returning} onClick={() => void returnToDesktop()}>{lang === "zh" ? "回到桌面" : "Return to desktop"}</VButton>
+      {hasLauncherIpcBridge() ? <VButton variant="ghost" className={styles.returnButton} icon={<ArrowDownRight size={16}/>} isPending={returning} onClick={() => void returnToDesktop()}>{lang === "zh" ? "回到桌面" : "Return to desktop"}</VButton>
+        : <VRouteLinkButton to="/" chrome="shell-nav" className={styles.link} onClick={onNavigate}>{lang === "zh" ? "返回工作台" : "Back to Workbench"}</VRouteLinkButton>}
       {error ? <p className={styles.error} role="alert">{error}</p> : null}
     </div>
   </nav>;

@@ -1555,6 +1555,110 @@ describe("Electron window provider state", () => {
     });
   });
 
+  it.each([
+    ["http://127.0.0.1:8765/launcher", "http://127.0.0.1:8765/launcher/model-connection"],
+    ["vibelution-launcher://launcher/launcher/assistant", "vibelution-launcher://launcher/launcher/model-connection"],
+  ])("creates a new Launcher directly on the fixed model-connection page for %s", async (baseUrl, expectedUrl) => {
+    const create = vi.fn((url: string) => new FakeWindow(7, url, 7070));
+    const provider = new ElectronWindowProvider(desktopPaths, baseUrl, "http://127.0.0.1:8000", {
+      createLauncherWindow: create,
+      createWorkbenchWindow: url => new FakeWindow(42, url, 4242),
+    });
+    const state = await provider.openLauncherModelConnection();
+    expect(create).toHaveBeenCalledExactlyOnceWith(expectedUrl, desktopPaths);
+    expect(state).toMatchObject({ role: "launcher", open: true, focused: true, url: expectedUrl });
+  });
+
+  it("reuses the launcher for model settings, avoids duplicate navigation, and keeps ordinary open on the current route", async () => {
+    const launcher = new FakeWindow(7, "http://127.0.0.1:8765/launcher", 7070);
+    const create = vi.fn((_url: string) => launcher);
+    const provider = new ElectronWindowProvider(desktopPaths, "http://127.0.0.1:8765/launcher", "http://127.0.0.1:8000", {
+      createLauncherWindow: create,
+      createWorkbenchWindow: url => new FakeWindow(42, url, 4242),
+    });
+    await provider.openLauncher();
+    expect(launcher.loadedUrls).toEqual([]);
+    const model = await provider.openLauncherModelConnection();
+    expect(launcher.loadedUrls).toEqual(["http://127.0.0.1:8765/launcher/model-connection"]);
+    expect(model.url).toBe("http://127.0.0.1:8765/launcher/model-connection");
+    await provider.openLauncherModelConnection();
+    expect(launcher.loadedUrls).toHaveLength(1);
+    const ordinary = await provider.openLauncher();
+    expect(launcher.loadedUrls).toHaveLength(1);
+    expect(ordinary.url).toBe("http://127.0.0.1:8765/launcher/model-connection");
+    expect(launcher.showCount).toBe(4);
+    expect(launcher.focusCount).toBe(4);
+    expect(create).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1:8765/launcher", desktopPaths);
+  });
+
+  it("navigates an adopted launcher to model settings without touching the resident assistant", async () => {
+    const pet = new FakeWindow(7, "vibelution-launcher://launcher/launcher-assistant", 7070);
+    const launcher = new FakeWindow(8, "vibelution-launcher://launcher/launcher/projects", 8080);
+    const create = vi.fn((url: string) => new FakeWindow(9, url, 9090));
+    const provider = new ElectronWindowProvider(desktopPaths, "vibelution-launcher://launcher/launcher/assistant", "http://127.0.0.1:8000", {
+      createLauncherWindow: create,
+      createWorkbenchWindow: url => new FakeWindow(42, url, 4242),
+      listLauncherWindows: () => [pet, launcher],
+    });
+    const state = await provider.openLauncherModelConnection();
+    expect(state.windowId).toBe(8);
+    expect(launcher.loadedUrls).toEqual(["vibelution-launcher://launcher/launcher/model-connection"]);
+    expect(create).not.toHaveBeenCalled();
+    expect(pet.loadedUrls).toEqual([]);
+    expect(pet.showCount).toBe(0);
+    expect(pet.focusCount).toBe(0);
+    expect(pet.destroyCount).toBe(0);
+  });
+
+  it("serializes mixed Launcher opens so a normal request does not consume the model destination", async () => {
+    const windows: FakeWindow[] = [];
+    const create = vi.fn((url: string) => {
+      const window = new FakeWindow(7, url, 7070);
+      windows.push(window);
+      return window;
+    });
+    const provider = new ElectronWindowProvider(desktopPaths, "http://127.0.0.1:8765/launcher", "http://127.0.0.1:8000", {
+      createLauncherWindow: create,
+      createWorkbenchWindow: url => new FakeWindow(42, url, 4242),
+    });
+    const ordinary = provider.openLauncher();
+    const model = provider.openLauncherModelConnection();
+    const [ordinaryState, modelState] = await Promise.all([ordinary, model]);
+    expect(create).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1:8765/launcher", desktopPaths);
+    expect(windows[0].loadedUrls).toEqual(["http://127.0.0.1:8765/launcher/model-connection"]);
+    expect(ordinaryState.url).toBe("http://127.0.0.1:8765/launcher");
+    expect(modelState.url).toBe("http://127.0.0.1:8765/launcher/model-connection");
+  });
+
+  it("queues a normal open behind a pending model navigation and recovers after navigation failure", async () => {
+    const launcher = new FakeWindow(7, "http://127.0.0.1:8765/launcher", 7070);
+    const originalLoad = launcher.loadURL.bind(launcher);
+    let failNext = true;
+    let release!: () => void;
+    let hold = false;
+    launcher.loadURL = async url => {
+      if (failNext) { failNext = false; throw new Error("navigation failed"); }
+      if (hold) await new Promise<void>(resolve => { release = resolve; });
+      await originalLoad(url);
+    };
+    const provider = new ElectronWindowProvider(desktopPaths, "http://127.0.0.1:8765/launcher", "http://127.0.0.1:8000", {
+      createLauncherWindow: () => launcher,
+      createWorkbenchWindow: url => new FakeWindow(42, url, 4242),
+    });
+    await provider.openLauncher();
+    const failedModel = provider.openLauncherModelConnection();
+    const queuedNormal = provider.openLauncher();
+    await expect(failedModel).rejects.toThrow("navigation failed");
+    await expect(queuedNormal).resolves.toMatchObject({ url: "http://127.0.0.1:8765/launcher" });
+    hold = true;
+    const retriedModel = provider.openLauncherModelConnection();
+    const heldNormal = provider.openLauncher();
+    release();
+    await expect(retriedModel).resolves.toMatchObject({ url: "http://127.0.0.1:8765/launcher/model-connection" });
+    await expect(heldNormal).resolves.toMatchObject({ url: "http://127.0.0.1:8765/launcher/model-connection" });
+    expect(launcher.loadedUrls).toEqual(["http://127.0.0.1:8765/launcher/model-connection"]);
+  });
+
   it("refreshLauncherIfReleaseChanged reloads an open window without reopening it", async () => {
     const launcherWindow = new FakeWindow(7, "http://127.0.0.1:8765/launcher", 7070);
     let version = "C:/repo/web/.vibelution-builds/release-a";

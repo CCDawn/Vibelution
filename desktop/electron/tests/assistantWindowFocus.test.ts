@@ -10,6 +10,7 @@ vi.mock("../src/paths.js", () => ({
 }));
 
 import { AssistantWindow } from "../src/assistant/assistantWindow.js";
+import { LAUNCHER_ASSISTANT_URL } from "../src/assistant/assistantBridge.js";
 import type { AssistantHost } from "../src/assistant/assistantHost.js";
 import type { DesktopPaths } from "../src/paths.js";
 
@@ -60,5 +61,26 @@ describe("assistant float narrow focus verb", () => {
     await expect(assistant.focus()).resolves.toBe(false);
     expect(window.show).not.toHaveBeenCalled();
     expect(window.focus).not.toHaveBeenCalled();
+  });
+});
+
+describe("assistant float launcher entry", () => {
+  it("forwards the closed model-connection action to its main-owned callback", async () => {
+    const openLauncher = vi.fn(async () => ({ opened: true }));
+    const openLauncherModelConnection = vi.fn(async () => ({ opened: true }));
+    const mainFrame = { url: LAUNCHER_ASSISTANT_URL };
+    const contents = { mainFrame, isDestroyed: () => false };
+    const window = { ...floatWindow(), webContents: contents };
+    const assistant = new AssistantWindow({} as DesktopPaths, {} as AssistantHost,
+      () => false, openLauncher, openLauncherModelConnection);
+    (assistant as unknown as { window: unknown }).window = window;
+    const event = { sender: contents, senderFrame: mainFrame };
+    await expect(assistant.invoke(event, { operation: "openLauncherModelConnection" }))
+      .resolves.toEqual({ opened: true });
+    expect(openLauncherModelConnection).toHaveBeenCalledExactlyOnceWith();
+    expect(openLauncher).not.toHaveBeenCalled();
+    await expect(assistant.invoke(event, { operation: "openLauncher" })).resolves.toEqual({ opened: true });
+    expect(openLauncher).toHaveBeenCalledExactlyOnceWith();
+    expect(openLauncherModelConnection).toHaveBeenCalledTimes(1);
   });
 });

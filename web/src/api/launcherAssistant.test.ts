@@ -8,7 +8,8 @@ import {
   previewLauncherDispatchApproval, decideLauncherDispatchApproval, declineLauncherDispatchSummary,
   stopLauncherAssistantTurn, continueLauncherAssistantTurn, switchLauncherAssistantHead,
   regenerateLauncherAssistantMessage, guideLauncherAssistantTurn,
-  getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherFromAssistant,
+  getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherFromAssistant, openLauncherModelConnectionFromAssistant,
+  LauncherAssistantBridgeUnavailableError,
   subscribeLauncherAssistantSessionEvent,
   uploadLauncherUserSecret,
   setLauncherManagementPermissionPreset,
@@ -494,6 +495,29 @@ describe("Launcher window entry", () => {
   it.each([{}, { opened: "true" }, { opened: true, path: "private" }])("rejects an unknown window result", async result => {
     vi.stubGlobal("vibelutionLauncherAssistant", { invoke: vi.fn().mockResolvedValue(result) });
     await expect(openLauncherFromAssistant()).rejects.toThrow("Launcher");
+  });
+  it("navigates through the closed parameterless model-connection verb only", async () => {
+    const invoke = vi.fn().mockResolvedValueOnce({ opened: true }).mockResolvedValueOnce({ opened: false });
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    await expect(openLauncherModelConnectionFromAssistant()).resolves.toBe(true);
+    await expect(openLauncherModelConnectionFromAssistant()).resolves.toBe(false);
+    expect(invoke.mock.calls).toEqual([
+      [{ operation: "openLauncherModelConnection" }],
+      [{ operation: "openLauncherModelConnection" }],
+    ]);
+  });
+  it.each([{}, { opened: "true" }, { opened: true, path: "/launcher/model-connection" }])(
+    "rejects a malformed model-connection receipt %j", async result => {
+      vi.stubGlobal("vibelutionLauncherAssistant", { invoke: vi.fn().mockResolvedValue(result) });
+      await expect(openLauncherModelConnectionFromAssistant()).rejects.toThrow("Launcher");
+    });
+  it("marks a missing desktop bridge structurally and never falls back to HTTP", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("vibelutionLauncherAssistant", undefined);
+    vi.stubGlobal("fetch", fetch);
+    await expect(openLauncherModelConnectionFromAssistant()).rejects.toBeInstanceOf(LauncherAssistantBridgeUnavailableError);
+    await expect(getLauncherAssistantStatus()).rejects.toMatchObject({ name: "ASSISTANT_BRIDGE_UNAVAILABLE" });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });
 

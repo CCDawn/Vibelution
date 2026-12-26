@@ -25,6 +25,7 @@ from .runtime_scene_service import record_runtime_scene_event
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_VERSION = 1
 CONFIRMATION_PHRASE = "硬删除记忆"
+COMPACT_CONFIRMATION_PHRASE = "释放闲置空间"
 PREVIEW_TOKEN_TTL_SECONDS = 300
 MAX_ACTIVE_PREVIEW_TOKENS = 512
 MEMORY_DB_TABLES = ("LongTermMemory", "TaskLog", "ErrorArchive", "CodebaseKnowledge")
@@ -101,25 +102,31 @@ _CLEANUP_OPERATION_LOCK = threading.RLock()
 _PREVIEW_GRANTS: dict[str, CleanupPreviewGrant] = {}
 
 
+def _requires_hard_delete(targets: list[CleanupTarget]) -> bool:
+    # A mixed request must retain the stronger confirmation, including for non-UI clients.
+    return any(target.target_type != "sqlite_database_compact" for target in targets)
+
+
 def preview_memory_cleanup(targets: list[dict[str, Any]] | tuple[dict[str, Any], ...]) -> dict[str, Any]:
-    """Return a hard-delete preview for selected memory cleanup targets."""
+    """Preview cleanup and return the exact confirmation required for these targets."""
 
     started_at = time.perf_counter()
     with _CLEANUP_OPERATION_LOCK:
         normalized_targets = _normalize_targets(targets)
+        hard_delete = _requires_hard_delete(normalized_targets)
         target_previews = [_preview_target(target) for target in normalized_targets]
         preview_token, preview_expires_at = _issue_preview_grant(normalized_targets, target_previews)
     totals = _sum_target_totals(target_previews)
     payload = {
         "schemaVersion": SCHEMA_VERSION,
-        "mode": "hard_delete_memory_cleanup_preview",
-        "hardDelete": True,
-        "confirmationPhrase": CONFIRMATION_PHRASE,
+        "mode": "hard_delete_memory_cleanup_preview" if hard_delete else "memory_compact_preview",
+        "hardDelete": hard_delete,
+        "confirmationPhrase": CONFIRMATION_PHRASE if hard_delete else COMPACT_CONFIRMATION_PHRASE,
         "previewToken": preview_token,
         "previewExpiresAt": preview_expires_at,
         "targets": target_previews,
         "totals": totals,
-        "operatingBoundary": _operating_boundary(),
+        "operatingBoundary": _operating_boundary(hard_delete),
         "generatedAt": team_knowledge_service.utc_now_iso(),
         "elapsedMs": round((time.perf_counter() - started_at) * 1000, 1),
     }
@@ -133,13 +140,15 @@ def execute_memory_cleanup(
     confirmation_phrase: str = "",
     preview_token: str = "",
 ) -> dict[str, Any]:
-    """Hard-delete selected memory cleanup targets after exact confirmation."""
+    """Execute only the previewed operation after target-specific confirmation."""
 
-    if str(confirmation_phrase or "").strip() != CONFIRMATION_PHRASE:
-        raise MemoryCleanupError(f'Confirmation phrase must be "{CONFIRMATION_PHRASE}".')
     started_at = time.perf_counter()
     with _CLEANUP_OPERATION_LOCK:
         normalized_targets = _normalize_targets(targets)
+        hard_delete = _requires_hard_delete(normalized_targets)
+        expected = CONFIRMATION_PHRASE if hard_delete else COMPACT_CONFIRMATION_PHRASE
+        if str(confirmation_phrase or "").strip() != expected:
+            raise MemoryCleanupError(f'Confirmation phrase must be "{expected}".')
         grant = _consume_preview_grant(preview_token, normalized_targets)
         current_previews = [_preview_target(target) for target in normalized_targets]
         if _snapshot_digest(normalized_targets, current_previews) != grant.snapshot_digest:
@@ -152,13 +161,13 @@ def execute_memory_cleanup(
     outcome = _execution_outcome(totals)
     payload = {
         "schemaVersion": SCHEMA_VERSION,
-        "mode": "hard_delete_memory_cleanup_execute",
-        "hardDelete": True,
-        "confirmationPhrase": CONFIRMATION_PHRASE,
+        "mode": "hard_delete_memory_cleanup_execute" if hard_delete else "memory_compact_execute",
+        "hardDelete": hard_delete,
+        "confirmationPhrase": CONFIRMATION_PHRASE if hard_delete else COMPACT_CONFIRMATION_PHRASE,
         "outcome": outcome,
         "targets": results,
         "totals": totals,
-        "operatingBoundary": _operating_boundary(),
+        "operatingBoundary": _operating_boundary(hard_delete),
         "generatedAt": team_knowledge_service.utc_now_iso(),
         "elapsedMs": round((time.perf_counter() - started_at) * 1000, 1),
     }
@@ -951,9 +960,9 @@ def _warnings_for_target(target: CleanupTarget) -> list[str]:
     return []
 
 
-def _operating_boundary() -> dict[str, bool | str]:
+def _operating_boundary(hard_delete: bool) -> dict[str, bool | str]:
     return {
-        "hardDelete": True,
+        "hardDelete": hard_delete,
         "noBackup": True,
         "projectMemoryProtected": True,
         "centralSourcesDeletedByKnowledgeBaseTarget": False,
@@ -1072,7 +1081,7 @@ def _append_cleanup_audit(payload: dict[str, Any]) -> None:
         "schemaVersion": SCHEMA_VERSION,
         "event": "memory.cleanup.executed",
         "createdAt": team_knowledge_service.utc_now_iso(),
-        "hardDelete": True,
+        "hardDelete": payload["hardDelete"],
         "totals": payload.get("totals") or {},
         "targets": [
             {
@@ -1105,7 +1114,7 @@ def _record_cleanup_event(event_code: str, payload: dict[str, Any], *, outcome: 
                 "targetCount": int((payload.get("totals") or {}).get("targetCount") or 0),
                 "fileCount": int((payload.get("totals") or {}).get("fileCount") or 0),
                 "rowCount": int((payload.get("totals") or {}).get("rowCount") or 0),
-                "hardDelete": True,
+                "hardDelete": payload["hardDelete"],
             },
             lifecycle=True,
         )

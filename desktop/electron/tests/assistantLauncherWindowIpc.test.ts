@@ -48,8 +48,9 @@ describe("assistant Launcher window IPC", () => {
     const declarations = ast.statements.filter(node => ts.isFunctionDeclaration(node)
       && ["standaloneAssistantLauncherProvider", "requestOpenLauncherFromAssistant"].includes(node.name?.text ?? ""));
     const openLauncher = vi.fn(async () => undefined);
+    const openLauncherModelConnection = vi.fn(async () => undefined);
     const hideFloat = vi.fn();
-    const create = vi.fn(function () { return { openLauncher }; });
+    const create = vi.fn(function () { return { openLauncher, openLauncherModelConnection }; });
     const context: Record<string, any> = {
       assistantLauncherEntry: null, assistantLauncherWindowProvider: null, windowProvider: null,
       shutdownApproved: false, launcherAssistantWindow: { hideFloat }, createAssistantLauncherEntry,
@@ -64,7 +65,35 @@ describe("assistant Launcher window IPC", () => {
     await expect(open()).resolves.toMatchObject({ opened: true });
     expect(create).toHaveBeenCalledOnce();
     expect(openLauncher).toHaveBeenCalledTimes(2);
+    expect(openLauncherModelConnection).not.toHaveBeenCalled();
     expect(hideFloat).toHaveBeenCalledTimes(2);
+  });
+  it("routes the fixed model-connection request through the same standalone Launcher provider", async () => {
+    const declarations = ast.statements.filter(node => ts.isFunctionDeclaration(node)
+      && ["standaloneAssistantLauncherProvider", "requestOpenLauncherFromAssistant"].includes(node.name?.text ?? ""));
+    const openLauncher = vi.fn(async () => undefined);
+    const openLauncherModelConnection = vi.fn(async () => undefined);
+    const hideFloat = vi.fn();
+    const create = vi.fn(function () { return { openLauncher, openLauncherModelConnection }; });
+    const context: Record<string, any> = {
+      assistantLauncherEntry: null, assistantLauncherWindowProvider: null, windowProvider: null,
+      shutdownApproved: false, launcherAssistantWindow: { hideFloat }, createAssistantLauncherEntry,
+      desktopEnvironment: () => ({}), resolveDesktopBundleRoot: () => "bundle", app: { getPath: () => "user" },
+      process: { resourcesPath: "resources" }, ElectronWindowProvider: create,
+      resolveLauncherWindowUrl: () => "vibelution-launcher://launcher/launcher/assistant", createLauncherWindow: vi.fn(),
+      BrowserWindow: { getAllWindows: () => [] }, isLauncherControlSender: () => false,
+    };
+    const code = declarations.map(node => node.getFullText(ast)).join("\n").replaceAll("import.meta.url", '"file:///main.js"');
+    const open = runInNewContext(`${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}\nrequestOpenLauncherFromAssistant`, context);
+    await expect(open("modelConnection")).resolves.toEqual({ opened: true });
+    expect(openLauncherModelConnection).toHaveBeenCalledOnce();
+    expect(openLauncher).not.toHaveBeenCalled();
+    expect(hideFloat).toHaveBeenCalledOnce();
+  });
+  it("forwards the closed model-connection verb from the registered Launcher window", async () => {
+    const f = handlers();
+    await expect(f.callbacks.get("assistant")!(f.event, { operation: "openLauncherModelConnection" })).resolves.toBeUndefined();
+    expect(f.context.requestOpenLauncherFromAssistant).toHaveBeenCalledExactlyOnceWith("modelConnection");
   });
   it("returns to the desktop only for the registered main frame", () => {
     const f = handlers(); const invoke = f.callbacks.get("return")!;

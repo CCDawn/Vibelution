@@ -21,6 +21,13 @@ export function isLauncherUpdateAvailable(freshness: LauncherFreshness | undefin
   return Boolean(freshness && (freshness.current === false || freshness.shellStale || freshness.updateAvailable));
 }
 
+/** Only a complete native read can supersede a failed attempt. */
+export function isLauncherBuildCurrent(freshness: LauncherFreshness | undefined): boolean {
+  return freshness?.current === true && freshness.availableBuildState === "ready"
+    && Boolean(freshness.runningBuild?.id && freshness.runningBuild.id === freshness.availableBuild?.id)
+    && !isLauncherUpdateAvailable(freshness) && !freshness.refreshError && !freshness.updateInProgress;
+}
+
 /**
  * Shell replacement also reloads the project; prefer it only when the desktop
  * shell itself or the backend source is behind. A release that differs only in

@@ -28,6 +28,7 @@ const DETAIL = { id: "s", agentId: "a", status: "ready", messages: [] };
 let root: Root | undefined;
 let container: HTMLDivElement;
 let invoke: ReturnType<typeof vi.fn>;
+let forbiddenFetch: ReturnType<typeof vi.fn>;
 afterEach(async () => {
   await act(async () => root?.unmount()); root = undefined;
   container?.remove(); conversation = undefined;
@@ -42,9 +43,11 @@ async function settle() {
 async function renderRoute(options: {
   embedded?: boolean;
   status?: () => Promise<unknown>;
+  missingBridge?: boolean;
 } = {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("HTTP is forbidden in this window"); }));
+  forbiddenFetch = vi.fn(() => { throw new Error("HTTP is forbidden in this window"); });
+  vi.stubGlobal("fetch", forbiddenFetch);
   invoke = vi.fn(async (request: Record<string, unknown>) => {
     switch (request.operation) {
       case "status": return options.status ? options.status() : STATUS;
@@ -53,10 +56,11 @@ async function renderRoute(options: {
       case "approvals": return [];
       case "dispatches": return { dispatches: [] };
       case "operatorAsset": return { schemaVersion: 1, kind: request.kind, image: null, readability: "standard" };
+      case "openLauncher": return { opened: true };
       default: throw new Error("unexpected_operation");
     }
   });
-  vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+  vi.stubGlobal("vibelutionLauncherAssistant", options.missingBridge ? undefined : { invoke });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   const page = options.embedded === false
@@ -171,5 +175,141 @@ describe("Launcher assistant backend wait", () => {
     await settle(); await settle();
     expect(container.querySelector('[data-launcher-assistant-waiting="lifecycle-closing"]')).toBeNull();
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+  });
+
+  it("stops the never-succeeded cold boot at 30 seconds with an honest next step and manual retry", async () => {
+    vi.useFakeTimers();
+    await renderRoute({ status: async () => { throw new Error("backend unreachable"); } });
+    expect(container.querySelector('[data-launcher-assistant-waiting="backend"]')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    await settle();
+    const unavailable = container.querySelector('[data-launcher-assistant-waiting="backend-unavailable"]');
+    expect(unavailable?.getAttribute("data-tone")).toBe("unavailable");
+    expect(unavailable?.textContent).toContain("工作台后端暂未响应");
+    expect(unavailable?.textContent).toContain("自动等待已结束");
+    expect(unavailable?.textContent).toContain("backend unreachable");
+    expect(unavailable?.querySelector("button")?.textContent).toContain("重试");
+    // Once the bounded window is spent, automatic probing stops.
+    const reads = statusCalls();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await settle();
+    expect(statusCalls()).toBe(reads);
+  });
+
+  it("bounds a status read that never settles and lets manual retry replace it", async () => {
+    vi.useFakeTimers();
+    let resolveStale!: (value: unknown) => void;
+    let reads = 0;
+    await renderRoute({ status: () => {
+      reads += 1;
+      if (reads === 1) return new Promise(resolve => { resolveStale = resolve; });
+      return Promise.resolve(STATUS);
+    } });
+    expect(statusCalls()).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    await settle();
+    const unavailable = container.querySelector('[data-launcher-assistant-waiting="backend-unavailable"]');
+    expect(unavailable?.textContent).toContain("工作台后端暂未响应");
+    const retry = unavailable?.querySelector<HTMLButtonElement>("button");
+    expect(retry).toBeTruthy();
+    await act(async () => { retry?.click(); });
+    await settle(); await settle();
+    expect(statusCalls()).toBe(2);
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+    // A late answer from the replaced read cannot push the page backwards.
+    await act(async () => { resolveStale(STATUS); await Promise.resolve(); });
+    await settle();
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+  });
+
+  it("performs a real manual retry, exposes its pending state, and restarts the bounded window on failure", async () => {
+    vi.useFakeTimers();
+    let holdRetry = false;
+    let retryFailed = false;
+    let failRetry!: (error: Error) => void;
+    let recovered = false;
+    await renderRoute({ status: async () => {
+      if (holdRetry) {
+        holdRetry = false;
+        return await new Promise((_resolve, reject) => { failRetry = reject; });
+      }
+      if (!recovered) throw new Error(retryFailed ? "still unavailable" : "backend unreachable");
+      return STATUS;
+    } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    await settle();
+    const surface = container.querySelector('[data-launcher-assistant-waiting="backend-unavailable"]')!;
+    const button = surface.querySelector<HTMLButtonElement>("button")!;
+    const reads = statusCalls();
+    holdRetry = true;
+    await act(async () => { button.click(); });
+    expect(statusCalls()).toBe(reads + 1);
+    const retrying = container.querySelector('[data-launcher-assistant-waiting="backend-unavailable"]');
+    expect(retrying?.getAttribute("data-launcher-assistant-retrying")).toBe("true");
+    expect(retrying?.getAttribute("aria-busy")).toBe("true");
+    expect(retrying?.textContent).toContain("正在重试");
+    expect(retrying?.querySelector("button")?.hasAttribute("disabled")).toBe(true);
+    retryFailed = true;
+    await act(async () => { failRetry(new Error("still unavailable")); await Promise.resolve(); });
+    await settle();
+    // The failed manual read resets the bounded wait instead of pretending it recovered.
+    expect(container.querySelector('[data-launcher-assistant-waiting="backend"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeNull();
+    recovered = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
+    await settle(); await settle();
+    expect(container.querySelector('[data-launcher-assistant-waiting]')).toBeNull();
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+  });
+
+  it("shows an explicit host failure immediately without claiming the backend is still starting", async () => {
+    vi.useFakeTimers();
+    await renderRoute({ status: async () => { throw new Error("ASSISTANT_HOST_UNAVAILABLE"); } });
+    const surface = container.querySelector('[data-launcher-assistant-waiting="host-unavailable"]');
+    expect(surface?.getAttribute("data-tone")).toBe("unavailable");
+    expect(surface?.textContent).toContain("个人助理后端不可用");
+    expect(surface?.textContent).toContain("ASSISTANT_HOST_UNAVAILABLE");
+    expect(surface?.textContent).not.toContain("正在等待工作台后端启动");
+    expect(surface?.querySelector("button")?.textContent).toContain("重试");
+    const reads = statusCalls();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await settle();
+    expect(statusCalls()).toBe(reads);
+  });
+
+  it("explains the missing desktop bridge immediately and never polls or falls back to HTTP", async () => {
+    vi.useFakeTimers();
+    await renderRoute({ missingBridge: true });
+    const surface = container.querySelector('[data-launcher-assistant-waiting="bridge-unavailable"]');
+    expect(surface?.getAttribute("data-tone")).toBe("unavailable");
+    expect(surface?.textContent).toContain("请在 Vibelution 桌面应用中打开助理");
+    expect(surface?.textContent).toContain("进入 Launcher 的助理页面");
+    expect(surface?.textContent).not.toContain("正在等待工作台后端启动");
+    const initialFetchCalls = forbiddenFetch.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await settle();
+    expect(statusCalls()).toBe(0);
+    expect(forbiddenFetch).toHaveBeenCalledTimes(initialFetchCalls);
+  });
+
+  it("keeps the collapsed float honest when the bounded backend wait expires", async () => {
+    vi.useFakeTimers();
+    await renderRoute({ embedded: false, status: async () => { throw new Error("backend unreachable"); } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    await settle();
+    const pet = container.querySelector('[data-vui-domain-recipe="launcher-assistant"][data-expanded="false"]');
+    expect(pet?.getAttribute("data-waiting")).toBe("backend-unavailable");
+    expect(pet?.querySelector('[role="status"]')?.getAttribute("data-notice")).toBe("true");
+    expect(pet?.textContent).toContain("个人助理暂不可用，请重试");
+    expect(pet?.querySelector<HTMLButtonElement>('button[aria-label="打开 Launcher"]')?.disabled).toBe(false);
+  });
+
+  it("keeps the collapsed pet honest and the Launcher entry usable for bridge and host failures", async () => {
+    await renderRoute({ embedded: false, missingBridge: true });
+    const pet = container.querySelector('[data-vui-domain-recipe="launcher-assistant"][data-expanded="false"]');
+    expect(pet?.getAttribute("data-waiting")).toBe("bridge-unavailable");
+    expect(pet?.textContent).toContain("请从桌面应用打开个人助理");
+    const launcher = pet?.querySelector<HTMLButtonElement>('button[aria-label="打开 Launcher"]');
+    expect(launcher?.disabled).toBe(false);
   });
 });

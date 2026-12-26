@@ -12,7 +12,7 @@ import {
   stopLauncherAssistantTurn, continueLauncherAssistantTurn, switchLauncherAssistantHead,
   regenerateLauncherAssistantMessage, guideLauncherAssistantTurn,
   controlLauncherAssistantDawn, parseLauncherAssistantDawnInput,
-  getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherFromAssistant, uploadLauncherAttachment,
+  getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherFromAssistant, openLauncherModelConnectionFromAssistant, uploadLauncherAttachment,
   uploadLauncherUserSecret,
   readLauncherAttachment, subscribeLauncherAssistantSessionEvent,
   launcherAssistantBudgetQueryKey,
@@ -66,10 +66,12 @@ import { applyComposerAttachmentUploadOutcomes, classifyComposerFiles, mergeComp
 import {
   launcherAssistantActivity, launcherAssistantMessageOverLimit, launcherAssistantPollInterval, launcherAssistantSubmission,
   launcherAssistantQueueReadback, launcherAssistantQueueLabel, launcherAssistantRequestReadback,
-  launcherAssistantLifecycleClosing, launcherAssistantSendBusyCode, launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy,
+  launcherAssistantSendBusyCode, launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy,
   launcherAssistantSessionOwnerUnsupported, launcherAssistantSseHealthy,
-  launcherAssistantStatusDegradeTone, launcherAssistantWaitInterval, launcherAssistantContextRing, launcherAssistantModelDisplay,
+  launcherAssistantStatusDegradeTone, launcherAssistantBackendWaitNextDelay, launcherAssistantInitialStatusState,
+  launcherAssistantContextRing, launcherAssistantModelDisplay,
   launcherAssistantEditBackfillDraft,
+  LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS,
   type LauncherAssistantSubmission, type LauncherAssistantQueuedAcceptance, type LauncherAssistantQuestionDraft,
 } from "./launcherAssistantModel";
 import { activeTurnLayerToConversationMessage, createLauncherAssistantStream } from "./launcherAssistantStream";
@@ -91,7 +93,7 @@ const COPY = {
   zh: {
     title: "个人助理", expand: "展开个人助理聊天", hide: "隐藏个人助理",
     collapse: "收起聊天", loading: "正在打开对话…", unavailable: "个人助理暂不可用", conversationUnavailable: "暂时无法加载对话",
-    retry: "重试", refresh: "刷新", placeholder: "和个人助理聊一聊…", send: "发送", sending: "正在发送…",
+    retry: "重试", retrying: "正在重试…", refresh: "刷新", placeholder: "和个人助理聊一聊…", send: "发送", sending: "正在发送…",
     unknownSend: "尚未确认消息是否收到。输入已保留，重试会核对同一条消息。",
     sendRejected: "本次发送已被拒绝，未进入对话；请修改后重新发送。",
     sessionOwnerUnsupportedSend: "当前会话由虚拟人或陪伴功能托管，不支持普通发送，请在对应入口操作。",
@@ -102,7 +104,16 @@ const COPY = {
     imageUnsupported: "当前模型不支持图片输入，请移除图片附件后再发送。",
     receipts: "任务状态暂不可用", checking: "正在连接 Launcher…",
     waitingBackend: "正在等待工作台后端启动…",
-    lifecycleClosing: "助理已随上一次退出停止，正在恢复；若长时间停留请重启应用。",
+    backendUnavailableTitle: "工作台后端暂未响应",
+    backendUnavailableHint: "自动等待已结束。请确认 Vibelution 桌面应用仍在运行，然后重试；若持续失败，请重启桌面应用。",
+    hostUnavailableTitle: "个人助理后端不可用",
+    hostUnavailableHint: "后端未能启动或已经退出。请重试；若仍失败，请重启 Vibelution 桌面应用。",
+    bridgeUnavailableTitle: "请在 Vibelution 桌面应用中打开助理",
+    bridgeUnavailableHint: "当前页面缺少桌面连接，无法读取个人助理。请从 Vibelution 桌面应用打开个人助理窗口，或进入 Launcher 的助理页面。",
+    bridgeUnavailableStatus: "请从桌面应用打开个人助理",
+    backendUnavailableStatus: "个人助理暂不可用，请重试",
+    hostUnavailableStatus: "个人助理后端不可用，请重试",
+    lifecycleClosing: "助理已随上一次退出停止，请重试；若仍无法恢复，请重启应用。",
     statusStale: "个人助理状态轮询暂不可用，会话内容可能未更新",
     statusDelayed: "状态刷新延迟，会话内容可能未更新",
     editAsNew: "编辑为新消息",
@@ -112,7 +123,7 @@ const COPY = {
   en: {
     title: "Personal assistant", expand: "Open assistant chat", hide: "Hide assistant",
     collapse: "Collapse chat", loading: "Opening conversation…", unavailable: "Assistant unavailable", conversationUnavailable: "Conversation could not be loaded",
-    retry: "Retry", refresh: "Refresh", placeholder: "Chat with your assistant…", send: "Send", sending: "Sending…",
+    retry: "Retry", retrying: "Retrying…", refresh: "Refresh", placeholder: "Chat with your assistant…", send: "Send", sending: "Sending…",
     unknownSend: "Delivery is unconfirmed. Your input is retained; retry checks the same message.",
     sendRejected: "This send was rejected and never entered the conversation; edit and send again.",
     sessionOwnerUnsupportedSend: "This session is managed by a virtual person or companion; ordinary sends are not supported. Use the corresponding entry point.",
@@ -123,7 +134,16 @@ const COPY = {
     imageUnsupported: "The current model does not support image input; remove image attachments before sending.",
     receipts: "Task status unavailable", checking: "Connecting to Launcher…",
     waitingBackend: "Waiting for the workbench backend…",
-    lifecycleClosing: "The assistant stopped with the previous exit and is recovering; restart the app if this persists.",
+    backendUnavailableTitle: "Workbench backend is not responding",
+    backendUnavailableHint: "Automatic waiting has ended. Check that the Vibelution desktop app is still running, then retry. Restart the desktop app if it keeps failing.",
+    hostUnavailableTitle: "Assistant backend unavailable",
+    hostUnavailableHint: "The backend could not start or has exited. Retry, or restart the Vibelution desktop app if it keeps failing.",
+    bridgeUnavailableTitle: "Open the assistant in the Vibelution desktop app",
+    bridgeUnavailableHint: "This page has no desktop connection, so it cannot read the personal assistant. Open the assistant window from the Vibelution desktop app, or open the assistant page in Launcher.",
+    bridgeUnavailableStatus: "Open the assistant from the desktop app",
+    backendUnavailableStatus: "Assistant unavailable. Try again.",
+    hostUnavailableStatus: "Assistant backend unavailable. Try again.",
+    lifecycleClosing: "The assistant stopped with the previous exit. Retry, or restart the app if it does not recover.",
     statusStale: "Assistant status polling is unavailable; conversation content may be stale",
     statusDelayed: "Status refresh is delayed; conversation content may be stale",
     editAsNew: "Edit as new message",
@@ -275,6 +295,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // exposes the LAST error time, and the backoff must grow across failures, so
   // the wait start is held here and reset once any status read succeeds.
   const backendWaitStartedAt = useRef<number | null>(null);
+  const [backendWaitTimedOut, setBackendWaitTimedOut] = useState(false);
   const status = useQuery({
     queryKey: ["launcher-assistant", "status"], queryFn: () => readLauncherManagementStatus(() =>
       client.getQueryData(["launcher-assistant", "status"])),
@@ -282,8 +303,14 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     refetchInterval: query => {
       // Cold boot: before the first successful status read, keep probing for the
       // workbench backend with a backoff cadence so a late backend start is
-      // joined without any manual refresh.
-      if (!query.state.data) return launcherAssistantWaitInterval(backendWaitStartedAt.current, Date.now());
+      // joined without any manual refresh. Bridge absence and explicit host
+      // failures are permanent until the page or host changes, and the bounded
+      // cold-boot window stops instead of claiming to start forever.
+      if (!query.state.data) {
+        const error = query.state.error;
+        if (error && launcherAssistantInitialStatusState(error, false) !== "waiting-backend") return false;
+        return launcherAssistantBackendWaitNextDelay(backendWaitStartedAt.current, Date.now());
+      }
       return expanded && visible ? 10_000 : false;
     },
   });
@@ -308,11 +335,56 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   }
 
   const managementPermission = useLauncherManagementPermission(status.data, lang);
+  // A manual retry is a real status read, not a copy change. It opens a fresh
+  // bounded automatic-wait window and keeps the in-flight state visible until
+  // the query settles. `cancelRefetch` also replaces a first read that hangs.
+  const statusRetryGate = useRef(false);
+  const [statusRetryPending, setStatusRetryPending] = useState(false);
+  async function retryStatus() {
+    if (statusRetryGate.current) return;
+    statusRetryGate.current = true;
+    backendWaitStartedAt.current = Date.now();
+    setBackendWaitTimedOut(false);
+    setFeedback("");
+    setStatusRetryPending(true);
+    try {
+      // React Query otherwise reuses an in-flight first read forever. Cancel
+      // its retryer first so the retry really issues another status request.
+      await client.cancelQueries({ queryKey: ["launcher-assistant", "status"], exact: true });
+      await status.refetch({ cancelRefetch: true });
+    }
+    catch { /* The query retains the failure and renders its diagnostic. */ }
+    finally {
+      statusRetryGate.current = false;
+      if (mounted.current) setStatusRetryPending(false);
+    }
+  }
   useEffect(() => {
-    backendWaitStartedAt.current = status.isError && !status.data
-      ? backendWaitStartedAt.current ?? Date.now()
-      : null;
-  }, [status.isError, status.data]);
+    if (status.data) {
+      backendWaitStartedAt.current = null;
+      setBackendWaitTimedOut(false);
+      return;
+    }
+    // Bridge absence and explicit host failures are permanent until the page
+    // or host changes; they never enter the bounded cold-boot timer.
+    if (status.isError && launcherAssistantInitialStatusState(status.error, false) !== "waiting-backend") {
+      backendWaitStartedAt.current = null;
+      setBackendWaitTimedOut(false);
+      return;
+    }
+    if (!status.isPending && !status.isError && !statusRetryPending) return;
+    const startedAt = backendWaitStartedAt.current ?? Date.now();
+    backendWaitStartedAt.current = startedAt;
+    const remaining = LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS - (Date.now() - startedAt);
+    if (remaining <= 0) {
+      setBackendWaitTimedOut(true);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (mounted.current) setBackendWaitTimedOut(true);
+    }, remaining);
+    return () => clearTimeout(timer);
+  }, [status.isPending, status.isError, status.data, status.error, statusRetryPending, backendWaitTimedOut]);
   // Consecutive failed status polls. react-query resets its own failure counter
   // on every new fetch attempt, so the debounce count lives here: each new
   // error timestamp bumps it, any success resets it, and the state update
@@ -895,20 +967,24 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
   }
 
-  async function openLauncher(showModelHint = false) {
+  async function openLauncher(openModelConnection = false) {
     if (launcherGate.current) return;
     launcherGate.current = true;
     setLauncherPending(true);
     setFeedback("");
     try {
-      const opened = await openLauncherFromAssistant();
+      const opened = openModelConnection
+        ? await openLauncherModelConnectionFromAssistant()
+        : await openLauncherFromAssistant();
       if (!opened) throw new Error(lang === "zh" ? "启动器未能打开，请重试。" : "Could not open Launcher. Try again.");
-      if (showModelHint && mounted.current) {
-        setFeedback(lang === "zh" ? "请在启动器的设置中打开「模型连接」。" : "Open Model connection in Launcher settings.");
-      }
     }
     catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
     finally { launcherGate.current = false; if (mounted.current) setLauncherPending(false); }
+  }
+
+  function openModelConnectionSettings() {
+    if (embedded) { onOpenModelSettings?.(); return; }
+    void openLauncher(true);
   }
 
   const modelConfigGate = useRef(false);
@@ -1633,14 +1709,19 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const removedQueueText = lang === "zh" ? "排队消息已移除" : "Queued message removed";
   const queueStatusText = queueReadback.removed ? removedQueueText : queueRow ? launcherAssistantQueueLabel(queueRow.status, lang)
     : queuedAcceptance && !queuedAcceptance.observed ? waitingQueueText : "";
-  // The very first status read has never succeeded: at a cold boot this is the
-  // workbench backend still starting, not a broken assistant. The page shows a
-  // waiting state (kept probing by the backoff interval above) instead of a
-  // dead-end unavailable error. A CLOSING refusal is different: the resident
-  // assistant was stopped by a shell exit (possibly one Main is still
-  // recovering), so the honest copy names that instead of the backend wait.
-  const waitingForBackend = status.isError && !status.data;
-  const lifecycleClosing = waitingForBackend && launcherAssistantLifecycleClosing(status.error);
+  // Classify the never-succeeded status read once. Cold boot keeps a bounded
+  // automatic wait, while missing desktop bridges and explicit host failures
+  // are shown immediately with an honest next step and a real retry.
+  const initialStatusActive = !status.data && (status.isError || backendWaitTimedOut || statusRetryPending);
+  const initialStatusState = initialStatusActive
+    ? launcherAssistantInitialStatusState(status.error, backendWaitTimedOut || statusRetryPending)
+    : null;
+  const waitingForBackend = initialStatusState === "waiting-backend";
+  const lifecycleClosing = initialStatusState === "lifecycle-closing";
+  const backendUnavailable = initialStatusState === "backend-unavailable";
+  const hostUnavailable = initialStatusState === "host-unavailable";
+  const bridgeUnavailable = initialStatusState === "bridge-unavailable";
+  const firstLoadUnavailable = lifecycleClosing || backendUnavailable || hostUnavailable || bridgeUnavailable;
   // Debounced degradation of the status poll over the mounted conversation: a
   // single failed poll is a weak hint; red requires persistence (two failures
   // or a 30s silence gap) AND a dead push channel, because live push events
@@ -1651,7 +1732,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     now: Date.now(), sseHealthy: launcherAssistantSseHealthy(sseAliveAt.current, Date.now()),
   });
   const statusHardDown = statusDegradeTone === "error";
-  const petUnavailable = waitingForBackend || statusHardDown || detail.isError;
+  const petUnavailable = Boolean(initialStatusState) || statusHardDown || detail.isError;
   const { tone, animationState } = launcherAssistantActivity(detail.data, {
     celebrating, needsAttention: Boolean(approval || pendingQuestion),
     unavailable: petUnavailable,
@@ -1706,12 +1787,17 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // dead push channel), and the cold-boot wait keeps its own wording.
   const attentionStatusText = petUnavailable ? "" : approval ? (lang === "zh" ? "待你确认" : "Awaiting your approval")
     : pendingQuestion ? (lang === "zh" ? "待你回答" : "Awaiting your answer") : "";
-  const statusText = feedback || attentionStatusText || queueStatusText || (waitingForBackend ? lifecycleClosing ? copy.lifecycleClosing : copy.waitingBackend : petUnavailable ? copy.unavailable
+  const initialStatusText = lifecycleClosing ? copy.lifecycleClosing
+    : waitingForBackend ? copy.waitingBackend
+    : backendUnavailable ? copy.backendUnavailableStatus
+    : hostUnavailable ? copy.hostUnavailableStatus
+    : bridgeUnavailable ? copy.bridgeUnavailableStatus : "";
+  const statusText = statusRetryPending ? copy.retrying : feedback || attentionStatusText || queueStatusText || (initialStatusText || (petUnavailable ? copy.unavailable
     : status.isPending ? copy.checking
     : detail.data ? !detail.isError && !approval && !stopping && !acceptedTurnId && !sendPending && !sendUnconfirmed && preferences.idleMessage
         && (activity.execution === "idle" || (activity.execution === "settled" && activity.outcome === "completed"))
       ? preferences.idleMessage : sessionActivityStatusLabel(activity, lang)
-      : copy.title);
+      : copy.title));
   const displayedStatusText = notificationsHosted && detail.data && !feedback && !queueStatusText && (statusHardDown || detail.isError)
     ? `${sessionActivityStatusLabel(activity, lang)} · ${lang === "zh" ? "上次已知状态" : "Last known status"}` : statusText;
 
@@ -1721,15 +1807,29 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // the cold-boot backend wait (loading skeleton with pulse lines) unless a
   // prior success proves the identity itself broke; collapsed keeps its status
   // line visible through the wait.
-  if (status.isError && expanded && !detail.data) return waitingForBackend ? lifecycleClosing ?
-    <VStateSurface fill tone="unavailable" data-launcher-assistant-waiting="lifecycle-closing"
-      title={copy.lifecycleClosing}
-      actions={notificationsHosted ? undefined : <VButton onClick={() => void status.refetch()}>{copy.retry}</VButton>}>
-      {notificationsHosted ? null : status.error.message}</VStateSurface>
-    : <VStateSurface fill tone="loading"
-    data-launcher-assistant-waiting="backend" title={copy.waitingBackend}>{notificationsHosted ? null : status.error.message}</VStateSurface>
-    : <VStateSurface fill tone={notificationsHosted ? "unavailable" : "error"} title={notificationsHosted ? copy.conversationUnavailable : copy.unavailable}
-    actions={notificationsHosted ? undefined : <VButton onClick={() => void status.refetch()}>{copy.retry}</VButton>}>{notificationsHosted ? null : status.error.message}</VStateSurface>;
+  if (expanded && !detail.data && (initialStatusState || status.isError)) {
+    const diagnostic = notificationsHosted ? "" : status.error?.message || "";
+    const retryAction = notificationsHosted ? undefined : <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
+      onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>;
+    if (initialStatusState === "waiting-backend") return <VStateSurface fill tone="loading"
+      data-launcher-assistant-waiting="backend" title={copy.waitingBackend}>{diagnostic || null}</VStateSurface>;
+    if (initialStatusState === "lifecycle-closing") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
+      data-launcher-assistant-waiting="lifecycle-closing" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
+      title={copy.lifecycleClosing} actions={retryAction}>{diagnostic || null}</VStateSurface>;
+    if (initialStatusState === "backend-unavailable") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
+      data-launcher-assistant-waiting="backend-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
+      title={copy.backendUnavailableTitle} actions={retryAction}>{[copy.backendUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
+    if (initialStatusState === "host-unavailable") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
+      data-launcher-assistant-waiting="host-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
+      title={copy.hostUnavailableTitle} actions={retryAction}>{[copy.hostUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
+    if (initialStatusState === "bridge-unavailable") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
+      data-launcher-assistant-waiting="bridge-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
+      title={copy.bridgeUnavailableTitle}>{[copy.bridgeUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
+    return <VStateSurface fill tone={notificationsHosted ? "unavailable" : "error"} title={notificationsHosted ? copy.conversationUnavailable : copy.unavailable}
+      actions={notificationsHosted ? undefined : <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
+        onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>}>
+      {notificationsHosted ? null : status.error?.message}</VStateSurface>;
+  }
 
   const refreshAll = () => {
     void status.refetch(); void detail.refetch(); void dispatches.refetch(); void approvals.refetch();
@@ -1739,10 +1839,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     void client.invalidateQueries({ queryKey: composerCacheUsageQueryKey("assistant", status.data?.assistant.agentId || "", sessionId), exact: true });
   };
 
-  const petNotice = feedback || attentionStatusText || lifecycleClosing || (!waitingForBackend && statusHardDown);
+  const petNotice = feedback || attentionStatusText || firstLoadUnavailable || statusRetryPending || (!waitingForBackend && statusHardDown);
   if (!expanded) return <main className={petStyles.root} data-vui-domain-recipe="launcher-assistant"
     data-expanded="false" data-tone={tone} aria-label={displayName}
-    data-waiting={waitingForBackend ? lifecycleClosing ? "lifecycle-closing" : "backend" : undefined}>
+    data-waiting={initialStatusState === "waiting-backend" ? "backend" : initialStatusState || undefined}
+    data-retrying={statusRetryPending ? "true" : undefined}>
     <div className={petStyles.stage}>
       <div className={petStyles.toolbar}>
         <span className={petStyles.status} role="status" aria-live="polite" data-notice={Boolean(petNotice)} hidden={!preferences.showStatus && !petNotice}>
@@ -1962,7 +2063,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
         selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending}
         onModelChange={modelId => void changeModel(modelId)}
-        onOpenSettings={embedded ? onOpenModelSettings : () => void openLauncher(true)} /> : undefined}
+        onOpenSettings={openModelConnectionSettings} /> : undefined}
       composerPrecedingContent={<>
       {sendUnconfirmed && !outstanding.current?.answerQuestion ? <VStateSurface density="compact" tone="error" title={copy.unknownSend}
         actions={<VButton onClick={() => void submit()} isDisabled={sendPending || controlPending || stopping}>{copy.retry}</VButton>}>{sendUnknownDetail}</VStateSurface> : null}

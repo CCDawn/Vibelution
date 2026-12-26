@@ -199,17 +199,41 @@ def test_memory_cleanup_sqlite_compact_reclaims_free_pages_without_deleting_rows
     assert preview["totals"]["byteCount"] > 0
     assert preview["targets"][0]["paths"][0]["kind"] == "database_compact"
 
+    assert preview["hardDelete"] is False
+    assert preview["operatingBoundary"]["hardDelete"] is False
+    assert preview["confirmationPhrase"] == "释放闲置空间"
+    with pytest.raises(memory_cleanup_service.MemoryCleanupError, match="Confirmation phrase"):
+        memory_cleanup_service.execute_memory_cleanup(
+            [{"targetType": "sqlite_database_compact"}],
+            confirmation_phrase=memory_cleanup_service.CONFIRMATION_PHRASE,
+            preview_token=preview["previewToken"],
+        )
     result = memory_cleanup_service.execute_memory_cleanup(
         [{"targetType": "sqlite_database_compact"}],
-        confirmation_phrase=memory_cleanup_service.CONFIRMATION_PHRASE,
+        confirmation_phrase=preview["confirmationPhrase"],
         preview_token=preview["previewToken"],
     )
+    assert result["hardDelete"] is False
+    assert result["confirmationPhrase"] == preview["confirmationPhrase"]
 
     assert result["totals"]["byteCount"] > 0
     with sqlite3.connect(str(db_file)) as conn:
         assert conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         assert conn.execute("PRAGMA freelist_count").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM GitCommit").fetchone()[0] == 1
+
+
+def test_compact_phrase_cannot_authorize_mixed_deletion(cleanup_project: Path):
+    targets = [{"targetType": "sqlite_database_compact"}, {"targetType": "session_artifacts"}]
+    preview = memory_cleanup_service.preview_memory_cleanup(targets)
+    assert preview["hardDelete"] is True
+    assert preview["confirmationPhrase"] == memory_cleanup_service.CONFIRMATION_PHRASE
+    with pytest.raises(memory_cleanup_service.MemoryCleanupError, match="Confirmation phrase"):
+        memory_cleanup_service.execute_memory_cleanup(
+            targets,
+            confirmation_phrase=memory_cleanup_service.COMPACT_CONFIRMATION_PHRASE,
+            preview_token=preview["previewToken"],
+        )
 
 
 def test_memory_cleanup_maintenance_artifacts_delete_noise_without_touching_protected_state(cleanup_project: Path):

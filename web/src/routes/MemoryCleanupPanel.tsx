@@ -192,7 +192,7 @@ export function MemoryCleanupPanel({
                 {report.targets.map((target) => (
                   <article key={target.targetKey} className={styles.cleanupPreviewItem}>
                     <header>
-                      <strong>{target.label}</strong>
+                      <strong>{target.targetType === "sqlite_database_compact" ? (zh ? "回收数据库闲置空间" : "Reclaim unused database space") : target.label}</strong>
                       <span>{target.status}</span>
                     </header>
                     <div className={styles.cleanupPreviewCounts}>
@@ -227,8 +227,8 @@ export function MemoryCleanupPanel({
           <div className={styles.panelHeader}>
             <div>
               <h2>{executeLabel}</h2>
-              {compact && report?.confirmationPhrase ? (
-                <p>{zh ? "系统共用同一确认短语。本次仅回收闲置空间，保留记忆记录。" : "The confirmation phrase is shared. This operation only reclaims space and keeps records intact."}</p>
+              {compact && report?.hardDelete && report.confirmationPhrase ? (
+                <p>{zh ? "当前服务使用旧版确认短语。请核对预览，确认仅回收闲置空间。" : "This server uses a legacy phrase. Verify that the preview only reclaims free space."}</p>
               ) : null}
               {report?.confirmationPhrase ? <p>{copy.cleanupConfirmPhrase}: {report.confirmationPhrase}</p> : null}
             </div>

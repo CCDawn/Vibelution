@@ -17,7 +17,8 @@ export class AssistantWindow {
   private themeControl = new AssistantThemeControl();
   constructor(private paths: Pick<DesktopPaths, "desktopBundleRoot" | "userDataRoot">, private host: AssistantHost,
     private isQuitting: () => boolean = () => false,
-    private openLauncher?: () => Promise<{ opened: boolean }>) {}
+    private openLauncher?: () => Promise<{ opened: boolean }>,
+    private openLauncherModelConnection?: () => Promise<{ opened: boolean }>) {}
 
   async open({ show = true }: { show?: boolean } = {}): Promise<void> {
     if (this.opening) {
@@ -168,6 +169,7 @@ export class AssistantWindow {
     return invokeAssistant(event, payload, {
       contents: window.webContents, host: this.host,
       openLauncher: this.openLauncher,
+      openLauncherModelConnection: this.openLauncherModelConnection,
       isWorkbenchSender,
       hide: () => this.hideFloat(),
       setExpanded: expanded => this.setFloatExpanded(expanded),

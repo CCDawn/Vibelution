@@ -21,7 +21,8 @@ function setup() {
   const mainFrame = { url: LAUNCHER_ASSISTANT_URL };
   const contents = { mainFrame, isDestroyed: () => false };
   const owner = { contents, host: { start: vi.fn(async () => ({})), request: vi.fn(async (_payload: unknown) => ({ accepted: true })) },
-    hide: vi.fn(), setExpanded: vi.fn((expanded: boolean) => ({ expanded })), openLauncher: vi.fn(async () => ({ opened: true })) };
+    hide: vi.fn(), setExpanded: vi.fn((expanded: boolean) => ({ expanded })), openLauncher: vi.fn(async () => ({ opened: true })),
+    openLauncherModelConnection: vi.fn(async () => ({ opened: true })) };
   return { owner, event: { sender: contents, senderFrame: mainFrame } };
 }
 
@@ -215,6 +216,22 @@ describe("Launcher assistant private bridge", () => {
     await expect(invokeAssistant(event, { operation: "openLauncher", root: "untrusted" }, owner)).rejects.toThrow("REQUEST_INVALID");
     owner.openLauncher.mockRejectedValueOnce(new Error("private path"));
     await expect(invokeAssistant(event, { operation: "openLauncher" }, owner)).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+  });
+  it("opens the fixed Launcher model-connection destination without renderer routes or host start", async () => {
+    const { owner, event } = setup();
+    await expect(invokeAssistant(event, { operation: "openLauncherModelConnection" }, owner)).resolves.toEqual({ opened: true });
+    expect(owner.openLauncherModelConnection).toHaveBeenCalledExactlyOnceWith();
+    expect(owner.openLauncher).not.toHaveBeenCalled();
+    expect(owner.host.start).not.toHaveBeenCalled();
+    expect(owner.host.request).not.toHaveBeenCalled();
+    for (const extra of [{ root: "untrusted" }, { url: "http://example.test" }, { path: "/launcher/model-connection" }, { target: "foreign" }])
+      await expect(invokeAssistant(event, { operation: "openLauncherModelConnection", ...extra }, owner)).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    await expect(invokeAssistant({ ...event, sender: {} }, { operation: "openLauncherModelConnection" }, owner)).rejects.toThrow("ASSISTANT_SENDER_FORBIDDEN");
+    owner.openLauncherModelConnection.mockRejectedValueOnce(new Error("private path"));
+    await expect(invokeAssistant(event, { operation: "openLauncherModelConnection" }, owner)).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+    delete (owner as { openLauncherModelConnection?: unknown }).openLauncherModelConnection;
+    await expect(invokeAssistant(event, { operation: "openLauncherModelConnection" }, owner)).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+    expect(owner.host.start).not.toHaveBeenCalled();
   });
   it.each(["http://127.0.0.1:8000/launcher-assistant", "vibelution-launcher://launcher/launcher",
     LAUNCHER_ASSISTANT_URL + "?token=untrusted", LAUNCHER_ASSISTANT_URL + "/nested"])("denies another URL %s", async url => {

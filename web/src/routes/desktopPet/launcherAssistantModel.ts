@@ -145,6 +145,41 @@ export function launcherAssistantLifecycleClosing(error: unknown): boolean {
   return error instanceof Error && launcherAssistantSendBusyMatch(error, "ASSISTANT_LIFECYCLE_CLOSING");
 }
 
+/** No desktop preload bridge exists on this page. Retrying the status RPC can
+ * never make it appear, so the route must state that directly. */
+export function launcherAssistantBridgeUnavailable(error: unknown): boolean {
+  return error instanceof Error && error.name === "ASSISTANT_BRIDGE_UNAVAILABLE";
+}
+
+/** Refusals that already prove the assistant backend will not become ready on
+ * its own. They bypass the cold-boot wait instead of pretending to boot. */
+const LAUNCHER_ASSISTANT_FATAL_STATUS_CODES = [
+  "ASSISTANT_HOST_UNAVAILABLE", "ASSISTANT_EXITED", "ASSISTANT_STARTUP_TIMEOUT",
+  "ASSISTANT_STOPPED", "ASSISTANT_WINDOW_UNAVAILABLE", "ASSISTANT_REGISTRY_UNCONFIRMED",
+  "ASSISTANT_SENDER_FORBIDDEN", "ASSISTANT_REQUEST_INVALID", "ASSISTANT_HOST_RESTART_FAILED",
+] as const;
+
+function launcherAssistantFatalHostFailure(error: unknown): boolean {
+  return error instanceof Error
+    && LAUNCHER_ASSISTANT_FATAL_STATUS_CODES.some(code => launcherAssistantSendBusyMatch(error, code));
+}
+
+export type LauncherAssistantInitialStatusState =
+  | "waiting-backend" | "backend-unavailable" | "host-unavailable" | "lifecycle-closing" | "bridge-unavailable";
+
+/** Classify a never-succeeded status read before rendering the full-page
+ * state. A cold boot keeps its bounded wait; permanent failures get recovery
+ * copy and an explicit retry. */
+export function launcherAssistantInitialStatusState(
+  error: unknown,
+  waitedTooLong: boolean,
+): LauncherAssistantInitialStatusState {
+  if (launcherAssistantLifecycleClosing(error)) return "lifecycle-closing";
+  if (launcherAssistantBridgeUnavailable(error)) return "bridge-unavailable";
+  if (launcherAssistantFatalHostFailure(error)) return "host-unavailable";
+  return waitedTooLong ? "backend-unavailable" : "waiting-backend";
+}
+
 export function launcherAssistantActivity(source: SessionActivitySource = {}, options: {
   needsAttention?: boolean; unavailable?: boolean; celebrating?: boolean;
 } = {}): {
@@ -177,12 +212,32 @@ export function launcherAssistantActivity(source: SessionActivitySource = {}, op
  * never hammers the host RPC. */
 export const LAUNCHER_ASSISTANT_WAIT_POLL_FIRST_MS = 2_000;
 export const LAUNCHER_ASSISTANT_WAIT_POLL_MAX_MS = 16_000;
+/** Automatic cold-boot probing is bounded; after this window the page reports
+ * the outage and leaves further attempts to an explicit user retry. */
+export const LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS = 30_000;
 
 export function launcherAssistantWaitInterval(waitStartedAt: number | null, now: number): number {
   if (waitStartedAt === null || !Number.isFinite(waitStartedAt)) return LAUNCHER_ASSISTANT_WAIT_POLL_FIRST_MS;
   const age = Number.isFinite(now) ? Math.max(0, now - waitStartedAt) : 0;
   const steps = Math.min(8, Math.floor(age / (LAUNCHER_ASSISTANT_WAIT_POLL_FIRST_MS * 2)));
   return Math.min(LAUNCHER_ASSISTANT_WAIT_POLL_MAX_MS, LAUNCHER_ASSISTANT_WAIT_POLL_FIRST_MS * 2 ** steps);
+}
+
+/** Delay to the next automatic cold-boot probe, clamped to the remaining wait
+ * budget, or false once that budget is spent. */
+export function launcherAssistantBackendWaitNextDelay(
+  waitStartedAt: number | null,
+  now: number,
+): number | false {
+  if (waitStartedAt === null || !Number.isFinite(waitStartedAt) || !Number.isFinite(now)) {
+    return LAUNCHER_ASSISTANT_WAIT_POLL_FIRST_MS;
+  }
+  const elapsed = Math.max(0, now - waitStartedAt);
+  if (elapsed >= LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS) return false;
+  return Math.max(1, Math.min(
+    launcherAssistantWaitInterval(waitStartedAt, now),
+    LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS - elapsed,
+  ));
 }
 
 /** Any pushed session event (heartbeats included, ~15s cadence) seen inside this

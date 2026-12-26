@@ -11,9 +11,11 @@ import {
   launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy, launcherAssistantSessionOwnerUnsupported, launcherAssistantSubmission,
   launcherDispatchLabel, launcherDispatchReceiptLabel, launcherAssistantQueueReadback, launcherAssistantQueueLabel, launcherAssistantRequestReadback,
   launcherAssistantSessionEventRefreshesDetail, launcherAssistantSseHealthy, launcherAssistantWaitInterval,
+  launcherAssistantBackendWaitNextDelay, launcherAssistantInitialStatusState, launcherAssistantBridgeUnavailable,
   launcherAssistantStatusDegradeTone,
   launcherAssistantContextRing, launcherAssistantModelDisplay, launcherAssistantEditBackfillDraft,
   LAUNCHER_ASSISTANT_MAX_MESSAGE_CHARS, LAUNCHER_ASSISTANT_SSE_HEALTH_WINDOW_MS, LAUNCHER_ASSISTANT_WAIT_POLL_FIRST_MS, LAUNCHER_ASSISTANT_WAIT_POLL_MAX_MS,
+  LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS,
   LAUNCHER_ASSISTANT_STATUS_DEGRADE_FAILURES, LAUNCHER_ASSISTANT_STATUS_DEGRADE_MAX_SILENCE_MS,
 } from "./launcherAssistantModel";
 import { LauncherAssistantRoute } from "./LauncherAssistantRoute";
@@ -21,7 +23,7 @@ import { LauncherAssistantRoute } from "./LauncherAssistantRoute";
 const bridge = vi.hoisted(() => ({
   getLauncherAssistantStatus: vi.fn(), getLauncherAssistantDetail: vi.fn(), getLauncherAssistantDispatches: vi.fn(),
   hideLauncherAssistant: vi.fn(), sendLauncherAssistantMessage: vi.fn(), setLauncherAssistantExpanded: vi.fn(),
-  openLauncherFromAssistant: vi.fn(), setLauncherAssistantModel: vi.fn(),
+  openLauncherFromAssistant: vi.fn(), openLauncherModelConnectionFromAssistant: vi.fn(), setLauncherAssistantModel: vi.fn(),
   launcherConversationApi: { cacheKey: "launcher-test" },
   getLauncherAssistantApprovals: vi.fn(), resolveLauncherAssistantApproval: vi.fn(),
   stopLauncherAssistantTurn: vi.fn(), continueLauncherAssistantTurn: vi.fn(),
@@ -67,6 +69,7 @@ async function renderAssistant(initialDetail?: Record<string, unknown>, initialS
   bridge.setLauncherAssistantExpanded.mockResolvedValue(undefined);
   bridge.hideLauncherAssistant.mockResolvedValue(undefined);
   bridge.openLauncherFromAssistant.mockResolvedValue({ opened: true });
+  bridge.openLauncherModelConnectionFromAssistant.mockResolvedValue(true);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -674,6 +677,32 @@ describe("Launcher assistant state", () => {
     expect(launcherAssistantWaitInterval(start, Number.NaN)).toBe(2_000);
   });
 
+  it("bounds automatic cold-boot probing to 30 seconds and clamps the final delay", () => {
+    const start = 1_000_000;
+    expect(LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS).toBe(30_000);
+    expect(launcherAssistantBackendWaitNextDelay(start, start)).toBe(2_000);
+    expect(launcherAssistantBackendWaitNextDelay(start, start + 29_000)).toBe(1_000);
+    expect(launcherAssistantBackendWaitNextDelay(start, start + 30_000)).toBe(false);
+    expect(launcherAssistantBackendWaitNextDelay(start, start + 45_000)).toBe(false);
+    expect(launcherAssistantBackendWaitNextDelay(null, start)).toBe(2_000);
+    expect(launcherAssistantBackendWaitNextDelay(start, Number.NaN)).toBe(2_000);
+  });
+
+  it("classifies a never-succeeded status read without masking bridge or host failures", () => {
+    expect(launcherAssistantInitialStatusState(new Error("backend unreachable"), false)).toBe("waiting-backend");
+    expect(launcherAssistantInitialStatusState(new Error("backend unreachable"), true)).toBe("backend-unavailable");
+    const missingBridge = Object.assign(new Error("desktop bridge missing"), { name: "ASSISTANT_BRIDGE_UNAVAILABLE" });
+    expect(launcherAssistantBridgeUnavailable(missingBridge)).toBe(true);
+    expect(launcherAssistantInitialStatusState(missingBridge, false)).toBe("bridge-unavailable");
+    expect(launcherAssistantInitialStatusState(new Error("ASSISTANT_LIFECYCLE_CLOSING"), false)).toBe("lifecycle-closing");
+    for (const code of ["ASSISTANT_HOST_UNAVAILABLE", "ASSISTANT_EXITED", "ASSISTANT_STARTUP_TIMEOUT",
+      "ASSISTANT_STOPPED", "ASSISTANT_WINDOW_UNAVAILABLE", "ASSISTANT_REGISTRY_UNCONFIRMED",
+      "ASSISTANT_SENDER_FORBIDDEN", "ASSISTANT_REQUEST_INVALID", "ASSISTANT_HOST_RESTART_FAILED"])
+      expect(launcherAssistantInitialStatusState(new Error(code), false)).toBe("host-unavailable");
+    expect(launcherAssistantInitialStatusState(
+      new Error("Error invoking remote method 'assistant:invoke': Error: ASSISTANT_EXITED"), false)).toBe("host-unavailable");
+  });
+
   it("re-reads detail only for this session's snapshot frame or an explicitly finished delta", () => {
     const at = 1;
     const frame = (patch: Record<string, unknown>) => ({ type: "assistant_delta", sessionId: "s", at, ...patch }) as LauncherAssistantSessionEvent;
@@ -1091,6 +1120,7 @@ describe("Launcher assistant route lifecycle", () => {
     expect(status?.textContent).toContain("个人助理暂不可用");
     await click("打开 Launcher");
     expect(bridge.openLauncherFromAssistant).toHaveBeenCalledOnce();
+    expect(bridge.openLauncherModelConnectionFromAssistant).not.toHaveBeenCalled();
     expect(bridge.setLauncherAssistantExpanded).not.toHaveBeenCalled();
   });
 
@@ -1534,6 +1564,7 @@ describe("Launcher assistant composer surface model", () => {
       await act(async () => settingsButton?.click());
       await settle();
       expect(openModelSettings).toHaveBeenCalledTimes(1);
+      expect(bridge.openLauncherModelConnectionFromAssistant).not.toHaveBeenCalled();
       expect(openWorkbenchConfig).not.toHaveBeenCalled();
       expect(bridge.setLauncherAssistantModel).not.toHaveBeenCalled();
     } finally {

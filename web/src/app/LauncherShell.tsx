@@ -25,7 +25,7 @@ import { isElectronDesktopShell } from "./projectCloseGuard";
 import styles from "./LauncherShell.styles";
 import { applyWorkbenchDocumentTheme, readStoredWorkbenchTheme, subscribeStoredWorkbenchTheme } from "./themePreference";
 import { applyUiFontBasePx, readStoredUiFontBasePx } from "./uiFontPreference";
-import { isLauncherUpdateAvailable, LAUNCHER_UPDATE_MUTATION_KEY } from "./updateBanner";
+import { isLauncherBuildCurrent, isLauncherUpdateAvailable, LAUNCHER_UPDATE_MUTATION_KEY } from "./updateBanner";
 import { UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useUpdateFreshnessFocus } from "./updateFreshness";
 
 export function LauncherShell() {
@@ -52,7 +52,8 @@ export function LauncherShell() {
     enabled:watchUpdates, refetchInterval:watchUpdates ? UPDATE_FRESHNESS_INTERVAL_MS : false, refetchOnWindowFocus:watchUpdates ? "always" : false, retry:false });
   const updateAvailable = isLauncherUpdateAvailable(freshnessQuery.data);
   const updateAttempts = useMutationState({ filters: { mutationKey: LAUNCHER_UPDATE_MUTATION_KEY }, select: (mutation) => mutation.state });
-  const updateFailed = Boolean(freshnessQuery.data?.refreshError || updateAttempts.at(-1)?.status === "error");
+  const updateFailed = Boolean(freshnessQuery.data?.refreshError || (updateAttempts.at(-1)?.status === "error"
+    && (freshnessQuery.isError || !isLauncherBuildCurrent(freshnessQuery.data))));
   const stateBridgeAvailable = hasLauncherStateBridge();
   const desktopShell = isElectronDesktopShell();
   const branchInstancesQuery = useQuery({

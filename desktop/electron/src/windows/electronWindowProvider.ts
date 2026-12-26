@@ -18,6 +18,9 @@ import {
 import { closedWindowState, type ElectronWindowRole, type ManagedWindowState } from "./windowProviderTypes.js";
 
 type ElectronWindowEventListener = (...args: unknown[]) => void;
+type LauncherOpenTarget = "launcher" | "model-connection";
+
+const LAUNCHER_MODEL_CONNECTION_ROUTE = "/launcher/model-connection";
 
 export type ElectronWindowOpenRequest = {
   url: string;
@@ -200,6 +203,13 @@ export class ElectronWindowProvider {
   private readonly instanceCloseCallbacks = new Map<string, number>();
   private workbenchCloseCallbacks = 0;
   private launcherOpen: Promise<ManagedWindowState> | null = null;
+  private launcherOpenTarget: LauncherOpenTarget | null = null;
+  private launcherQueued: {
+    target: LauncherOpenTarget;
+    promise: Promise<ManagedWindowState>;
+    resolve(value: ManagedWindowState): void;
+    reject(error: unknown): void;
+  } | null = null;
   private readonly launcherContentVersion?: () => string;
   private launcherLoadedVersion: string | null = null;
   private readonly attachedWindows = new Set<ElectronWindowLike>();
@@ -259,19 +269,46 @@ export class ElectronWindowProvider {
     this.onWorkbenchWaitingRecovery = options.onWorkbenchWaitingRecovery ?? (() => undefined);
   }
 
-  async openLauncher(): Promise<ManagedWindowState> {
+  openLauncher(): Promise<ManagedWindowState> {
+    return this.requestLauncher("launcher");
+  }
+
+  /** The renderer cannot pass a route. This method owns the one fixed
+   * model-connection destination and reuses or creates the Launcher for it. */
+  openLauncherModelConnection(): Promise<ManagedWindowState> {
+    return this.requestLauncher("model-connection");
+  }
+
+  private requestLauncher(target: LauncherOpenTarget): Promise<ManagedWindowState> {
     if (this.launcherOpen) {
-      return this.launcherOpen;
+      if (this.launcherOpenTarget === target) return this.launcherOpen;
+      if (this.launcherQueued?.target === target) return this.launcherQueued.promise;
+      let resolve!: (value: ManagedWindowState) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<ManagedWindowState>((ok, fail) => { resolve = ok; reject = fail; });
+      this.launcherQueued = { target, promise, resolve, reject };
+      return promise;
     }
-    const pending = this.presentLauncher();
-    this.launcherOpen = pending;
-    try {
-      return await pending;
-    } finally {
-      if (this.launcherOpen === pending) {
-        this.launcherOpen = null;
+    return this.startLauncher(target);
+  }
+
+  private startLauncher(target: LauncherOpenTarget): Promise<ManagedWindowState> {
+    const operation = this.presentLauncher(target);
+    this.launcherOpen = operation;
+    this.launcherOpenTarget = target;
+    const settle = () => {
+      if (this.launcherOpen !== operation) return;
+      this.launcherOpen = null;
+      this.launcherOpenTarget = null;
+      const next = this.launcherQueued;
+      this.launcherQueued = null;
+      if (next) {
+        const queuedOperation = this.startLauncher(next.target);
+        queuedOperation.then(next.resolve, next.reject);
       }
-    }
+    };
+    operation.then(settle, settle);
+    return operation;
   }
 
   /**
@@ -293,9 +330,10 @@ export class ElectronWindowProvider {
     return true;
   }
 
-  private async presentLauncher(): Promise<ManagedWindowState> {
+  private async presentLauncher(target: LauncherOpenTarget): Promise<ManagedWindowState> {
     const launcherOrigin = launcherAppOriginFor(this.launcherUrl);
     const safeUrl = launcherWindowUrl(this.launcherUrl);
+    const targetUrl = target === "model-connection" ? new URL(LAUNCHER_MODEL_CONNECTION_ROUTE, safeUrl).toString() : safeUrl;
     // Origin discovery also returns the resident assistant. Only the actual
     // control route may be adopted or discarded as a duplicate Launcher.
     const existing = this.listLauncherWindows(launcherOrigin).filter((window) =>
@@ -303,9 +341,11 @@ export class ElectronWindowProvider {
         || (!window.webContents.getURL() && this.isLauncherControlWindow(window))));
     const contentVersion = this.currentLauncherContentVersion();
     if (this.launcherWindow && !this.launcherWindow.isDestroyed()) {
-      this.reloadLauncherIfStale(this.launcherWindow, contentVersion);
-      this.discardExtraLauncherWindows(existing, this.launcherWindow);
-      presentElectronWindow(this.launcherWindow);
+      const window = this.launcherWindow;
+      this.discardExtraLauncherWindows(existing, window);
+      await this.prepareLauncherTarget(window, targetUrl, target, contentVersion);
+      if (window.isDestroyed() || this.launcherWindow !== window) throw new Error("Launcher window closed during navigation");
+      presentElectronWindow(window);
       this.reportLeftoverWorkbenchIfPresent();
       return this.reportAndReturn(this.stateFor("launcher"));
     }
@@ -315,16 +355,28 @@ export class ElectronWindowProvider {
       this.attachWindowEvents("launcher", adopted);
       this.noteLauncherContentVersion(contentVersion);
       this.discardExtraLauncherWindows(existing, adopted);
+      await this.prepareLauncherTarget(adopted, targetUrl, target, contentVersion);
+      if (adopted.isDestroyed() || this.launcherWindow !== adopted) throw new Error("Launcher window closed during navigation");
       presentElectronWindow(adopted);
       this.reportLeftoverWorkbenchIfPresent();
       return this.reportAndReturn(this.stateFor("launcher"));
     }
-    this.launcherWindow = this.createLauncherWindow(safeUrl, this.paths);
+    this.launcherWindow = this.createLauncherWindow(targetUrl, this.paths);
     this.attachWindowEvents("launcher", this.launcherWindow);
     this.noteLauncherContentVersion(contentVersion);
     presentElectronWindow(this.launcherWindow);
     this.reportLeftoverWorkbenchIfPresent();
     return this.reportAndReturn(this.stateFor("launcher"));
+  }
+
+  private async prepareLauncherTarget(window: ElectronWindowLike, targetUrl: string,
+    target: LauncherOpenTarget, contentVersion: string): Promise<void> {
+    if (target === "model-connection" && !sameLauncherPage(currentWindowUrl(window), targetUrl)) {
+      await window.loadURL(targetUrl);
+      this.noteLauncherContentVersion(contentVersion);
+      return;
+    }
+    this.reloadLauncherIfStale(window, contentVersion);
   }
 
   private currentLauncherContentVersion(): string {
@@ -1661,6 +1713,17 @@ function currentWindowUrl(window: ElectronWindowLike): string {
   } catch {
     return "";
   }
+}
+
+function sameLauncherPage(candidate: string, expected: string): boolean {
+  try {
+    const current = new URL(candidate);
+    const target = new URL(expected);
+    const route = (path: string) => path.replace(/\/+$/, "") || "/";
+    return !current.username && !current.password
+      && current.protocol === target.protocol && current.host === target.host
+      && route(current.pathname) === route(target.pathname);
+  } catch { return false; }
 }
 
 function positiveOr(value: number | undefined, fallback: number): number {

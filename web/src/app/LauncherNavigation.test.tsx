@@ -3,10 +3,10 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { returnLauncherToDesktop } from "../api/launcher";
+import { hasLauncherIpcBridge, returnLauncherToDesktop } from "../api/launcher";
 import { LauncherNavigation } from "./LauncherNavigation";
 
-vi.mock("../api/launcher", () => ({ returnLauncherToDesktop: vi.fn() }));
+vi.mock("../api/launcher", () => ({ hasLauncherIpcBridge: vi.fn(() => true), returnLauncherToDesktop: vi.fn() }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root, host: HTMLDivElement;
@@ -26,6 +26,15 @@ function link(label: string): HTMLAnchorElement {
 }
 
 describe("Launcher navigation", () => {
+  it("offers a usable route back when opened in a browser", async () => {
+    vi.mocked(hasLauncherIpcBridge).mockReturnValueOnce(false);
+    const router = await render();
+    expect(host.textContent).not.toContain("回到桌面");
+    await act(async () => link("返回工作台").click());
+    expect(router.state.location.pathname).toBe("/");
+    expect(returnLauncherToDesktop).not.toHaveBeenCalled();
+  });
+
   it("keeps two main entries under one features group and marks the selected page", async () => {
     const router = await render();
     const nav = host.querySelector('nav[aria-label="Launcher 功能导航"]')!;

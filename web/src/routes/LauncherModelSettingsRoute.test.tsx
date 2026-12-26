@@ -67,6 +67,14 @@ describe("Launcher model connection", () => {
     vi.unstubAllGlobals();
   });
 
+  it("offers explicit workbench navigation without reading either configuration when outside Launcher", async () => {
+    vi.stubGlobal("vibelutionLauncher", undefined);
+    await render();
+    expect(host.querySelector('a[href="/config?section=models-profiles&page=model-connection"]')).toBeTruthy();
+    expect(launcherInvoke).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   async function render() {
     const router = createMemoryRouter([
       { path, element: <LauncherModelSettingsRoute /> },

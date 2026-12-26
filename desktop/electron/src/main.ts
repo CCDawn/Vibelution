@@ -56,7 +56,7 @@ import { publishAssistantTheme, ThemeProjectionTracker, workbenchThemeScope } fr
 import { ThemeAuthority } from "./assistant/themeAuthority.js";
 import { resolveAssistantResources } from "./assistant/assistantResources.js";
 import { createAssistantTray } from "./assistant/assistantTray.js";
-import { createAssistantLauncherEntry } from "./assistant/launcherEntry.js";
+import { createAssistantLauncherEntry, type AssistantLauncherEntryTarget } from "./assistant/launcherEntry.js";
 import { configureLocalDebugging, identifyDebugWindow, publishLocalDebugging } from "./debugging/localDebugging.js";
 import { captureElectronOwnerIdentity } from "./tray/desktopShellOwner.js";
 import { startNativeLauncherStartTransport } from "./process/nativeLauncherStart.js";
@@ -714,15 +714,19 @@ function standaloneAssistantLauncherProvider(): ElectronWindowProvider {
   return assistantLauncherWindowProvider;
 }
 
-function requestOpenLauncherFromAssistant(): Promise<{ opened: boolean }> {
+function requestOpenLauncherFromAssistant(target: AssistantLauncherEntryTarget = "launcher"): Promise<{ opened: boolean }> {
   assistantLauncherEntry ??= createAssistantLauncherEntry({
     isQuitting: () => shutdownApproved,
     present: async () => {
       await (windowProvider ?? standaloneAssistantLauncherProvider()).openLauncher();
       launcherAssistantWindow?.hideFloat();
     },
+    presentModelConnection: async () => {
+      await (windowProvider ?? standaloneAssistantLauncherProvider()).openLauncherModelConnection();
+      launcherAssistantWindow?.hideFloat();
+    },
   });
-  return assistantLauncherEntry();
+  return assistantLauncherEntry(target);
 }
 
 function assistantBrowserWindow(): BrowserWindow | null {
@@ -1671,7 +1675,8 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
             fetchFreshness: defaultFetchAssistantCodeFreshness({ port: assistantWatchPort }),
           });
         }
-        launcherAssistantWindow = new AssistantWindow(paths, host, () => shutdownApproved, requestOpenLauncherFromAssistant);
+        launcherAssistantWindow = new AssistantWindow(paths, host, () => shutdownApproved,
+          requestOpenLauncherFromAssistant, () => requestOpenLauncherFromAssistant("modelConnection"));
         // Resident host session-event pump: light envelopes only, fanned out to
         // the float and the launcher control window. Host retirement aborts the
         // leased generation signal and the pump re-leases the next generation;
@@ -2076,6 +2081,7 @@ ipcMain.handle(IPC_CHANNELS.assistantInvoke, async (event, payload: unknown) => 
     return await invokeAssistant(event, payload, {
       host,
       openLauncher: requestOpenLauncherFromAssistant,
+      openLauncherModelConnection: () => requestOpenLauncherFromAssistant("modelConnection"),
       isWorkbenchSender: isWorkbenchMainSender,
       isLauncherControlSender: candidate => candidate === sender && isTrustedLauncherControlFrame(event),
       hide: () => launcherAssistantWindow?.hideFloat(),

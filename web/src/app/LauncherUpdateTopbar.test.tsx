@@ -10,7 +10,7 @@ import navigationSource from "./LauncherNavigation.tsx?raw";
 import { LauncherUpdateTopbar } from "./LauncherUpdateTopbar";
 import { queryKeys } from "../api/queryKeys";
 
-const api = vi.hoisted(() => ({ getLauncherFreshness: vi.fn(), restartLatestLauncher: vi.fn() }));
+const api = vi.hoisted(() => ({ hasLauncherIpcBridge: vi.fn(), getLauncherFreshness: vi.fn(), restartLatestLauncher: vi.fn() }));
 vi.mock("../api/launcher", () => api);
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,6 +49,7 @@ async function click(text: string) {
 }
 
 beforeEach(() => {
+  api.hasLauncherIpcBridge.mockReturnValue(true);
   api.getLauncherFreshness.mockReset().mockResolvedValue(available);
   api.restartLatestLauncher.mockReset().mockResolvedValue({ accepted: true, message: "accepted" });
 });
@@ -60,6 +61,38 @@ afterEach(async () => {
 });
 
 describe("shared Launcher update topbar", () => {
+  it("does not offer restart without the desktop control bridge even with a cached update", async () => {
+    api.hasLauncherIpcBridge.mockReturnValue(false);
+    await mount(true);
+    expect(host.textContent).toContain("系统托盘");
+    expect(host.textContent).not.toContain("更新并重启");
+    await click("重新检测");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("warns before the dialog and can cancel without interrupting work", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "active", activeWorkCount: 3 });
+    await mount();
+    expect(host.textContent).toContain("3 个进行中的任务");
+    await click("更新并重启");
+    await click("取消");
+    await click("重新检测");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("clears a previous error when a fresh complete check confirms the current build", async () => {
+    api.restartLatestLauncher.mockRejectedValue(new Error("无法保存"));
+    await mount();
+    await click("更新并重启");
+    await click("确认更新");
+    expect(host.textContent).toContain("无法保存");
+    api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, updateAvailable: false, availableBuild: available.runningBuild });
+    await click("重新检测");
+    expect(host.textContent).toContain("已是最新版本");
+    expect(host.textContent).not.toContain("重试更新");
+    expect(host.textContent).not.toContain("无法保存");
+  });
+
   it("shows not-built honestly while keeping the existing prepare-and-restart action", async () => {
     api.getLauncherFreshness.mockResolvedValue({ ...available, availableBuild: null, availableBuildState: "not_built" });
     await mount();
@@ -88,8 +121,16 @@ describe("shared Launcher update topbar", () => {
     expect(host.textContent).not.toContain("已是最新版本");
   });
 
+  it("does not call contradictory desktop build IDs current", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, updateAvailable: false });
+    await mount();
+    expect(host.textContent).toContain("无法确认版本");
+    expect(host.textContent).not.toContain("已是最新版本");
+    expect(host.textContent).not.toContain("更新并重启");
+  });
+
   it("rechecks a recently cached update when the Launcher opens", async () => {
-    api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, shellStale: false, updateAvailable: false });
+    api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, shellStale: false, updateAvailable: false, availableBuild: available.runningBuild });
     await mount(true);
     expect(api.getLauncherFreshness).toHaveBeenCalledOnce();
     expect(host.textContent).toContain("已是最新版本");
@@ -97,7 +138,7 @@ describe("shared Launcher update topbar", () => {
 
   it("clears an old update immediately on focus without waiting for the poll", async () => {
     await mount();
-    api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, shellStale: false, updateAvailable: false });
+    api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, shellStale: false, updateAvailable: false, availableBuild: available.runningBuild });
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -355,7 +396,7 @@ describe("shared Launcher update topbar", () => {
     await mount();
     await click("更新并重启");
     await click("确认更新");
-    api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, updateAvailable: false, updateInProgress: false });
+    api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, updateAvailable: false, availableBuild: available.runningBuild, updateInProgress: false });
     await act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(host.textContent).toContain("已是最新版本");
     expect(host.textContent).not.toContain("正在检查更新");
@@ -378,7 +419,7 @@ describe("shared Launcher update topbar", () => {
   });
 
   it("reports unknown after a cached current version fails a background refresh", async () => {
-    api.getLauncherFreshness.mockResolvedValueOnce({ ...available, current: true, updateAvailable: false }).mockRejectedValue(new Error("offline"));
+    api.getLauncherFreshness.mockResolvedValueOnce({ ...available, current: true, updateAvailable: false, availableBuild: available.runningBuild }).mockRejectedValue(new Error("offline"));
     await mount();
     expect(host.textContent).toContain("已是最新版本");
     await act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((resolve) => setTimeout(resolve, 10)); });

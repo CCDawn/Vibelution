@@ -205,7 +205,7 @@ export type LauncherAssistantRequest =
   | { operation: "setManagementPermissionPreset"; preset: AgentPermissionPreset; expectedRevision: number }
   | { operation: "detail"; beforeMessageIndex?: number }
   | { operation: "submissionReceipt"; requestId: string }
-  | { operation: "status" | "dispatches" | "hide" | "approvals" | "openLauncher" | "assistantAvatar" }
+  | { operation: "status" | "dispatches" | "hide" | "approvals" | "openLauncher" | "openLauncherModelConnection" | "assistantAvatar" }
   | { operation: "acknowledgePatrolDelivery" }
   | { operation: "readConversationReports"; eventIds: string[] }
   | { operation: "resolveApproval"; requestId: string; decision: "accept" | "decline" }
@@ -238,6 +238,16 @@ export type LauncherAssistantRequest =
   | { operation: "setExpanded"; expanded: boolean };
 
 type LauncherAssistantBridge = { invoke: (payload: LauncherAssistantRequest) => Promise<unknown> };
+
+/** The page is mounted without the desktop-only preload bridge. Keep a
+ * structured identity so the assistant route can show a real next step instead
+ * of treating this permanent condition as a booting workbench backend. */
+export class LauncherAssistantBridgeUnavailableError extends Error {
+  constructor() {
+    super("此页面需要在 Launcher 个人助理窗口中打开。");
+    this.name = "ASSISTANT_BRIDGE_UNAVAILABLE";
+  }
+}
 
 export type LauncherTaskCleanupTarget =
   | { kind: "dispatch"; projectId: string; dispatchId: string; localOnly?: boolean }
@@ -312,7 +322,7 @@ export async function setLauncherAssistantBudget(parameters: SessionBudgetParame
 
 export function launcherAssistantBridge(source: unknown = globalThis): LauncherAssistantBridge {
   const bridge = (source as { vibelutionLauncherAssistant?: Partial<LauncherAssistantBridge> } | null)?.vibelutionLauncherAssistant;
-  if (typeof bridge?.invoke !== "function") throw new Error("此页面需要在 Launcher 个人助理窗口中打开。");
+  if (typeof bridge?.invoke !== "function") throw new LauncherAssistantBridgeUnavailableError();
   return bridge as LauncherAssistantBridge;
 }
 
@@ -1175,12 +1185,21 @@ export async function hideLauncherAssistant(): Promise<void> {
   await launcherAssistantBridge().invoke({ operation: "hide" });
 }
 
-export async function openLauncherFromAssistant(): Promise<boolean> {
-  const result = await launcherAssistantBridge().invoke({ operation: "openLauncher" });
+async function launcherOpenedReceipt(result: unknown): Promise<boolean> {
   if (!exactFields(result, ["opened"]) || typeof result.opened !== "boolean") {
     throw new Error("Launcher 暂时未能打开，请重试。");
   }
   return result.opened;
+}
+
+export async function openLauncherFromAssistant(): Promise<boolean> {
+  return launcherOpenedReceipt(await launcherAssistantBridge().invoke({ operation: "openLauncher" }));
+}
+
+/** Open the Launcher at its fixed model-connection page. The renderer never
+ * supplies a path: the native bridge maps this closed verb to one constant. */
+export async function openLauncherModelConnectionFromAssistant(): Promise<boolean> {
+  return launcherOpenedReceipt(await launcherAssistantBridge().invoke({ operation: "openLauncherModelConnection" }));
 }
 
 /** The native conversation keeps its normal DTOs, with Launcher as its sole data source. */

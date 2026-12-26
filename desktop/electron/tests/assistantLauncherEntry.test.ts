@@ -25,4 +25,55 @@ describe("Resident assistant Launcher entry", () => {
     await expect(open()).resolves.toEqual({ opened: false });
     expect(present).not.toHaveBeenCalled();
   });
+  it("serializes normal and fixed model-connection opens so neither target is swallowed", async () => {
+    let finishNormal!: () => void;
+    let finishModel!: () => void;
+    const present = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishNormal = resolve; }))
+      .mockResolvedValue(undefined);
+    const presentModelConnection = vi.fn(() => new Promise<void>(resolve => { finishModel = resolve; }));
+    const open = createAssistantLauncherEntry({ isQuitting: () => false, present, presentModelConnection });
+    const normal = open();
+    const model = open("modelConnection");
+    const coalescedModel = open("modelConnection");
+    expect(coalescedModel).toBe(model);
+    expect(presentModelConnection).not.toHaveBeenCalled();
+    finishNormal();
+    await expect(normal).resolves.toEqual({ opened: true });
+    expect(presentModelConnection).toHaveBeenCalledOnce();
+    const normalAgain = open();
+    expect(present).toHaveBeenCalledTimes(1);
+    finishModel();
+    await expect(model).resolves.toEqual({ opened: true });
+    await expect(normalAgain).resolves.toEqual({ opened: true });
+    expect(present).toHaveBeenCalledTimes(2);
+    expect(presentModelConnection).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a queued destination after failure and restores later opens", async () => {
+    const present = vi.fn().mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue(undefined);
+    const presentModelConnection = vi.fn(async () => undefined);
+    const open = createAssistantLauncherEntry({ isQuitting: () => false, present, presentModelConnection });
+    const normal = open();
+    const model = open("modelConnection");
+    await expect(normal).rejects.toThrow("unavailable");
+    await expect(model).resolves.toEqual({ opened: true });
+    expect(presentModelConnection).toHaveBeenCalledOnce();
+    await expect(open()).resolves.toEqual({ opened: true });
+    expect(present).toHaveBeenCalledTimes(2);
+  });
+  it("fails closed for a fixed model destination without falling back to a normal open", async () => {
+    const present = vi.fn(async () => undefined);
+    const open = createAssistantLauncherEntry({ isQuitting: () => false, present });
+    await expect(open("modelConnection")).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+    expect(present).not.toHaveBeenCalled();
+    await expect(open()).resolves.toEqual({ opened: true });
+  });
+  it("rejects any destination outside the closed whitelist", async () => {
+    const present = vi.fn(async () => undefined);
+    const presentModelConnection = vi.fn(async () => undefined);
+    const open = createAssistantLauncherEntry({ isQuitting: () => false, present, presentModelConnection });
+    await expect(open("https://example.test/private" as never)).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+    expect(present).not.toHaveBeenCalled();
+    expect(presentModelConnection).not.toHaveBeenCalled();
+  });
 });

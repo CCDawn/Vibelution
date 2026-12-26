@@ -5,7 +5,6 @@ export const platformVersionStyles = {
   title: "text-[length:var(--vui-font-xl)] font-semibold leading-tight",
   subtitle: "text-[length:var(--vui-font-sm)] text-vui-fg-secondary",
   headerActions: "flex items-center gap-2",
-  liveLabel: "text-[length:var(--vui-font-xs)] text-vui-fg-secondary",
   panel: "flex flex-col gap-2 p-3",
   historyPanel: "flex min-h-0 flex-1 flex-col gap-2 p-3",
   sectionTitle: "text-[length:var(--vui-font-md)] font-medium",

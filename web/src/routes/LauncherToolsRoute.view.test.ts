@@ -19,6 +19,13 @@ describe("Launcher tools navigation and density", () => {
     expect(routeSource).toContain('id: "sandbox", label: copy.developerSandboxTab');
   });
 
+  it("only reads maintenance inventories for the selected capable view", () => {
+    expect(routeSource).toContain('const canMaintainProject = hasLauncherIpcBridge()');
+    expect(routeSource).toContain('maintenanceVisible = routeSection === "maintenance"');
+    expect(routeSource).toContain('enabled: maintenanceVisible && maintenanceTab === "project" && canMaintainProject');
+    expect(routeSource).toContain('enabled: maintenanceVisible && maintenanceTab === "sandbox"');
+  });
+
   it("keeps tab contents mounted while switching so pending work and unsaved port drafts survive", () => {
     expect(routeSource).toContain('hidden={diagnosticsTab !== "processes"}');
     expect(routeSource).toContain('hidden={diagnosticsTab !== "ports"}');

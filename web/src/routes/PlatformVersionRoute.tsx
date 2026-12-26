@@ -5,8 +5,17 @@ import {
   fetchPlatformVersionSnapshot,
   resolvePlatformVersionLanguage,
   subscribePlatformVersionEvents,
+  type PlatformVersionStreamState,
 } from "../api/platformVersion";
-import { VButton, VDenseRow, VDenseToolbar, VMetricChip, VPanel } from "../components/vui";
+import {
+  VButton,
+  VDenseRow,
+  VDenseToolbar,
+  VMetricChip,
+  VPanel,
+  VStatusChip,
+  type VStatusTone,
+} from "../components/vui";
 import { platformVersionStyles as styles } from "./PlatformVersionRoute.styles";
 
 const COPY = {
@@ -14,6 +23,10 @@ const COPY = {
     title: "平台演进版本",
     subtitle: "本地演进节奏，不参与打包或发布。",
     live: "实时",
+    connecting: "正在连接实时更新",
+    reconnecting: "实时连接中断，正在重连",
+    liveUnavailable: "实时更新不可用，显示最近数据",
+    loadFailed: "版本读取失败",
     refresh: "刷新",
     current: "当前版本",
     build: "Build",
@@ -40,6 +53,10 @@ const COPY = {
     title: "Platform evolution version",
     subtitle: "A local cadence. It never participates in packaging or release.",
     live: "Live",
+    connecting: "Connecting to live updates",
+    reconnecting: "Live connection lost. Reconnecting.",
+    liveUnavailable: "Live updates unavailable. Showing the last snapshot.",
+    loadFailed: "Could not load version",
     refresh: "Refresh",
     current: "Current version",
     build: "Build",
@@ -84,44 +101,50 @@ export function PlatformVersionRoute() {
   });
   const client = useQueryClient();
   const [attempt, setAttempt] = useState(0);
-  const [disconnected, setDisconnected] = useState(false);
-  const [connected, setConnected] = useState(false);
+  const [streamState, setStreamState] = useState<PlatformVersionStreamState>("connecting");
   const refetchRef = useRef(query.refetch);
   refetchRef.current = query.refetch;
 
   useEffect(() => {
-    setDisconnected(false);
-    const unsubscribe = subscribePlatformVersionEvents((frame) => {
-      setDisconnected(false);
-      if (frame.type === "version.snapshot" && frame.snapshot) {
-        client.setQueryData(["platform-version"], frame.snapshot);
-        setConnected(true);
-        return;
-      }
-      if (frame.type === "version.settled") {
-        void refetchRef.current();
-        return;
-      }
-      if (frame.type === "version.ping") {
-        setConnected(true);
-      }
-    }, () => {
-      setConnected(false);
-      setDisconnected(true);
+    return subscribePlatformVersionEvents({
+      onStateChange: setStreamState,
+      onFrame: (frame) => {
+        if (frame.type === "version.snapshot" && frame.snapshot) {
+          client.setQueryData(["platform-version"], frame.snapshot);
+          return;
+        }
+        if (frame.type === "version.settled") {
+          void refetchRef.current();
+        }
+      },
     });
-    return () => {
-      unsubscribe();
-      setConnected(false);
-    };
   }, [attempt, client]);
 
   const data = query.data;
-  const status = connected ? copy.live
-    : !data && query.isLoading ? copy.loading
-    : !data && query.isError ? (lang === "zh" ? "版本读取失败" : "Could not load version")
-    : disconnected ? (lang === "zh" ? "实时更新不可用，显示最近数据" : "Live updates unavailable. Showing the last snapshot.")
-    : (lang === "zh" ? "已显示最近数据" : "Showing the last snapshot");
   const cadence = data?.cadence;
+  const reconnecting = streamState === "reconnecting"
+    || (streamState === "connecting" && attempt > 0);
+  let statusLabel: string;
+  let statusTone: VStatusTone;
+  if (!data && query.isLoading) {
+    statusLabel = copy.loading;
+    statusTone = "neutral";
+  } else if (!data && query.isError) {
+    statusLabel = copy.loadFailed;
+    statusTone = "danger";
+  } else if (streamState === "connected") {
+    statusLabel = copy.live;
+    statusTone = "success";
+  } else if (reconnecting) {
+    statusLabel = copy.reconnecting;
+    statusTone = "warning";
+  } else if (streamState === "unavailable") {
+    statusLabel = copy.liveUnavailable;
+    statusTone = "warning";
+  } else {
+    statusLabel = copy.connecting;
+    statusTone = "neutral";
+  }
 
   return (
     <div className={styles.page}>
@@ -131,10 +154,12 @@ export function PlatformVersionRoute() {
           <p className={styles.subtitle}>{copy.subtitle}</p>
         </div>
         <div className={styles.headerActions}>
-          <span className={styles.liveLabel}>{status}</span>
+          <VStatusChip role="status" aria-live="polite" tone={statusTone}>
+            {statusLabel}
+          </VStatusChip>
           <VButton type="button" onClick={() => {
             void query.refetch();
-            if (!connected) setAttempt((value) => value + 1);
+            if (streamState !== "connected") setAttempt((value) => value + 1);
           }}>
             {copy.refresh}
           </VButton>
