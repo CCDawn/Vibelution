@@ -58,6 +58,48 @@ function normalizeSearchText(value: string): string {
   return value.trim().toLowerCase();
 }
 
+type ConfigSettingsSearchAlias = {
+  groupId: ConfigSettingsGroupId;
+  pageId: string;
+  sectionId?: string;
+  terms: readonly string[];
+};
+
+// Some settings are frontend-only controls (theme/font size) or model workbench
+// surfaces without editorMeta rows. Keep their search vocabulary bilingual even
+// when the owning backend section is absent from editorSections.
+const CONFIG_SETTINGS_SEARCH_ALIASES: readonly ConfigSettingsSearchAlias[] = [
+  {
+    groupId: "models-profiles",
+    pageId: "model-connection",
+    sectionId: "models",
+    terms: [
+      "api", "api key", "api-key", "apikey", "key",
+      "密钥", "模型服务", "模型连接", "模型库", "服务商", "提供商",
+      "model service", "model services", "model connection", "provider", "providers", "credential", "credentials",
+    ],
+  },
+  {
+    groupId: "workbench-interface",
+    pageId: "workbench-interface",
+    sectionId: "ui",
+    terms: [
+      "theme", "themes", "主题", "外观", "界面外观", "工作台外观", "浅色", "深色",
+      "font", "fonts", "font size", "text size", "字号", "字体", "界面字号", "字体大小", "文字大小",
+      "appearance", "background", "工作台背景",
+    ],
+  },
+  {
+    groupId: "runtime-context",
+    pageId: "runtime-context",
+    sectionId: "context-compression",
+    terms: [
+      "compression", "compress", "context compression", "context-compression",
+      "压缩", "上下文压缩", "摘要",
+    ],
+  },
+];
+
 function pageForSection(
   groups: ConfigSettingsGroup[],
   sectionId: string,
@@ -156,6 +198,19 @@ export function buildConfigSettingsSearchIndex(options: {
 }): ConfigSettingsSearchDocument[] {
   const { groups, editorSections = [], editorMeta = {}, configValues, language = "zh" } = options;
   const documents: ConfigSettingsSearchDocument[] = [];
+  const indexedSectionIds = new Set(
+    editorSections
+      .filter((section) => pageForSection(groups, section.id))
+      .map((section) => section.id),
+  );
+  const pageAliasTerms = (groupId: ConfigSettingsGroupId, pageId: string) =>
+    CONFIG_SETTINGS_SEARCH_ALIASES
+      .filter((alias) => alias.groupId === groupId && alias.pageId === pageId && (!alias.sectionId || !indexedSectionIds.has(alias.sectionId)))
+      .flatMap((alias) => alias.terms);
+  const sectionAliasTerms = (groupId: ConfigSettingsGroupId, pageId: string, sectionId: string) =>
+    CONFIG_SETTINGS_SEARCH_ALIASES
+      .filter((alias) => alias.groupId === groupId && alias.pageId === pageId && alias.sectionId === sectionId)
+      .flatMap((alias) => alias.terms);
 
   for (const group of groups) {
     documents.push({
@@ -173,7 +228,7 @@ export function buildConfigSettingsSearchIndex(options: {
         pageId: page.id,
         title: page.title,
         detail: group.title,
-        haystack: [page.id, page.title, page.summary, group.title, ...page.memberSectionIds].join(" "),
+        haystack: [page.id, page.title, page.summary, group.title, ...page.memberSectionIds, ...pageAliasTerms(group.id, page.id)].join(" "),
         titleHaystack: page.title,
         valueHaystack: "",
       });
@@ -189,7 +244,15 @@ export function buildConfigSettingsSearchIndex(options: {
       sectionId: section.id,
       title: section.title,
       detail: [located.groupTitle, located.pageTitle, section.title].filter(Boolean).join(" · "),
-      haystack: [section.id, section.path, section.title, section.summary, located.pageTitle, located.groupTitle].join(" "),
+      haystack: [
+        section.id,
+        section.path,
+        section.title,
+        section.summary,
+        located.pageTitle,
+        located.groupTitle,
+        ...sectionAliasTerms(located.groupId, located.pageId, section.id),
+      ].join(" "),
       titleHaystack: section.title,
       valueHaystack: "",
     });

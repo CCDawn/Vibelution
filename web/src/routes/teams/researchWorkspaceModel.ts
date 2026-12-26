@@ -15,6 +15,11 @@ export type ResearchWorkspaceView =
   | ResearchStageWorkspaceView
   | ResearchLegacyWorkspaceView;
 
+/** The process workspace already provides the team switcher, member rail and inspector. */
+export function usesResearchProcessWorkspace(view: ResearchWorkspaceView, challengeCup: boolean) {
+  return view === "workflow" || (challengeCup && view === "overview");
+}
+
 export const RESEARCH_WORKSPACE_NAV_ITEMS: Array<{
   view: ResearchStageWorkspaceView;
   zh: string;

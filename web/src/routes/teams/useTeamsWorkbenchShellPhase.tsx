@@ -56,6 +56,7 @@ import {
   canonicalChallengeCupWorkspaceRouteForEffectiveTeam,
   isChallengeCupCanonicalizationTeamOwned,
   isChallengeCupWorkspaceCanonicalizationEligible,
+  usesResearchProcessWorkspace,
 } from "./researchWorkspaceModel";
 
 // Foundation bag boundary: the 328-field workbench bag stays any until Phase 9+ foundation typing.
@@ -304,11 +305,7 @@ export function useTeamsWorkbenchShellPhase(d: any): ReactNode {
   const teamCanvasRequested = searchParams.get("teamConversationTeamId") === effectiveTeamId
     && searchParams.get("teamConversation") === "canvas";
   const researchCanvasVisible = teamConversationRequested || teamCanvasRequested || (teamShellMode === "canvas" && !researchWorkflowTeamSelected);
-  // The Challenge Cup workflow owns its process rail and split geometry inside
-  // ResearchProcessWorkspace; the generic team shell must not mount a second rail.
-  const suppressOuterTeamShellChrome =
-    challengeCupResearchTeamSelected
-    && (researchWorkspaceView === "workflow" || researchWorkspaceView === "overview");
+  const suppressOuterTeamShellChrome = usesResearchProcessWorkspace(researchWorkspaceView, challengeCupResearchTeamSelected);
   // Board/Canvas page recipes own split geometry; rail + inspector widths persist via layoutId.
   const teamsRailResize = useMemo(
     () => ({

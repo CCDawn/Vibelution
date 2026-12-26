@@ -12,7 +12,7 @@ import {
 } from "./teamLazyPanels";
 import { createExperimentController } from "./createExperimentController";
 import { workflowStateLabel } from "./workflowPresentation";
-import type { ResearchStageWorkspaceView } from "./researchWorkspaceModel";
+import { usesResearchProcessWorkspace, type ResearchStageWorkspaceView } from "./researchWorkspaceModel";
 import { TeamCreateToolbarActions } from "./TeamCreateToolbarActions";
 import { renderTeamsTeamSwitcher } from "./renderTeamsShellFrame";
 
@@ -266,10 +266,7 @@ export function createResearchPrimarySurfaceRenderers(ctx: ResearchPrimarySurfac
     sideSlot?: ReactNode;
   }) {
     // Challenge Cup / research workflow team: canonical single-canvas workspace.
-    if (
-      researchWorkspaceView === "workflow"
-      || (challengeCupResearchTeamSelected && researchWorkspaceView === "overview")
-    ) {
+    if (usesResearchProcessWorkspace(researchWorkspaceView, challengeCupResearchTeamSelected)) {
       return renderResearchProcessWorkflowSurface();
     }
     // Progressive fill: mount the stable overview IA immediately.

@@ -101,6 +101,60 @@ describe("configSettingsSearch", () => {
     expect(searchConfigSettings(documents, "")).toEqual([]);
   });
 
+  it("finds model services, appearance controls, and context compression in Chinese and English", () => {
+    const compressionSection: ConfigEditorSection = {
+      id: "context-compression",
+      path: "context-compression",
+      title: "上下文压缩",
+      summary: "上下文压缩",
+      fieldCount: 1,
+    };
+    const cases: Array<[query: string, groupId: string, pageId: string]> = [
+      ["API Key", "models-profiles", "model-connection"],
+      ["api key", "models-profiles", "model-connection"],
+      ["API", "models-profiles", "model-connection"],
+      ["密钥", "models-profiles", "model-connection"],
+      ["模型服务", "models-profiles", "model-connection"],
+      ["字号", "workbench-interface", "workbench-interface"],
+      ["字体", "workbench-interface", "workbench-interface"],
+      ["font size", "workbench-interface", "workbench-interface"],
+      ["主题", "workbench-interface", "workbench-interface"],
+      ["theme", "workbench-interface", "workbench-interface"],
+      ["压缩", "runtime-context", "runtime-context"],
+      ["compression", "runtime-context", "runtime-context"],
+      ["context compression", "runtime-context", "runtime-context"],
+    ];
+
+    for (const language of ["zh", "en"] as const) {
+      const documents = buildConfigSettingsSearchIndex({
+        groups: buildConfigSettingsGroups(sections, groupCopy, language),
+        // Models is a frontend workbench and can be absent from the backend editor sections.
+        editorSections: [...editorSections, compressionSection],
+        editorMeta: baseEditorMeta,
+        language,
+      });
+
+      for (const [query, groupId, pageId] of cases) {
+        expect(searchConfigSettings(documents, query)[0], `${language}:${query}`).toMatchObject({ groupId, pageId });
+      }
+      expect(searchConfigSettings(documents, "字号")[0]).toMatchObject({ sectionId: "ui" });
+      expect(searchConfigSettings(documents, "字体")[0]).toMatchObject({ sectionId: "ui" });
+      expect(searchConfigSettings(documents, "font size")[0]).toMatchObject({ sectionId: "ui" });
+      expect(searchConfigSettings(documents, "压缩")[0]).toMatchObject({ sectionId: "context-compression" });
+    }
+
+    // Without any editor section documents, semantic aliases still land on the owning settings page.
+    const pageOnlyDocuments = buildConfigSettingsSearchIndex({
+      groups: buildConfigSettingsGroups(sections, groupCopy, "en"),
+      editorSections: [],
+      editorMeta: {},
+      language: "en",
+    });
+    for (const [query, groupId, pageId] of cases) {
+      expect(searchConfigSettings(pageOnlyDocuments, query)[0], `page-only:${query}`).toMatchObject({ groupId, pageId });
+    }
+  });
+
   it("builds field-level documents with fieldId, breadcrumb and safe value summary", () => {
     const groups = buildConfigSettingsGroups(sections, groupCopy, "zh");
     const wideEditorSections: ConfigEditorSection[] = [

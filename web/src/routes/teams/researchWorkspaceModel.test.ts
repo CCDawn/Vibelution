@@ -15,6 +15,7 @@ import {
   researchWorkspaceViewLabel,
   teamWorkspaceRoute,
   urlTeamParamIds,
+  usesResearchProcessWorkspace,
 } from "./researchWorkspaceModel";
 
 describe("researchWorkspaceModel", () => {
@@ -152,5 +153,15 @@ describe("researchWorkspaceModel", () => {
     expect(route).toContain("researchView=workflow");
     expect(route).toContain("workflowId=challenge-cup-research");
     expect(route).not.toContain("researchView=discussion");
+  });
+});
+
+describe("process workspace layout", () => {
+  it("gives a single rail to all workflow views and only the Challenge Cup overview", () => {
+    expect(usesResearchProcessWorkspace("workflow", false)).toBe(true);
+    expect(usesResearchProcessWorkspace("workflow", true)).toBe(true);
+    expect(usesResearchProcessWorkspace("overview", true)).toBe(true);
+    expect(usesResearchProcessWorkspace("overview", false)).toBe(false);
+    expect(usesResearchProcessWorkspace("experiment", true)).toBe(false);
   });
 });

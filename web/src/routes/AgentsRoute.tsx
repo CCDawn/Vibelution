@@ -124,6 +124,7 @@ import {
   agentCenterModelsRoute,
   agentCenterPromptsRoute,
   agentCenterToolsRoute,
+  normalizeAgentCenterConfigSection,
 } from "./agentCenterRoutes";
 import { agentDisplayInfo } from "./agentDisplay";
 import {
@@ -439,6 +440,10 @@ export function AgentsRoute() {
     [requestedAgentId, searchParams],
   );
   const requestedPane = useMemo(() => normalizeAgentConfigPane(searchParams.get("pane")), [searchParams]);
+  const requestedConfigSection = useMemo(
+    () => normalizeAgentCenterConfigSection(searchParams.get("configSection")),
+    [searchParams],
+  );
   const hasRequestedPane = searchParams.has("pane");
   const returnToPath = useMemo(() => safeAgentCenterReturnTo(searchParams.get("returnTo")), [searchParams]);
   const returnToLabel = useMemo(() => agentCenterReturnLabel(searchParams.get("returnLabel"), lang), [lang, searchParams]);
@@ -2346,6 +2351,7 @@ export function AgentsRoute() {
     activePane,
     agentId: selectedAgent.agentId,
     preferOpsSection: (selectedAgent.health?.length ?? 0) > 0,
+    requestedConfigSection,
     header: {
       copy,
       lang,
@@ -2801,6 +2807,7 @@ export function AgentsRoute() {
     promoteAgentModelMutation.variables,
     resetOptions,
     resettingAgentIds,
+    requestedConfigSection,
     resolveToolGovernanceMutation.isPending,
     resolveToolGovernanceMutation.variables,
     runtimeFocusEvidence,

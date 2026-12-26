@@ -67,6 +67,7 @@ import { useMemoryItemMutations } from "./memory/useMemoryItemMutations";
 import { canExecuteMemoryCleanup } from "./memory/memoryCleanupSafety";
 import { useMemoryKnowledgeMutations } from "./memory/useMemoryKnowledgeMutations";
 import { useMemoryCoreQueries, useMemoryKnowledgeQueries, isLibraryMemoryView, isPersonalMemoryView, isTeamMemoryView } from "./memory/useMemoryWorkbenchQueries";
+import { TeamKnowledgeCreate } from "./memory/TeamKnowledgeCreate";
 import catalogStyles from "./memory/teamKnowledgeCatalog.styles";
 import {
   toAgentMemoryAgentView,
@@ -1083,7 +1084,7 @@ const COPY: Record<"zh" | "en", Copy> = {
     reloadLatestKnowledge: "重新读取最新版本",
     noKnowledgeBases: "当前身份没有可见的知识库",
     noTeamKnowledgeBases: "还没有团队知识库",
-    teamKnowledgeEmptyHint: "可在「团队」页面打开团队，从「知识库」入口创建或进入。",
+    teamKnowledgeEmptyHint: "点“新建团队知识库”，选择团队和成员即可创建。已有知识库可从列表打开。",
     readIdentity: "读取身份",
     chooseReadIdentity: "选择读取身份",
     teamKnowledgeUnreadMeta: "条 · 当前身份不可读",
@@ -1591,7 +1592,7 @@ const COPY: Record<"zh" | "en", Copy> = {
     reloadLatestKnowledge: "Reload latest revision",
     noKnowledgeBases: "No knowledge bases visible to the current identity",
     noTeamKnowledgeBases: "No team knowledge bases yet",
-    teamKnowledgeEmptyHint: "Open a team from the Teams page and use its Knowledge entry to create or open a library.",
+    teamKnowledgeEmptyHint: "Select New team library and choose a team and member, or open a library from the list.",
     readIdentity: "Reading identity",
     chooseReadIdentity: "Choose a reading identity",
     teamKnowledgeUnreadMeta: "items · not readable by this identity",
@@ -2661,7 +2662,7 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
       )) {
         return true;
       }
-      if (!requestedTeamId) {
+      if (requestedKnowledgeBaseId || !requestedTeamId) {
         return false;
       }
       const ownerId = knowledgeBaseOwnerId(base);
@@ -2882,6 +2883,21 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     setGraphSearchText("");
     setActiveGraphNodeType("");
     setSelectedGraphNodeId(nodeId);
+  };
+  const selectTeamLibrary = (id: string, creatorId?: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.delete("teamId");
+    next.delete("item");
+    if (id) next.set("knowledgeBaseId", id);
+    else next.delete("knowledgeBaseId");
+    if (creatorId) {
+      next.set("agentId", creatorId);
+      next.delete("q");
+      setSearchText("");
+    }
+    setActiveItemId("");
+    setActiveKnowledgeBaseId(id);
+    setSearchParams(next);
   };
   const changeTeamReader = (agentId: string) => {
     const next = new URLSearchParams(searchParams);
@@ -3153,6 +3169,10 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
       searchText,
       requestedKnowledgeActorAgentId,
     );
+    if (forcedView === "team") {
+      if (requestedTeamId) next.set("teamId", requestedTeamId);
+      if (requestedKnowledgeBaseId) next.set("knowledgeBaseId", requestedKnowledgeBaseId);
+    }
     if (next.toString() !== searchParamText) {
       setSearchParams(next, { replace: true });
     }
@@ -3164,6 +3184,8 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     activeManageFilter,
     activeSectionId,
     requestedKnowledgeActorAgentId,
+    requestedTeamId,
+    requestedKnowledgeBaseId,
     searchParamText,
     searchText,
     setSearchParams,
@@ -3992,7 +4014,7 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
         browseSelectCard: copy.browseSelectTeam,
         browseEmptyCards: copy.noTeamKnowledgeBases,
         browseEmptyCardsHint: copy.teamKnowledgeEmptyHint,
-        browseEmptyEntries: copy.noMatches,
+        browseEmptyEntries: teamSearch ? copy.noMatches : lang === "zh" ? "知识库已打开，还没有知识条目。" : "This library is open and has no entries yet.",
         noContent: copy.noContent,
         searchPlaceholder: copy.searchTeam,
         ungrouped: copy.groupTeamFallback,
@@ -4000,6 +4022,7 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
         collapseGroup: copy.collapseGroup,
       }}
       header={(
+        <>
         <label className={catalogStyles.identityField}>
           {copy.readIdentity}
           <VStringSelect
@@ -4020,6 +4043,11 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
             onValueChange={changeTeamReader}
           />
         </label>
+        <TeamKnowledgeCreate
+          lang={lang}
+          onCreated={(agentId, base) => selectTeamLibrary(knowledgeBaseRequestId(base), agentId)}
+        />
+        </>
       )}
       searchText={searchText}
       onSearchTextChange={setSearchText}
@@ -4032,8 +4060,8 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
           : `${base.stats.itemCount} ${copy.memoryCount}`,
       }))}
       selectedCardId={activeKnowledgeBaseId}
-      onSelectCard={setActiveKnowledgeBaseId}
-      onClearCard={() => setActiveKnowledgeBaseId("")}
+      onSelectCard={(id) => selectTeamLibrary(id)}
+      onClearCard={() => selectTeamLibrary("")}
       selectedNotice={selectedTeamDenied && activeKnowledgeBase ? (
         <div className={catalogStyles.notice}>
           <p className={catalogStyles.noticeText}>

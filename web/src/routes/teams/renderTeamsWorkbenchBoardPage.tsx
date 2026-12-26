@@ -19,7 +19,7 @@ export type TeamsWorkbenchBoardPageProps = {
   workflowPending: boolean;
   workflowReady: boolean;
   challengeCupResearchTeamSelected: boolean;
-  /** Challenge Cup workflow owns its own process rail and pane geometry. */
+  /** The process workspace owns its own process rail and pane geometry. */
   suppressOuterShellChrome?: boolean;
   overviewSlot: ReactNode;
   stageSlot: ReactNode;
@@ -135,7 +135,7 @@ export function renderTeamsWorkbenchBoardPage(props: TeamsWorkbenchBoardPageProp
         ariaLabel={p.selectedTeamContextTitle}
         title={p.lang === "zh" ? "团队工作台" : "Team workbench"}
         rail={suppressOuterShellChrome ? null : p.teamShellRail}
-        toolbar={p.challengeCupResearchTeamSelected ? undefined : p.teamShellToolbar}
+        toolbar={suppressOuterShellChrome || p.challengeCupResearchTeamSelected ? undefined : p.teamShellToolbar}
         // Process / challenge board: pure fill host (no pad/scroll/content-start floor).
         // Absolute children (ResearchProcessWorkspace) pin to this cell.
         boardClassName={

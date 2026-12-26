@@ -206,6 +206,47 @@ describe("conversation starter cards and builtin slash commands", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it("keeps a non-empty multiline draft intact when a starter card is clicked", async () => {
+    const fetchMock = fetchRoutes({ command: backendStarters[0].command, starters: backendStarters });
+    vi.stubGlobal("fetch", fetchMock);
+    seedControlTokenForTests();
+    const draft = "第一行草稿\n第二行仍然保留";
+    const onComposerChange = vi.fn();
+    const onSubmit = vi.fn();
+
+    await renderConversation({ composerValue: draft, onComposerChange, onSubmit });
+
+    const cards = Array.from(container?.querySelectorAll<HTMLButtonElement>('[data-vui="conversation-starter-card"]') ?? []);
+    expect(cards).toHaveLength(3);
+    await act(async () => {
+      cards[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+
+    expect(onComposerChange).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    const field = container?.querySelector<HTMLTextAreaElement>("textarea");
+    expect(field?.value).toBe(draft);
+    async function press(label: string) {
+      const button = Array.from(document.querySelectorAll("button")).find((item) => item.textContent === label);
+      expect(button, label).toBeTruthy();
+      await act(async () => { button?.click(); });
+    }
+    await press("取消");
+    expect(onComposerChange).not.toHaveBeenCalled();
+    field?.setSelectionRange(1, 3);
+    await act(async () => { cards[0]?.click(); });
+    await press("在光标处插入");
+    expect(onComposerChange).toHaveBeenLastCalledWith(draft.slice(0, 3) + backendStarters[0].command + draft.slice(3));
+    await press("撤销示例");
+    expect(onComposerChange).toHaveBeenLastCalledWith(draft);
+    await act(async () => { cards[0]?.click(); });
+    await press("替换草稿");
+    expect(onComposerChange).toHaveBeenLastCalledWith(backendStarters[0].command);
+    await press("撤销示例");
+    expect(onComposerChange).toHaveBeenLastCalledWith(draft);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("falls back to dictionary starters when the backend returns none", async () => {
     const fetchMock = fetchRoutes({ command: "", starters: [] });
     vi.stubGlobal("fetch", fetchMock);

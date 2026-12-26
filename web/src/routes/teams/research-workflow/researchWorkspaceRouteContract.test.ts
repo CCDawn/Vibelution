@@ -32,7 +32,7 @@ describe("researchWorkspaceRouteContract", () => {
     expect(modelSource).toContain('"workflow"');
     expect(modelSource).toContain("科研流程");
     expect(primarySource).toContain("ResearchProcessWorkspace");
-    expect(primarySource).toContain('researchWorkspaceView === "workflow"');
+    expect(primarySource).toContain("usesResearchProcessWorkspace(researchWorkspaceView, challengeCupResearchTeamSelected)");
     expect(primarySource).toContain("challengeCupResearchTeamSelected");
   });
 

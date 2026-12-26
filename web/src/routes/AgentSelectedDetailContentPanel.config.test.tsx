@@ -11,14 +11,16 @@ vi.mock("./finance/FinancialAssistantStatusNote", () => ({FinancialAssistantStat
 vi.mock("./AgentConfigPrimaryPanePanel", () => ({AgentConfigPrimaryPanePanel: ({section}:{section:string}) => <output data-section={section}>{section}</output>}));
 vi.mock("./AgentConfigPolicyPanePanel", () => ({AgentConfigPolicyPanePanel: () => <output data-section="capability"/>}));
 vi.mock("./AgentRuntimePolicyPanel", () => ({AgentRuntimePolicyPanel: () => <output data-section="runtime"/>}));
+vi.mock("./agent-plugins/AgentVirtualHumanPluginPanel", () => ({AgentVirtualHumanPluginPanel: () => null}));
+vi.mock("./AgentConfigReferencesPanePanel", () => ({AgentConfigReferencesPanePanel: () => null}));
 
-import { AgentSelectedDetailContentPanel, type AgentSelectedDetailContentPanelProps } from "./AgentSelectedDetailContentPanel";
+import { AgentSelectedDetailContentPanel, type AgentConfigSectionId, type AgentSelectedDetailContentPanelProps } from "./AgentSelectedDetailContentPanel";
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
-async function render(agentId="a", agentName="A", preferOpsSection=false) {
+async function render(agentId="a", agentName="A", preferOpsSection=false, requestedConfigSection?: AgentConfigSectionId) {
   if (!host) {host=document.createElement("div");document.body.append(host);root=createRoot(host);}
-  const props = {activePane:"config",agentId,header:{lang:"zh",agentName},configPrimary:{personaProfile:{},taskProfile:{},healthMaintenance:{health:{hasIssues:false}}},configPolicies:{},activity:{runtimePolicy:{}},preferOpsSection} as AgentSelectedDetailContentPanelProps;
+  const props = {activePane:"config",agentId,header:{lang:"zh",agentName},configPrimary:{personaProfile:{},taskProfile:{},healthMaintenance:{health:{hasIssues:false}}},configPolicies:{},activity:{runtimePolicy:{}},preferOpsSection,requestedConfigSection} as AgentSelectedDetailContentPanelProps;
   await act(async()=>{root?.render(<AgentSelectedDetailContentPanel {...props}/>);await vi.dynamicImportSettled();});
 }
 afterEach(()=>{act(()=>root?.unmount());host?.remove();root=null;host=null;});
@@ -39,5 +41,16 @@ describe("Agent configuration navigation",()=>{
     expect(host?.querySelector('[data-section="persona"]')).not.toBeNull();
     await render("b","B");
     expect(host?.querySelector('[data-section="models"]')).not.toBeNull();
+  });
+  it("honors an explicit models section over the health-based ops preference and still allows manual switching",async()=>{
+    await render("a","A",true,"models");
+    expect(host?.querySelector('[data-section="models"]')).not.toBeNull();
+    expect(Array.from(host!.querySelectorAll<HTMLButtonElement>('nav button')).find(e=>e.textContent==="模型")?.getAttribute("aria-pressed")).toBe("true");
+    await act(async()=>{Array.from(host!.querySelectorAll<HTMLButtonElement>('nav button')).find(e=>e.textContent==="基本")?.click();await vi.dynamicImportSettled();});
+    expect(host?.querySelector('[data-section="basic"]')).not.toBeNull();
+  });
+  it("keeps the health-based ops preference for ordinary configuration navigation",async()=>{
+    await render("a","A",true);
+    expect(host?.querySelector('[data-section="ops"]')).not.toBeNull();
   });
 });

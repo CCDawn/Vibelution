@@ -723,6 +723,8 @@ describe("AgentsRoute layout contract", () => {
   });
 
   it("uses filter, table, and detail panels instead of a card wall", () => {
+    expect(routeSource).toMatch(/normalizeAgentCenterConfigSection\(searchParams\.get\("configSection"\)\)/);
+    expect(routeSource).toMatch(/preferOpsSection:[^\n]+\n\s+requestedConfigSection,/);
     expect(workspaceLayoutPanelSource).toContain("<AgentFilterRail");
     expect(workspaceLayoutPanelSource).toContain("<AgentListWorkspacePanel");
     expect(routeSource).not.toContain("<AgentFilterRail");

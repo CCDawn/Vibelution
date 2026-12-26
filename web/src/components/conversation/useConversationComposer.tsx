@@ -15,6 +15,7 @@ import {
   Square,
   X,
 } from "lucide-react";
+import { useStarterDraft } from "./useStarterDraft";
 import React, {
   DragEvent,
   useCallback,
@@ -466,11 +467,6 @@ export function useConversationComposer({
   );
   // Escape dismisses the list for the exact draft that produced it; any edit
   // (including the builtin clearing the draft) re-arms suggestions.
-  // The draft is read by ref inside callbacks that must keep a stable identity:
-  // a value captured from props would change on every keystroke and defeat the
-  // memo boundary that keeps keystrokes out of the timeline render.
-  const composerValueRef = useRef(composerValue);
-  composerValueRef.current = composerValue;
   const [slashDismissedAtValue, setSlashDismissedAtValue] = useState<string | null>(null);
   const [slashActiveIndex, setSlashActiveIndex] = useState(-1);
   useEffect(() => {
@@ -603,16 +599,8 @@ export function useConversationComposer({
     setSlashActiveIndex(-1);
   }
 
-  // Stable identity is load-bearing: the island reports this upward, and a new
-  // function per render would loop renders between island and parent.
-  const handleStarterCardActivate = useCallback(
-    (starter: ComposerStarter) => {
-      // Fill the composer for editing; the starter is never auto-submitted.
-      onComposerChange(starter.command);
-      requestAnimationFrame(() => composerInputRef.current?.focus());
-    },
-    [onComposerChange, composerInputRef],
-  );
+  const { activate: handleStarterCardActivate, dialog: starterDialog, restore: undoStarter } =
+    useStarterDraft(sessionId, composerValue, composerInputRef, onComposerChange, lang === "zh");
 
   function handleComposerDragEnter(event: DragEvent<HTMLDivElement>) {
     const acceptsImage = composerCanAcceptImageDrop && hasComposerImageDragPayload(event.dataTransfer);
@@ -928,6 +916,14 @@ export function useConversationComposer({
             <div className={styles.composerGuidance} role="status" aria-live="polite" data-composer-guidance>
               <span className={styles.composerGuidanceIcon} aria-hidden="true">i</span>
               <span>{composerGuidance}</span>
+            </div>
+          ) : null}
+          {starterDialog}
+          {undoStarter ? (
+            <div className={styles.composerGuidance} role="status">
+              <VButton type="button" variant="secondary" density="compact" onPress={undoStarter}>
+                {lang === "zh" ? "撤销示例" : "Undo example"}
+              </VButton>
             </div>
           ) : null}
           {composerPasteNotice ? (
@@ -1287,6 +1283,12 @@ export function useConversationComposer({
               }
             }}
             onKeyDown={(event) => {
+              if (undoStarter && !event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey)
+                && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
+                event.preventDefault();
+                undoStarter();
+                return;
+              }
               // Find-in-transcript Esc first（优先于停止语义）：查找条打开时
               // Esc 只关查找条，绝不触发轮次停止。
               if (conversationFindOpen && event.key === "Escape" && !event.nativeEvent.isComposing) {

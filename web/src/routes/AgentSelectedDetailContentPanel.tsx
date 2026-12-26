@@ -5,6 +5,7 @@ import {
   AgentDetailHeaderPanel,
   type AgentDetailHeaderPaneView,
 } from "./AgentDetailHeaderPanel";
+import type { AgentCenterConfigSection } from "./agentCenterRoutes";
 import { AgentFocusedOverviewPanel } from "./AgentFocusedOverviewPanel";
 import { AgentManagementBriefPanel } from "./AgentManagementBriefPanel";
 import { AgentOverviewResourcesPanel } from "./AgentOverviewResourcesPanel";
@@ -15,7 +16,7 @@ import type { AgentPerceptionDraftState, AgentPerceptionDraftStore } from "./age
 
 export type AgentSelectedDetailPaneId = "overview" | "config" | "activity" | "perception";
 
-export type AgentConfigSectionId = "models" | "basic" | "persona" | "task" | "capability" | "runtime" | "ops";
+export type AgentConfigSectionId = AgentCenterConfigSection;
 
 /** Secondary panes — kept off the default overview graph (F3-B). */
 const AgentActivityPanePanel = lazy(() =>
@@ -68,7 +69,16 @@ export type AgentSelectedDetailContentPanelProps = {
   onOpenSession: (sessionId: string) => void;
   /** Prefer opening ops when agent has health issues. */
   preferOpsSection?: boolean;
+  /** Explicit route-selected config section; overrides the health-based default. */
+  requestedConfigSection?: AgentCenterConfigSection | null;
 };
+
+function resolveConfigSection(
+  preferOpsSection: boolean,
+  requestedConfigSection?: AgentCenterConfigSection | null,
+): AgentConfigSectionId {
+  return requestedConfigSection ?? (preferOpsSection ? "ops" : "models");
+}
 
 function configSectionLabels(lang: "zh" | "en") {
   return lang === "zh"
@@ -124,9 +134,10 @@ export function AgentSelectedDetailContentPanel({
   activity,
   onOpenSession,
   preferOpsSection = false,
+  requestedConfigSection = null,
 }: AgentSelectedDetailContentPanelProps) {
   const [configSection, setConfigSection] = useState<AgentConfigSectionId>(
-    preferOpsSection ? "ops" : "models",
+    resolveConfigSection(preferOpsSection, requestedConfigSection),
   );
   const [perceptionDrafts, setPerceptionDrafts] = useState<AgentPerceptionDraftState>({});
   const perceptionDraftStore = useMemo<AgentPerceptionDraftStore>(() => ({
@@ -139,8 +150,8 @@ export function AgentSelectedDetailContentPanel({
     if (activePane !== "config") {
       return;
     }
-    setConfigSection(preferOpsSection ? "ops" : "models");
-  }, [activePane, agentId, preferOpsSection]);
+    setConfigSection(resolveConfigSection(preferOpsSection, requestedConfigSection));
+  }, [activePane, agentId, preferOpsSection, requestedConfigSection]);
 
   const opsBadge = useMemo(() => {
     const health = configPrimary.healthMaintenance?.health;

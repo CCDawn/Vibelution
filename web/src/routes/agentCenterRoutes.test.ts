@@ -54,4 +54,27 @@ describe("agentCenterRoutes", () => {
     expect(safeAgentCenterReturnToPath("/\\example.com")).toBe("");
     expect(agentCenterToolsRoute({ agentId: "agent-1", returnTo: "https://example.com" })).toBe("/agents/tools?agent=agent-1");
   });
+
+  it("deep-links a whitelisted Agent configuration section and retains return context", () => {
+    const route = agentCenterConfigRoute({
+      agentId: "agent-1",
+      returnLabel: "炒股智能体",
+      returnTo: "/finance?session=native-session",
+      configSection: "models",
+    });
+    const params = new URLSearchParams(route.split("?")[1]);
+
+    expect(route).toContain("configSection=models");
+    expect(params.get("pane")).toBe("config");
+    expect(params.get("agent")).toBe("agent-1");
+    expect(params.get("returnTo")).toBe("/finance?session=native-session");
+    expect(params.get("returnLabel")).toBe("炒股智能体");
+    expect(agentCenterConfigRoute({ agentId: "agent-1" })).toBe("/agents?pane=config&agent=agent-1");
+    expect(agentCenterConfigRoute({ agentId: "agent-1", configSection: "not-a-section" })).toBe(
+      "/agents?pane=config&agent=agent-1",
+    );
+    expect(agentCenterConfigRoute({ agentId: "agent-1", pane: "overview", configSection: "models" })).toBe(
+      "/agents?pane=overview&agent=agent-1",
+    );
+  });
 });

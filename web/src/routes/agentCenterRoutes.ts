@@ -2,6 +2,30 @@ import { safeReturnToPath } from "../app/navigationReturn";
 
 export type AgentCenterPane = "overview" | "config" | "activity";
 
+export type AgentCenterConfigSection =
+  | "models"
+  | "basic"
+  | "persona"
+  | "task"
+  | "capability"
+  | "runtime"
+  | "ops";
+
+const AGENT_CENTER_CONFIG_SECTIONS: readonly AgentCenterConfigSection[] = [
+  "models",
+  "basic",
+  "persona",
+  "task",
+  "capability",
+  "runtime",
+  "ops",
+];
+
+export function normalizeAgentCenterConfigSection(value: string | null | undefined): AgentCenterConfigSection | null {
+  const normalized = String(value || "").trim().toLowerCase();
+  return AGENT_CENTER_CONFIG_SECTIONS.find((section) => section === normalized) ?? null;
+}
+
 export type AgentCenterReturnLabel =
   | "agents"
   | "companions"
@@ -15,6 +39,7 @@ export type AgentCenterReturnLabel =
 
 type AgentCenterConfigRouteOptions = {
   agentId?: string | null;
+  configSection?: AgentCenterConfigSection | string | null;
   pane?: AgentCenterPane;
   returnLabel?: AgentCenterReturnLabel | string | null;
   returnTo?: string | null;
@@ -61,6 +86,7 @@ export function safeAgentCenterReturnToPath(value: string | null | undefined) {
 
 export function agentCenterConfigRoute({
   agentId,
+  configSection,
   pane = "config",
   returnLabel,
   returnTo,
@@ -69,6 +95,7 @@ export function agentCenterConfigRoute({
   const normalizedAgentId = String(agentId || "").trim();
   const normalizedReturnLabel = String(returnLabel || "").trim();
   const normalizedReturnTo = safeAgentCenterReturnToPath(returnTo);
+  const normalizedConfigSection = normalizeAgentCenterConfigSection(configSection);
 
   if (normalizedAgentId) {
     params.set("agent", normalizedAgentId);
@@ -78,6 +105,9 @@ export function agentCenterConfigRoute({
   }
   if (normalizedReturnLabel) {
     params.set("returnLabel", normalizedReturnLabel);
+  }
+  if (pane === "config" && normalizedConfigSection) {
+    params.set("configSection", normalizedConfigSection);
   }
 
   return `/agents?${params.toString()}`;

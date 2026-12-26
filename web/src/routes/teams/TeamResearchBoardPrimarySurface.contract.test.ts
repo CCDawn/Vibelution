@@ -65,8 +65,8 @@ describe("TeamResearchBoardPrimarySurface extraction contract", () => {
     expect(boardPageSource).toContain("展开状态栏");
     expect(readFileSync(new URL("./teamResearchPrimarySurfaceRenderers.tsx", import.meta.url), "utf8")).toContain("toolbarLeading");
     expect(readFileSync(new URL("./research-workflow/ResearchProcessWorkspace.tsx", import.meta.url), "utf8")).toContain("railTitle={toolbarLeading ?? teamName}");    expect(readFileSync(new URL("./useTeamsWorkbenchShellPhase.tsx", import.meta.url), "utf8")).toContain("const statusCta = researchWorkflowTeamSelected && researchPrimaryAction");
-    expect(readFileSync(new URL("./useTeamsWorkbenchShellPhase.tsx", import.meta.url), "utf8")).toMatch(
-      /challengeCupResearchTeamSelected\s*&&\s*\(researchWorkspaceView === "workflow" \|\| researchWorkspaceView === "overview"\)/,
+    expect(readFileSync(new URL("./useTeamsWorkbenchShellPhase.tsx", import.meta.url), "utf8")).toContain(
+      "usesResearchProcessWorkspace(researchWorkspaceView, challengeCupResearchTeamSelected)",
     );
   });
 

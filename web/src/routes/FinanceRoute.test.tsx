@@ -117,6 +117,9 @@ async function render(path = "/finance") {
 }
 async function settle() { await act(async () => new Promise((resolve) => setTimeout(resolve, 20))); }
 function button(label: string) { return [...document.querySelectorAll("button")].find((item) => item.textContent?.includes(label) || item.getAttribute("aria-label") === (label === "新研究" ? "追加研究" : label)); }
+function linkQuery(link: HTMLAnchorElement | null | undefined) {
+  return new URLSearchParams((link?.getAttribute("href") ?? "").split("?")[1] ?? "");
+}
 async function chooseTab(label: string) {
   const tab = [...container.querySelectorAll<HTMLElement>('[role="tab"]')].find(item => item.textContent === label);
   if (tab) await act(async () => tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
@@ -394,6 +397,14 @@ describe("financial assistant page", () => {
     await render("/finance?session=native-session");
     await chooseTab("主题研究");
     expect(container.textContent).toContain("研究模型暂不可用");
+    const modelSettingsLink = [...container.querySelectorAll<HTMLAnchorElement>("a")]
+      .find((link) => link.textContent?.includes("检查助手配置"));
+    const modelSettingsQuery = linkQuery(modelSettingsLink);
+    expect(modelSettingsQuery.get("pane")).toBe("config");
+    expect(modelSettingsQuery.get("agent")).toBe("finance-a");
+    expect(modelSettingsQuery.get("configSection")).toBe("models");
+    expect(modelSettingsQuery.get("returnTo")).toBe(container.querySelector("output")?.textContent);
+    expect(modelSettingsQuery.get("returnLabel")).toBe("炒股智能体");
     expect(button("开始主题研究")?.disabled).toBe(true);
     await act(async () => button("开始主题研究")!.click());
     expect(createChatSession).not.toHaveBeenCalled();
@@ -638,7 +649,14 @@ describe("financial assistant page", () => {
     expect(container.querySelector('[data-vui-domain-recipe="financial-assistant-workspace"]')).not.toBeNull();
     expect(container.textContent).toContain("finance-workspace");
     expect(container.querySelector('[data-vui-domain-recipe="financial-assistant-workspace"] > header')).toBeNull();
-    expect(container.querySelector('[data-vui="split-sidebar"] a[aria-label="模型与助手配置"]')).not.toBeNull();
+    const modelSettingsLink = container.querySelector<HTMLAnchorElement>('[data-vui="split-sidebar"] a[aria-label="模型与助手配置"]');
+    expect(modelSettingsLink).not.toBeNull();
+    const modelSettingsQuery = linkQuery(modelSettingsLink);
+    expect(modelSettingsQuery.get("pane")).toBe("config");
+    expect(modelSettingsQuery.get("agent")).toBe("finance-a");
+    expect(modelSettingsQuery.get("configSection")).toBe("models");
+    expect(modelSettingsQuery.get("returnTo")).toBe("/finance?session=native-session");
+    expect(modelSettingsQuery.get("returnLabel")).toBe("炒股智能体");
   });
 
   it("rejects a session belonging to an ordinary agent", async () => {
