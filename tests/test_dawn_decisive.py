@@ -318,3 +318,85 @@ def test_wire_proof_is_not_a_grant(tmp_path):
     put(batch / "wire-audit/formal-route.json", route={"action": "diagnose"})
     with pytest.raises(ValueError, match="missing"):
         study.wire_review(batch, "child", 42, "sha")
+
+
+def test_recorded_pair_stops_before_old_ticket(tmp_path):
+    team, _, folder, control, _ = seed(tmp_path)
+    hand = read(team / "automation.json")
+    rid = hand["roundId"]
+    assert control.handle(
+        {
+            "action": "guide",
+            "guidance": study.GUIDANCE,
+            "expectedRevision": 2,
+            "requestId": "hold-state",
+        }
+    )["ok"]
+    req = {
+        "operation": "dawn-decisive-v1",
+        "batch": "r999p-20261225",
+        "revision": 1,
+        "parent": "rnd_" + "c" * 32,
+    }
+    pin = put(tmp_path / "dispatch/priority.json", **req)
+    put(tmp_path / "dispatch/active-return.json", round=req["parent"])
+    cross = put(folder / "cross-check.json", request=req)
+    manifest = put(
+        folder / "release.json", round=rid, files={"cross-check.json": cross}
+    )
+    m = put(folder / "measurement.json", ok=True)
+    post = put(folder / "post-result.json", measurement=m, direction={"action": "hold"})
+    pkg = put(folder / "package-verified.json", **{"measurement.json": m})
+    pins = {
+        "release.json": manifest,
+        "measurement.json": m,
+        "package-verified.json": pkg,
+        "post-result.json": post,
+    }
+    signoff = put(folder / "signoff.json", round=rid, pins=pins, summary="record")
+    proof = put(
+        folder / "evidence_receipt.json",
+        round=rid,
+        pins=pins,
+        summary="record",
+        promote=False,
+        signoff=signoff,
+    )
+    put(
+        folder / "kb-receipt.json", round=rid, knowledge=proof, retrieved=True, item="k"
+    )
+    put(
+        folder / "schedule.json",
+        round=rid,
+        status="recorded",
+        item="k",
+        autoLaunch=False,
+        nextAction="hold",
+        digest=manifest,
+    )
+
+    def tick():
+        return cycle.run(tmp_path, team, execute=True, priority_pin=pin)
+
+    assert (
+        tick()
+        == tick()
+        == {"state": "hold", "reason": "record_only", "child": rid, "knowledge": "k"}
+    )
+    assert (
+        read(team / "automation.json") == hand
+        and cycle.status(control)["revision"] == 3
+    )
+    put(team / "automation.json", **dict(hand, knowledgeId="wrong"))
+    with pytest.raises(ValueError, match="unverified priority hold"):
+        tick()
+    put(team / "automation.json", **hand)
+    assert control.handle(
+        {
+            "action": "guide",
+            "guidance": "superseded",
+            "expectedRevision": 3,
+            "requestId": "later",
+        }
+    )["ok"]
+    assert tick()["state"] == "waiting_return_ticket"

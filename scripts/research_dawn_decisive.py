@@ -223,12 +223,56 @@ def package(cycle, batch, child, parent, evaluation, facts, cases, source):
     return digest(canonical(manifest))
 
 
+def recorded_hold(root, handoff, state, request):
+    """The signed child, not a stale return ticket, establishes the final hold."""
+    rid = handoff["roundId"]
+    if (
+        handoff["stage"] != "recorded"
+        or handoff["nextRoundId"]
+        or state["active"]
+        or state["guidance"] != GUIDANCE
+        or state["revision"] != request["revision"] + 2
+        or request["operation"] != "dawn-decisive-v1"
+        or not re.fullmatch("rnd_[0-9a-f]{32}", rid)
+    ):
+        return None
+    batch = root / binding.next_batch(request["batch"])
+    require(not batch.is_symlink(), "indirect priority batch")
+    schedule = batch / "schedule.json"
+    if not schedule.is_file():
+        return None
+    receipt = read(schedule)
+    if receipt.get("round") != rid or receipt.get("nextAction") != "hold":
+        return None
+    kb, record = signed(batch)
+    manifest = read(batch / "release.json", receipt["digest"])
+    cross = read(batch / "cross-check.json", manifest["files"]["cross-check.json"])
+    post = read(batch / "post-result.json", record["pins"]["post-result.json"])
+    require(
+        receipt["status"] == "recorded"
+        and receipt["autoLaunch"] is False
+        and receipt["digest"] == record["pins"]["release.json"]
+        and cross["request"] == request
+        and manifest["round"] == kb["round"] == rid
+        and kb["item"] == handoff["knowledgeId"] == receipt["item"]
+        and post["direction"]["action"] == "hold"
+        and record["promote"] is False,
+        "unverified priority hold",
+    )
+    return {
+        "state": "hold",
+        "reason": "record_only",
+        "child": rid,
+        "knowledge": kb["item"],
+    }
+
+
 def priority(cycle, root, path, handoff, control, state, pin, adapter_pin, binding_pin):
     req = root / "dispatch/priority.json"
     request = read(req, pin)
     parent = request["parent"]
     if handoff["roundId"] != parent:
-        return None
+        return recorded_hold(root, handoff, state, request)
     child = handoff["nextRoundId"]
     require(
         re.fullmatch("rnd_[0-9a-f]{32}", parent)
