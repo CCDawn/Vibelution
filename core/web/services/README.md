@@ -106,6 +106,7 @@
 | --- | --- | --- | --- | --- |
 | `agent_bulk_delete_service.py` | Bulk Agent delete/archive orchestration helpers. | — | `agents.py` | `test_agent_reset_direct_session_safety.py`, `test_agent_bulk_route_contract.py`, `test_team_service.py` |
 | `agent_bulk_edit_service.py` | Bulk Agent edit orchestration helpers. | — | `agents.py` | `test_agent_bulk_edit_service.py` |
+| `agent_capabilities_service.py` | Read-only Agent capability templates, diagnostics, and bounded local probes. | — | `agents.py` | `test_agent_capabilities_service.py` |
 | `agent_config_change_service.py` | Append-only private drafts and revision evidence for Agent configuration. | — | `agents.py` | `test_agent_config_ssot_contract.py`, `test_agent_config_change_service.py`, `test_agent_config_change_route_contract.py` |
 | `agent_config_workspace_service.py` | Read-only Agent configuration workspace aggregation. | — | `agents.py` | `test_agent_config_ssot_contract.py`, `test_team_service.py`, `test_tool_approval_flow.py` |
 | `agent_directory_service.py` | Persistent AgentInstance registry for chat-facing agents. | `agent_directory/` | `agents.py` | `test_agent_config_ssot_contract.py`, `test_agent_reset_direct_session_safety.py` |
@@ -176,9 +177,14 @@
 | Facade | 职责（docstring） | Pack | Routes（主） | Tests（启发式） |
 | --- | --- | --- | --- | --- |
 | `challenge_cup_versioning_service.py` | Lightweight Challenge Cup candidate versioning ledger. | — | — | `test_challenge_cup_versioning_service.py`, `test_challenge_cup_operations_tools.py` |
+| `research_batch_service.py` | R3 批处理作业、Worker 租约 fencing 与内容寻址产物服务。 | — | `research_autodl.py`, `research_r3.py` | `test_research_dawn_cycle.py`, `test_research_r3_coordinator_core.py`, `test_research_batch_service_r3.py` |
+| `research_dawn_runtime_service.py` | R4 长期常驻 Dawn 运行时的持久化控制面服务。 | — | `research_r4.py` | `test_research_dawn_runtime_service_r4.py` |
 | `research_evidence_service.py` | Web-facing ClaimEvidence service with no formal knowledge side effects. | — | `research_evidence.py` | `test_workflow_binding_evidence_ssot.py`, `test_research_evidence_routes.py` |
+| `research_knowledge_service.py` | Dawn 科研平台 R2：科研知识流、团队角色、ACL 与 MemoryPolicy。 | — | — | `test_research_knowledge_service.py` |
+| `research_ledger_service.py` | Dawn 科研平台 R1：可靠科研账本最小内核。 | — | `research_autodl.py`, `research_r3.py` | `test_research_ledger_projection.py`, `test_research_round_package.py`, `test_research_dawn_cycle.py` |
 | `research_loop_service.py` | Template-driven research loop orchestration service. | — | `research_loop.py` | `test_research_loop_service.py`, `test_memory_storage_finalization.py`, `test_challenge_cup_operations_tools.py` |
 | `research_organization_service.py` | Research organization graph and communication bus. | — | `research.py` | `test_context_prefix_freeze.py`, `test_research_organization_tools.py`, `test_research_organization_service.py` |
+| `research_registry_service.py` | R3 模型注册表、独立评测与候选晋级服务。 | — | `research_r3.py` | `test_research_registry_service_r3.py`, `test_research_dawn_runtime_service_r4.py`, `test_research_r3_coordinator_core.py` |
 | `research_service.py` | Web service facade for Research theme discovery. | — | `research.py` | `test_research_agent_config_ssot.py`, `test_research_theme_discovery.py` |
 
 ## Self / Supervised evolution
