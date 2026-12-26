@@ -2,6 +2,51 @@ import { CLIENT_START_BLOCK_REFRESH_REQUIRED, type LauncherBranchInstance } from
 
 export const BRANCH_INSTANCE_PAGE_SIZE = 8;
 
+/**
+ * Content-width switching for the branch list. The desktop table keeps a
+ * fixed-width state/git/actions/selection track; the fill branch column needs
+ * enough leftover room to stay readable instead of colliding with status.
+ */
+export const BRANCH_INSTANCE_TABLE_STATE_WIDTH = 176;
+export const BRANCH_INSTANCE_TABLE_GIT_WIDTH = 116;
+export const BRANCH_INSTANCE_TABLE_ACTIONS_WIDTH = 320;
+export const BRANCH_INSTANCE_TABLE_SELECT_WIDTH = 36;
+export const BRANCH_INSTANCE_TABLE_BRANCH_READABLE_WIDTH = 240;
+
+export type BranchInstanceTableColumnLayout = {
+  selectable?: boolean;
+  git?: boolean;
+};
+
+export function branchInstanceTableRequiredWidth(columns: BranchInstanceTableColumnLayout = {}): number {
+  return BRANCH_INSTANCE_TABLE_BRANCH_READABLE_WIDTH
+    + BRANCH_INSTANCE_TABLE_STATE_WIDTH
+    + BRANCH_INSTANCE_TABLE_ACTIONS_WIDTH
+    + (columns.git ? BRANCH_INSTANCE_TABLE_GIT_WIDTH : 0)
+    + (columns.selectable ? BRANCH_INSTANCE_TABLE_SELECT_WIDTH : 0);
+}
+
+export type BranchInstanceListLayout = "table" | "list";
+
+/**
+ * Pick the branch presentation from the measured host content width.
+ * Unknown/zero widths (SSR, test DOMs, hidden panes) keep the table so the
+ * controls stay mounted until a real measurement arrives; the layout effect
+ * measures the host before paint in a browser.
+ */
+export function resolveBranchInstanceListLayout(
+  contentWidth: number | null | undefined,
+  requiredWidth: number = branchInstanceTableRequiredWidth({ selectable: true, git: true }),
+): BranchInstanceListLayout {
+  if (typeof contentWidth !== "number" || !Number.isFinite(contentWidth) || contentWidth <= 0) {
+    return "table";
+  }
+  if (!Number.isFinite(requiredWidth) || requiredWidth <= 0) {
+    return "list";
+  }
+  return contentWidth >= requiredWidth ? "table" : "list";
+}
+
 export const CLEANUP_RISK_LABELS_ZH: Record<string, string> = {
   discard_dirty: "将丢弃未提交改动",
   stop_then_remove: "将先停止再拆除运行中的实例",
