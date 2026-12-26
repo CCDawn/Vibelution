@@ -9,6 +9,7 @@ import type {
   PlatformVersionSnapshot,
   PlatformVersionStreamState,
 } from "../api/platformVersion";
+import { queryKeys } from "../api/queryKeys";
 import { PlatformVersionRoute } from "./PlatformVersionRoute";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -90,6 +91,14 @@ describe("PlatformVersionRoute live reading", () => {
     root = createRoot(host);
     client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    });
+    client.setQueryData(queryKeys.backendHealth(), {
+      status: "ok",
+      servingRelease: "release-8fb7a9925f",
+      activeRelease: "release-newer1234",
+      releaseStale: true,
+      servingSource: "release",
+      backendStartedAt: "2026-11-26T10:00:00Z",
     });
   });
 
@@ -256,6 +265,8 @@ describe("PlatformVersionRoute live reading", () => {
     expect(host.textContent).toContain("desktop app version");
     expect(host.textContent).toContain("Local version");
     expect(host.textContent).toContain("8.6.2");
+    expect(host.textContent).toContain("Running frontend build");
+    expect(host.textContent).toContain("8fb7a9925f");
 
     await act(async () => subscribers[0].onStateChange?.("connected"));
     expect(statusText()).toBe("Live");
@@ -265,6 +276,26 @@ describe("PlatformVersionRoute live reading", () => {
 
     await act(async () => subscribers[0].onStateChange?.("unavailable"));
     expect(statusText()).toBe("Live updates unavailable. Showing the last snapshot.");
+  });
+
+  it("reads the running frontend build from the shared health query", async () => {
+    api.fetchPlatformVersionSnapshot.mockResolvedValue(snapshot("3.6.1"));
+    await renderRoute();
+    await waitForText("8fb7a9925f");
+    const row = host.querySelector('[data-version-kind="running-frontend-build"]');
+    expect(row?.getAttribute("data-build-state")).toBe("reported");
+    expect(row?.textContent).toContain("运行中的前端构建");
+    expect(row?.textContent).toContain("已发布 newer1234，重启后生效");
+  });
+
+  it("does not invent a running build when health data is unavailable", async () => {
+    api.fetchPlatformVersionSnapshot.mockResolvedValue(snapshot("3.6.1"));
+    client.removeQueries({ queryKey: queryKeys.backendHealth() });
+    await renderRoute();
+    await waitForText("暂时无法读取");
+    const row = host.querySelector('[data-version-kind="running-frontend-build"]');
+    expect(row?.getAttribute("data-build-state")).toBe("unavailable");
+    expect(row?.textContent).not.toContain("8fb7");
   });
 
   it("shows a load failure status when no snapshot is available", async () => {

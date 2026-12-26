@@ -90,15 +90,15 @@ afterEach(() => {
 });
 
 describe("Launcher release notes", () => {
-  it("adds real versions and bounded new Unreleased lines with prefixes removed", async () => {
+  it("keeps the first five changes compatible while returning all eight with prefix cleanup", async () => {
     const repo = gitFixture();
     const running = repo.commit("base", {
-      VERSION: "1.0.0\n",
+      VERSION: "8.8.2\n",
       "CHANGELOG.md": "# Changelog\n\n## Unreleased\n- existing entry\n\n## 1.0.0 - 2026-01-01\n- old item\n",
     });
     const longChange = "长".repeat(180);
     const available = repo.commit("next", {
-      VERSION: "1.1.0\n",
+      VERSION: "8.9.4\n",
       "CHANGELOG.md": [
         "# Changelog",
         "",
@@ -110,7 +110,9 @@ describe("Launcher release notes", () => {
         "2. chore: third change",
         "- [x] fourth change",
         `> - ${longChange}`,
-        "- sixth change should be omitted",
+        "- sixth change",
+        "- seventh change",
+        "- eighth change",
         "",
         "## 1.1.0 - 2026-01-02",
         "- old item",
@@ -126,8 +128,8 @@ describe("Launcher release notes", () => {
     expect(result).toEqual({
       ...freshness,
       releaseNotes: {
-        runningVersion: "1.0.0",
-        availableVersion: "1.1.0",
+        runningVersion: "8.8.2",
+        availableVersion: "8.9.4",
         changes: [
           "first change",
           "second change",
@@ -135,10 +137,47 @@ describe("Launcher release notes", () => {
           "fourth change",
           longChange.slice(0, 160),
         ],
+        changeCount: 8,
+        fullChanges: [
+          "first change",
+          "second change",
+          "third change",
+          "fourth change",
+          longChange.slice(0, 160),
+          "sixth change",
+          "seventh change",
+          "eighth change",
+        ],
       },
     });
-    expect((result.releaseNotes as { changes: string[] }).changes).toHaveLength(5);
-    expect((result.releaseNotes as { changes: string[] }).changes.every((item) => item.length <= 160)).toBe(true);
+    const notes = result.releaseNotes as { changes: string[]; fullChanges: string[]; changeCount: number };
+    expect(notes.changes).toHaveLength(5);
+    expect(notes.fullChanges).toHaveLength(8);
+    expect(notes.changeCount).toBe(8);
+    expect(notes.fullChanges.every((item) => item.length <= 160)).toBe(true);
+  });
+
+  it("keeps an accurate count while bounding the full change list", async () => {
+    const repo = gitFixture();
+    const running = repo.commit("running", {
+      VERSION: "1.0.0\n",
+      "CHANGELOG.md": "# Changelog\n\n## 1.0.0\n- base\n",
+    });
+    const entries = Array.from({ length: 105 }, (_, index) => `- change ${index + 1}`);
+    const available = repo.commit("available", {
+      VERSION: "2.0.0\n",
+      "CHANGELOG.md": ["# Changelog", "", "## 1.0.0", "- base", ...entries, ""].join("\n"),
+    });
+
+    const notes = (await withLauncherReleaseNotes(repo.root, freshnessFor(running, available))).releaseNotes as {
+      changes: string[];
+      fullChanges: string[];
+      changeCount: number;
+    };
+    expect(notes.changeCount).toBe(105);
+    expect(notes.changes).toEqual(["change 1", "change 2", "change 3", "change 4", "change 5"]);
+    expect(notes.fullChanges).toHaveLength(100);
+    expect(notes.fullChanges.at(-1)).toBe("change 100");
   });
 
   it("uses diskHeadCommit only for a not_built candidate", async () => {
@@ -161,6 +200,8 @@ describe("Launcher release notes", () => {
       runningVersion: "1.0.0",
       availableVersion: "2.0.0",
       changes: ["target from build"],
+      changeCount: 1,
+      fullChanges: ["target from build"],
     });
 
     const pending = {
@@ -173,6 +214,8 @@ describe("Launcher release notes", () => {
       runningVersion: "1.0.0",
       availableVersion: "2.0.0",
       changes: ["target from build"],
+      changeCount: 1,
+      fullChanges: ["target from build"],
     });
   });
 
@@ -193,6 +236,8 @@ describe("Launcher release notes", () => {
       runningVersion: "2.0.0",
       availableVersion: "1.0.0",
       changes: [],
+      changeCount: 0,
+      fullChanges: [],
     });
   });
 
@@ -212,6 +257,8 @@ describe("Launcher release notes", () => {
       runningVersion: "1.0.0",
       availableVersion: "9.0.0",
       changes: [],
+      changeCount: 0,
+      fullChanges: [],
     });
   });
 
@@ -232,6 +279,8 @@ describe("Launcher release notes", () => {
       runningVersion: "1.0.0",
       availableVersion: "2.0.0",
       changes: [],
+      changeCount: 0,
+      fullChanges: [],
     });
 
     const missingVersionRepo = gitFixture();
@@ -249,6 +298,8 @@ describe("Launcher release notes", () => {
     )).releaseNotes).toEqual({
       availableVersion: "2.0.0",
       changes: [],
+      changeCount: 0,
+      fullChanges: [],
     });
   });
 
@@ -311,6 +362,8 @@ describe("Launcher release notes", () => {
         runningVersion: "1.0.0",
         availableVersion: "2.0.0",
         changes: ["cached change"],
+        changeCount: 1,
+        fullChanges: ["cached change"],
       });
     }
 
@@ -334,6 +387,8 @@ describe("Launcher release notes", () => {
       runningVersion: "1.0.0",
       availableVersion: "2.0.0",
       changes: ["cached change"],
+      changeCount: 1,
+      fullChanges: ["cached change"],
     });
   });
 

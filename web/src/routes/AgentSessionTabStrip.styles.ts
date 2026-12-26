@@ -2,7 +2,7 @@ const styles = {
   sessionHeader: "flex min-w-0 max-w-full items-center gap-1",
   // Card chrome lives on the outer tab shell so close control sits inside the same surface.
   agentSessionTab:
-    "vui-routes-chatcodingroute agentSessionTab min-w-0 inline-flex h-7 w-fit max-w-[14rem] shrink-0 items-center gap-2 rounded-[6px] border border-transparent bg-transparent pr-1 text-[var(--fg-secondary)] transition-colors hover:bg-[var(--vui-control-muted-hover)] hover:text-[var(--vui-control-hover-fg)]",
+    "vui-routes-chatcodingroute agentSessionTab min-w-0 inline-flex h-7 w-fit max-w-[14rem] max-[600px]:max-w-[min(14rem,calc(100vw-200px))] max-[600px]:gap-0.5 shrink-0 items-center gap-2 rounded-[6px] border border-transparent bg-transparent pr-1 text-[var(--fg-secondary)] transition-colors hover:bg-[var(--vui-control-muted-hover)] hover:text-[var(--vui-control-hover-fg)]",
   agentSessionTabActive:
     "vui-routes-chatcodingroute agentSessionTabActive min-w-0 !bg-[var(--vui-surface-chat)] !border-[color-mix(in_srgb,var(--fg-primary)_22%,transparent)] text-[var(--fg-primary)] opacity-100 shadow-[0_1px_2px_color-mix(in_srgb,var(--fg-primary)_12%,transparent)] hover:text-[var(--fg-primary)]",
   agentSessionTabChild:
@@ -40,7 +40,7 @@ const styles = {
   agentSessionTabRail:
     "vui-routes-chatcodingroute agentSessionTabRail min-w-0 flex w-fit max-w-full flex-[0_1_auto] flex-nowrap items-center gap-0.5 overflow-x-auto overflow-y-hidden pr-2 [scrollbar-width:thin]",
   agentSessionTabIcon:
-    "vui-routes-chatcodingroute agentSessionTabIcon inline-grid h-3.5 w-3.5 shrink-0 place-items-center text-[var(--fg-tertiary)]",
+    "vui-routes-chatcodingroute agentSessionTabIcon max-[480px]:hidden inline-grid h-3.5 w-3.5 shrink-0 place-items-center text-[var(--fg-tertiary)]",
   agentSessionTabIconActive:
     "vui-routes-chatcodingroute agentSessionTabIconActive text-[var(--fg-secondary)]",
   agentSessionTabKicker:

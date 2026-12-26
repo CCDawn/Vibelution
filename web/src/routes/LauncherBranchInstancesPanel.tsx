@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getLauncherCleanupMergeStatus, requestBranchInstanceCleanup, type LauncherBranchInstance } from "../api/launcher";
 import { VActionGroup, VButton, VCheckbox, VConfirmDialog, VDenseTable, VEmptyState, VNativeInput, VStateSurface, VStringSelect, VDropdownMenu, VTooltip, type VDenseTableColumn } from "../components/vui";
 import type { LauncherOperation } from "../api/types";
+import { LauncherRestartDialog } from "./LauncherRestartDialog";
 import { LauncherBranchStatusHelp } from "./LauncherBranchStatusHelp";
 import {
   BRANCH_INSTANCE_TABLE_ACTIONS_WIDTH,
@@ -75,6 +76,7 @@ type LauncherBranchInstancesPanelProps = {
     instanceId: string,
     operation: Extract<LauncherOperation, "start" | "restart" | "stop" | "force-stop">,
   ) => LifecycleRequestOutcome | void;
+  refreshInstance: (id: string) => Promise<LauncherBranchInstance | undefined>;
   onStopMany?: (instanceIds: string[]) => void;
   rowFeedback?: {
     instanceId: string;
@@ -102,6 +104,7 @@ export function LauncherBranchInstancesPanel({
   listError,
   lifecyclePending = false,
   onLifecycle,
+  refreshInstance,
   onStopMany,
   rowFeedback = null,
 }: LauncherBranchInstancesPanelProps) {
@@ -149,7 +152,7 @@ export function LauncherBranchInstancesPanel({
         openWorkbench: "打开工作台",
         switchWorkbench: "切换到工作台",
         switchWorkbenchHint: "回到已经打开的工作台窗口。这一步不会更新代码。",
-        recoverWorkbench: "恢复工作台",
+        recoverWorkbench: "重启以恢复",
         recoverWorkbenchHint: "恢复将先保存当前任务记录，再重启工作台。",
         retryStart: "重试启动",
         stop: "停止",
@@ -217,7 +220,7 @@ export function LauncherBranchInstancesPanel({
         openWorkbench: "Open workbench",
         switchWorkbench: "Switch to workbench",
         switchWorkbenchHint: "Bring the open workbench window forward. This does not update code.",
-        recoverWorkbench: "Recover workbench",
+        recoverWorkbench: "Restart to recover",
         recoverWorkbenchHint: "Recovery saves the current task record before restarting the workbench.",
         retryStart: "Retry start",
         stop: "Stop",
@@ -250,6 +253,7 @@ export function LauncherBranchInstancesPanel({
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<InstanceListFilters>({});
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [recoveryTarget, setRecoveryTarget] = useState<LauncherBranchInstance | null>(null);
   const [forceStopId, setForceStopId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [pendingIds, setPendingIds] = useState<string[] | null>(null);
@@ -442,6 +446,42 @@ export function LauncherBranchInstancesPanel({
     setActiveTab("all");
   };
 
+  const dispatchOpen = (item: LauncherBranchInstance, recovering: boolean) => {
+    if (shouldHoldOpenClickGuard(instanceRuntimeState(item, pendingOperation)) || isAdmissionBlocked(item) || openClickGuardsRef.current.has(item.id)) {
+      return;
+    }
+    openClickGuardsRef.current.add(item.id);
+    try {
+      const outcome = onLifecycle?.(item.id, recovering ? "restart" : "start");
+      if (outcome && outcome.accepted === false) {
+        openClickGuardsRef.current.delete(item.id);
+        setOpenReject({ id: item.id, reason: outcome.reason });
+        return;
+      }
+      setOpenReject((current) => (current?.id === item.id ? null : current));
+    } catch (error) {
+      openClickGuardsRef.current.delete(item.id);
+      throw error;
+    }
+  };
+
+  const canRecover = (item: LauncherBranchInstance | undefined, target: LauncherBranchInstance) =>
+    item && item.id === target.id && item.path === target.path && item.branch === target.branch
+    && item.current === target.current && canRequestOpenInstance(item, pendingOperation)
+    && !isAdmissionBlocked(item) && workbenchOpenAction(item, instanceRuntimeState(item, pendingOperation)) === "recover";
+  const recovery = useMutation({
+    mutationFn: (target: LauncherBranchInstance) => refreshInstance(target.id),
+    onSuccess: (fresh, target) => {
+      setRecoveryTarget(null);
+      if (fresh && canRecover(fresh, target)) {
+        dispatchOpen(fresh, true);
+      } else {
+        setNoticeTone("neutral");
+        setNotice(zh ? "工作区状态已改变，未重启。请查看最新状态。" : "Workspace status changed. No restart was sent. Check the latest status.");
+      }
+    },
+  });
+
   const renderLifecycleActions = (item: LauncherBranchInstance, layout: BranchInstanceListLayout = "table") => {
     const state = instanceRuntimeState(item, pendingOperation);
     const startBusy = shouldHoldOpenClickGuard(state);
@@ -476,24 +516,6 @@ export function LauncherBranchInstancesPanel({
     const showForceStop = canForceStopInstance(item) && (forceStopTierValue === "danger" || forceStopTierValue === "secondary");
     const showForceStopInline = showForceStop && !singleLifecycleButton && layout === "table";
     const forceStopInMenu = forceStopMenuOnly || (showForceStop && !showForceStopInline);
-    const requestOpen = () => {
-      if (startBusy || admissionBlocked || openClickGuardsRef.current.has(item.id)) {
-        return;
-      }
-      openClickGuardsRef.current.add(item.id);
-      try {
-        const outcome = onLifecycle?.(item.id, recovering ? "restart" : "start");
-        if (outcome && outcome.accepted === false) {
-          openClickGuardsRef.current.delete(item.id);
-          setOpenReject({ id: item.id, reason: outcome.reason });
-          return;
-        }
-        setOpenReject((current) => (current?.id === item.id ? null : current));
-      } catch (error) {
-        openClickGuardsRef.current.delete(item.id);
-        throw error;
-      }
-    };
     const feedback = rowFeedback?.instanceId === item.id ? rowFeedback : null;
     return (
       <div className={layout === "list" ? styles.actionStackList : styles.actionStack}>
@@ -541,7 +563,14 @@ export function LauncherBranchInstancesPanel({
             density="compact"
             isDisabled={admissionBlocked}
             title={recovering ? labels.recoverWorkbenchHint : openAction === "switch" ? labels.switchWorkbenchHint : undefined}
-            onPress={requestOpen}
+            onPress={() => {
+              if (recovering) {
+                recovery.reset();
+                setRecoveryTarget(item);
+              } else {
+                dispatchOpen(item, false);
+              }
+            }}
           >
             {openLabel}
           </VButton>
@@ -774,6 +803,24 @@ export function LauncherBranchInstancesPanel({
       )}
       <div className={styles.listFooter}><span>{zh ? "显示 " : "Showing "}{(!hasAnyItems && listError) || showListLoading ? "—" : activeRows.length} {zh ? "个工作区" : "workspaces"}</span></div>
       </>}
+      <LauncherRestartDialog
+        scope={recoveryTarget?.current ? "workbench" : "branch"}
+        zh={zh}
+        open={recoveryTarget !== null}
+        onOpenChange={(open) => { if (!open && !recovery.isPending) setRecoveryTarget(null); }}
+        title={zh ? "重启工作台以恢复连接？" : "Restart the workbench to reconnect?"}
+        description={zh
+          ? "窗口仍在，但工作台未正常响应。重启前会保存任务记录，正在执行的任务可能中断。"
+          : "The window is open but the workbench is not responding. Restarting saves task records but may interrupt running tasks."}
+        tone="danger"
+        confirmLabel={zh ? "确认重启" : "Restart workbench"}
+        cancelLabel={zh ? "取消" : "Cancel"}
+        confirmPending={recovery.isPending}
+        onConfirm={() => { if (recoveryTarget && !recovery.isPending) recovery.mutate(recoveryTarget); }}
+      >
+        <p className={styles.confirmName}>{recoveryTarget && launcherBranchDisplayName(recoveryTarget)}</p>
+        {recovery.isError ? <p role="alert">{zh ? "无法核实工作区状态，未重启。请重试。" : "Could not verify the workspace. No restart was sent. Try again."}</p> : null}
+      </LauncherRestartDialog>
       <VConfirmDialog open={forceStopId !== null} onOpenChange={(open) => { if (!open) setForceStopId(null); }} title={labels.forceStop} description={`${forceStopItem ? launcherBranchDisplayName(forceStopItem) : ""} · ${labels.forceStopHint}`} tone="danger" confirmLabel={labels.forceStop} cancelLabel={zh ? "取消" : "Cancel"} confirmDisabled={lifecyclePending || !items.some((item) => item.id === forceStopId && canForceStopInstance(item))} onConfirm={() => { if (lifecyclePending) return; const item = items.find((entry) => entry.id === forceStopId); if (item && canForceStopInstance(item)) onLifecycle?.(item.id, "force-stop"); setForceStopId(null); }} />
       <VConfirmDialog
         open={pendingIds !== null}

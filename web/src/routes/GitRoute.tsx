@@ -643,6 +643,7 @@ export function GitRoute() {
     <VDenseOpsPage
       chrome="workspace"
       className={styles.route}
+      bodyClassName={noChangedFiles ? styles.mobileOverviewBody : undefined}
       headerClassName={`${styles.header} ${VUI_WORKBENCH_TOOLBAR_CLASS}`}
       data-vui-domain-recipe="git-workbench"
       ariaLabel={t("gitPageTitle")}
@@ -771,7 +772,9 @@ export function GitRoute() {
                   <p className={styles.panelEyebrow}>{lang === "zh" ? "状态" : "Status"}</p>
                   <h2>{lang === "zh" ? "工作区干净" : "Clean worktree"}</h2>
                 </div>
-                <span>{status?.summary || (lang === "zh" ? "没有文件变更。" : "No changed files.")}</span>
+                {status?.summary && !["工作区干净", "Clean worktree"].includes(status.summary.trim()) && (
+                  <span>{status.summary}</span>
+                )}
               </VNativeButton>
               <div className={styles.gitSituationGrid}>
                 <section className={styles.gitSituationCard}>

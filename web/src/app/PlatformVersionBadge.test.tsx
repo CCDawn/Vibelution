@@ -136,4 +136,69 @@ describe("PlatformVersionBadge layered action marker", () => {
     expect(document.body.textContent).toContain("Running frontend build");
     expect(document.body.textContent).toContain("desktop app version");
   });
+  it("keeps an actionable entry when the snapshot is unavailable and recovers on recheck", async () => {
+    platformVersion.fetchJson.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ currentVersion: "3.6.1", build: 12 });
+    await mount({ health, freshnessAction: "none" });
+    expect(badge()?.dataset.versionState).toBe("unavailable");
+    expect(badge()?.textContent).toContain("本地版本");
+    expect(badge()?.querySelector("[data-badge-action='recheck']")?.textContent).toBe("待重查");
+    await act(async () => badge()?.click());
+    expect(document.body.textContent).toContain("本地版本快照暂时无法读取");
+    const retry = [...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "重新检测") as HTMLButtonElement | undefined;
+    expect(retry).toBeTruthy();
+    await act(async () => {
+      retry?.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(badge()?.dataset.versionState).toBe("ready");
+    expect(badge()?.textContent).toContain("本地 v3.6.1");
+    expect(badge()?.querySelector("[data-badge-action='recheck']")).toBeNull();
+  });
+
+  it("marks cached version data stale on snapshot failure and keeps a recheck action", async () => {
+    await mount({ health });
+    expect(badge()?.dataset.versionState).toBe("ready");
+    platformVersion.fetchJson.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["platform-version"] });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(badge()?.dataset.versionState).toBe("stale");
+    expect(badge()?.textContent).toContain("本地 v3.6.1");
+    expect(badge()?.querySelector("[data-badge-action='recheck']")?.textContent).toBe("待重查");
+    await act(async () => badge()?.click());
+    expect(document.body.textContent).toContain("可能已过期");
+    platformVersion.fetchJson.mockResolvedValueOnce({ currentVersion: "3.6.2", build: 13 });
+    const retry = [...document.querySelectorAll("button")].find((node) => node.textContent?.trim() === "重新检测") as HTMLButtonElement | undefined;
+    expect(retry).toBeTruthy();
+    await act(async () => {
+      retry?.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(badge()?.dataset.versionState).toBe("ready");
+    expect(badge()?.textContent).toContain("本地 v3.6.2");
+    expect(badge()?.querySelector("[data-badge-action='recheck']")).toBeNull();
+  });
+
+  it("shows a stale entry when the detail stream supplies a version after the snapshot failed", async () => {
+    platformVersion.fetchJson.mockRejectedValue(new Error("offline"));
+    await mount({ health, freshnessAction: "none" });
+    expect(badge()?.dataset.versionState).toBe("unavailable");
+    await act(async () => {
+      client.setQueryData(["platform-version"], { currentVersion: "3.6.1", build: 12 });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(badge()?.dataset.versionState).toBe("stale");
+    expect(badge()?.textContent).toContain("本地 v3.6.1");
+    expect(badge()?.querySelector("[data-badge-action='recheck']")?.textContent).toBe("待重查");
+  });
+
+  it("uses English unavailable and recheck copy when no snapshot data exists", async () => {
+    platformVersion.fetchJson.mockRejectedValue(new Error("offline"));
+    await mount({ health, lang: "en" });
+    expect(badge()?.textContent).toContain("Local version");
+    expect(badge()?.querySelector("[data-badge-action='recheck']")?.textContent).toBe("recheck");
+    await act(async () => badge()?.click());
+    expect(document.body.textContent).toContain("Check again");
+  });
 });

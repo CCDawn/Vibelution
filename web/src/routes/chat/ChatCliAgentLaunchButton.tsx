@@ -90,7 +90,7 @@ export function ChatCliAgentLaunchButton({ lang, sourceSessionId, onLaunched }: 
         icon={<Terminal size={14} aria-hidden="true" />}
         onPress={() => { void openDialog(); }}
       >
-        Codex
+        <span className="max-[600px]:sr-only">Codex</span>
       </VButton>
       <VConfirmDialog
         open={open}

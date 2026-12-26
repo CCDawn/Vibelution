@@ -53,6 +53,7 @@ async function settle() {
 async function renderRoute(options: {
   statusResult?: unknown;
   embedded?: boolean;
+  navigationOwned?: boolean;
   onOpenModelSettings?: () => void;
 } = {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,6 +79,7 @@ async function renderRoute(options: {
   await act(async () => root!.render(createElement(QueryClientProvider, { client },
     createElement(LauncherAssistantRoute, {
       embedded: options.embedded ?? true,
+      navigationOwned: options.navigationOwned,
       onOpenModelSettings: options.onOpenModelSettings,
     }))));
   await settle();
@@ -106,9 +108,32 @@ describe("Launcher assistant onboarding entry", () => {
 
     const configure = buttonByText("配置模型服务", card!);
     expect(configure).toBeTruthy();
+    expect([...container.querySelectorAll<HTMLButtonElement>("button")]
+      .filter(node => node.textContent?.trim() === "配置模型服务")).toHaveLength(1);
     await act(async () => configure!.click());
     expect(onOpenModelSettings).toHaveBeenCalledOnce();
     expect(invoke).not.toHaveBeenCalledWith({ operation: "openLauncherModelConnection" });
+  });
+
+  it("compacts the setup welcome for short windows while keeping one configure entry", async () => {
+    const onOpenModelSettings = vi.fn();
+    await renderRoute({
+      embedded: true,
+      navigationOwned: true,
+      onOpenModelSettings,
+      statusResult: status({ modelId: "", modelChoices: [] }),
+    });
+    const welcome = container.querySelector<HTMLElement>('[data-launcher-assistant-welcome="setup"]');
+    expect(welcome).toBeTruthy();
+    expect(welcome?.className).toContain("[@media(max-height:560px)]:!top-2");
+    expect(welcome?.querySelector("h2")?.className).toContain("[@media(max-height:560px)]:!mt-0");
+    const configure = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .filter(node => node.textContent?.trim() === "配置模型服务");
+    expect(configure).toHaveLength(1);
+    expect(configure[0]?.closest('[data-launcher-assistant-model-setup="unbound"]')).toBeTruthy();
+    expect(conversation?.composerModelControl).toBeTruthy();
+    await act(async () => configure[0]!.click());
+    expect(onOpenModelSettings).toHaveBeenCalledOnce();
   });
 
   it("explains an unusable bound model and falls back to the native model-connection bridge", async () => {

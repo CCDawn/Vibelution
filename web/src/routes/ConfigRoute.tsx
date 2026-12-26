@@ -44,7 +44,7 @@ import {
   uploadConfigAvatarImage,
   uploadConfigThemeBackgroundImage,
 } from "../api/config";
-import { getLauncherFreshness } from "../api/launcher";
+import { readRestartWork } from "./LauncherRestartDialog";
 import { queryKeys } from "../api/queryKeys";
 import {
   ConfigEditorSection,
@@ -133,7 +133,13 @@ import {
 } from "./config/configFieldEditorsModel";
 import { useConfigProviderDraftActions } from "./config/useConfigProviderDraftActions";
 import { useConfigProviderQuickSetupActions } from "./config/useConfigProviderQuickSetupActions";
-import { hasUnsavedProviderSetup } from "./config/providerSetupLeaveGuard";
+import {
+  hasUnsavedExistingProviderDraft,
+  hasUnsavedProviderCredentialDraft,
+  hasUnsavedProviderRouteEdit,
+  hasUnsavedProviderSetup,
+  type ProviderContextWindowDraft,
+} from "./config/providerSetupLeaveGuard";
 import { useChatGPTSubscriptionModelSetup } from "./config/useChatGPTSubscriptionModelSetup";
 import { useConfigMigrationActions } from "./config/useConfigMigrationActions";
 import { ConfigOverviewPanel } from "./ConfigOverviewPanel";
@@ -361,6 +367,9 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   const [hasQuickModelInput, setHasQuickModelInput] = useState(false);
   const [closeSetupRequested, setCloseSetupRequested] = useState(false);
   const [providerLeaveDiscarding, setProviderLeaveDiscarding] = useState(false);
+  const [contextWindowDraft, setContextWindowDraft] = useState<ProviderContextWindowDraft | null>(null);
+  const [pendingProviderDraftAction, setPendingProviderDraftAction] = useState<{ run: () => void } | null>(null);
+  const providerDraftGuardBypassRef = useRef(false);
   const [providerShowMore, setProviderShowMore] = useState(false);
   const [providerQuickSetupState, dispatchProviderQuickSetup] = useReducer(
     providerQuickSetupReducer,
@@ -655,13 +664,24 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   }, [draftConfig, editorMeta, editorSections, sectionUiState]);
   const pendingModelEditorDraftCount = modelEditorDraftCount(modelEditorDrafts);
   const pendingConfigDraftCount = pendingConfigDraftItems.length + pendingModelEditorDraftCount + Number(hasPendingDecisionInput);
-  const hasLocalConfigChanges = hasPendingApply || hasEditorChanges || pendingConfigDraftCount > 0;
+  const providerDraftGuardInput = {
+    draftConfig,
+    routeEditProviderId,
+    routeEditProvider,
+    credentialEditId: providerCredentialEditId,
+    credentialValue: providerCredentialValue,
+    contextWindowDraft,
+  };
+  const hasProviderRouteDraft = hasUnsavedProviderRouteEdit(providerDraftGuardInput);
+  const hasProviderCredentialDraft = hasUnsavedProviderCredentialDraft(providerDraftGuardInput);
+  const hasExistingProviderDraft = hasUnsavedExistingProviderDraft(providerDraftGuardInput);
+  const hasLocalConfigChanges = hasPendingApply || hasEditorChanges || pendingConfigDraftCount > 0 || hasExistingProviderDraft;
   const hasInvalidConfigDraft = pendingConfigDraftItems.some((item) => !item.valid) || !modelEditorDraftsAreValid(modelEditorDrafts);
   const canApplyConfigWorkspace =
     !structuredActionsDisabled && !hasInvalidConfigDraft && !hasPendingDecisionInput && (canSaveConfig || pendingConfigDraftCount > 0);
   // 跨页 presence 广播：保持原有口径，接入分区草稿待保存计数。
   const configDraftPresenceDirty =
-    hasUnsavedConfigChanges || hasPendingSecretChanges(draftMeta) || pendingConfigDraftCount > 0;
+    hasUnsavedConfigChanges || hasPendingSecretChanges(draftMeta) || pendingConfigDraftCount > 0 || hasExistingProviderDraft;
   useEffect(() => {
     if (!modelConnectionOnly) publishConfigDraftPresence(configDraftPresenceDirty);
   }, [configDraftPresenceDirty, modelConnectionOnly]);
@@ -676,6 +696,12 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   const shouldBlockLeave = useCallback<BlockerFunction>(
     ({ currentLocation, nextLocation }) => {
       const pathChanged = currentLocation.pathname !== nextLocation.pathname;
+      const locationChanged = pathChanged
+        || currentLocation.search !== nextLocation.search
+        || currentLocation.hash !== nextLocation.hash;
+      if (hasExistingProviderDraft && locationChanged && !providerDraftGuardBypassRef.current) {
+        return true;
+      }
       if (hasProviderSetupDraft && pathChanged) {
         return true;
       }
@@ -691,11 +717,11 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
         nextPathname: nextLocation.pathname,
       });
     },
-    [busyAction, hasPendingApply, hasProviderSetupDraft, pendingConfigDraftCount, pendingModelEditorDraftCount, hasPendingDecisionInput, modelConnectionOnly],
+    [busyAction, hasExistingProviderDraft, hasPendingApply, hasProviderSetupDraft, pendingConfigDraftCount, pendingModelEditorDraftCount, hasPendingDecisionInput, modelConnectionOnly],
   );
   const leaveBlocker = useBlocker(shouldBlockLeave);
-  const leaveGuardOpen = leaveBlocker.state === "blocked" || closeSetupRequested;
-  const providerSetupLeaveOpen = leaveGuardOpen && hasProviderSetupDraft;
+  const leaveGuardOpen = leaveBlocker.state === "blocked" || closeSetupRequested || pendingProviderDraftAction !== null;
+  const providerSetupLeaveOpen = leaveGuardOpen && (hasProviderSetupDraft || hasExistingProviderDraft);
   const leaveGuardBusy = Boolean(busyAction) || providerLeaveDiscarding;
   const leaveGuardSaveLabel = busyAction === copy.leaveGuardSaving ? copy.leaveGuardSaving : copy.leaveGuardSave;
   const launcherConfig = asRecord(draftConfig?.launcher);
@@ -713,9 +739,36 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   }
   const providerSetupVisible = isSectionVisible("models") && modelSettingsView === "services" && providerConnecting;
 
+  function clearProviderRouteEditState() {
+    setRouteEditProviderId("");
+    setRouteEditProvider({});
+    setRoutePreview(null);
+    setProviderActionFeedback(null);
+  }
+
+  function clearProviderCredentialDraftState() {
+    setProviderCredentialEditId("");
+    setProviderCredentialValue("");
+    setProviderActionFeedback(null);
+  }
+
+  function clearExistingProviderDraftState() {
+    clearProviderRouteEditState();
+    clearProviderCredentialDraftState();
+    setContextWindowDraft(null);
+  }
+
+  /** Defer a lossy local transition until the user explicitly discards the temporary service edits. */
+  function deferExistingProviderDraftAction(action: () => void): boolean {
+    if (!hasExistingProviderDraft || providerDraftGuardBypassRef.current) return false;
+    setPendingProviderDraftAction({ run: action });
+    return true;
+  }
+
   const healthDiagnosticsQuery = useConfigHealthDiagnosticsQuery(isSectionVisible("health-diagnostics"));
 
   function navigateSettingsSelection(groupId: ConfigSettingsGroupId, pageId: string, focusSectionId?: string, focusFieldId?: string) {
+    if (deferExistingProviderDraftAction(() => navigateSettingsSelection(groupId, pageId, focusSectionId, focusFieldId))) return;
     pendingFocusSectionRef.current = focusSectionId ?? "";
     navigate({ search: buildConfigSettingsNavigationSearch(searchParams, groupId, pageId, focusSectionId, focusFieldId) });
   }
@@ -773,6 +826,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
    * URL 只承载 section/page 导航状态；聚焦意图走意图模块（显式 URL 参数优先）。
    */
   function applySettingsFocusTarget(target: SettingsFocusTarget) {
+    if (deferExistingProviderDraftAction(() => applySettingsFocusTarget(target))) return;
     const fieldId = (target.fieldId ?? "").trim();
     let sectionId = (target.sectionId ?? "").trim();
     if (!sectionId && fieldId) {
@@ -958,6 +1012,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   }
 
   function showSettingsIndex(groupId?: ConfigSettingsGroupId) {
+    if (deferExistingProviderDraftAction(() => showSettingsIndex(groupId))) return;
     const params = new URLSearchParams(searchParams);
     params.delete("page"); params.delete("focus"); params.delete("field");
     if (groupId) params.set("section", groupId);
@@ -968,6 +1023,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   }
 
   function handleNavigateSettings(groupId: ConfigSettingsGroupId, pageId: string, sectionId?: string, fieldId?: string) {
+    if (deferExistingProviderDraftAction(() => handleNavigateSettings(groupId, pageId, sectionId, fieldId))) return;
     setActiveGroupId(groupId);
     setActivePageId(pageId);
     contentViewportRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -984,6 +1040,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   }
 
   function handleSelectPage(pageId: string) {
+    if (deferExistingProviderDraftAction(() => handleSelectPage(pageId))) return;
     setActivePageId(pageId);
     const page = activeGroup?.pages.find((candidate) => candidate.id === pageId);
     for (const sectionId of page?.memberSectionIds ?? []) {
@@ -995,21 +1052,24 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
 
   function handleRepairProviderCredential(providerId: string) {
     if (!providerRows.some((row) => row.providerId === providerId)) return;
-
-    setActiveGroupId("models-profiles");
-    setActivePageId("model-connection");
-    setProviderConnecting(false);
-    setProviderShowMore(false);
-    setSelectedProviderId(providerId);
-    setSelectedProviderTab("connection");
-    setProviderCredentialEditId(providerId);
-    navigateSettingsSelection("models-profiles", "model-connection", "models");
-    setProviderCredentialValue("");
-    setRouteEditProviderId("");
-    setRouteEditProvider({});
-    setRoutePreview(null);
-    setProviderActionFeedback(null);
-    contentViewportRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    const repair = () => {
+      setActiveGroupId("models-profiles");
+      setActivePageId("model-connection");
+      setProviderConnecting(false);
+      setProviderShowMore(false);
+      setSelectedProviderId(providerId);
+      setSelectedProviderTab("connection");
+      setProviderCredentialEditId(providerId);
+      navigateSettingsSelection("models-profiles", "model-connection", "models");
+      setProviderCredentialValue("");
+      setRouteEditProviderId("");
+      setRouteEditProvider({});
+      setRoutePreview(null);
+      setProviderActionFeedback(null);
+      contentViewportRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    };
+    if (deferExistingProviderDraftAction(repair)) return;
+    repair();
   }
 
   function restoreEditorText() {
@@ -1081,13 +1141,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   async function checkAssistantWork() {
     const check = ++restartCheck.current;
     setAssistantWork("checking");
-    let count: number | null = null;
-    try {
-      const scope = (await getLauncherFreshness()).activeWorkScopes?.assistant;
-      if (typeof scope === "number" && Number.isSafeInteger(scope) && scope >= 0) count = scope;
-    } catch {
-      // A disconnected assistant can still be restarted after an explicit warning.
-    }
+    const count = await readRestartWork("assistant");
     if (check !== restartCheck.current) return undefined;
     setAssistantWork(count);
     return count;
@@ -1156,7 +1210,12 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     providerDraftRequestRef,
     activeWorkspace,
     providerPresetOptions,
-    onProviderRemoved: (providerId) => setModelEditorDrafts((current) => Object.fromEntries(Object.entries(current).filter(([ref]) => !ref.startsWith(`${providerId}/`)))),
+    onProviderRemoved: (providerId) => {
+      setModelEditorDrafts((current) => Object.fromEntries(Object.entries(current).filter(([ref]) => !ref.startsWith(`${providerId}/`))));
+      if (providerCredentialEditId === providerId) clearProviderCredentialDraftState();
+      if (routeEditProviderId === providerId) clearProviderRouteEditState();
+      if (contextWindowDraft?.providerId === providerId) setContextWindowDraft(null);
+    },
     requireDraft,
     syncWorkspace,
     markError,
@@ -1201,6 +1260,50 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     readableErrorMessage,
   });
 
+  const handleSelectProvider = useCallback((providerId: string) => {
+    if (providerId === selectedProviderId) return;
+    const switchProvider = () => {
+      clearProviderRouteEditState();
+      clearProviderCredentialDraftState();
+      setContextWindowDraft(null);
+      setSelectedProviderId(providerId);
+    };
+    if (hasExistingProviderDraft) {
+      setPendingProviderDraftAction({ run: switchProvider });
+      return;
+    }
+    switchProvider();
+  }, [hasExistingProviderDraft, selectedProviderId]);
+
+  function handleEditProviderCredential(providerId: string) {
+    if (providerCredentialEditId === providerId) return;
+    const begin = () => {
+      setSelectedProviderTab("connection");
+      setProviderCredentialEditId(providerId);
+      setProviderCredentialValue("");
+      setProviderActionFeedback(null);
+    };
+    if (providerCredentialEditId && hasProviderCredentialDraft) {
+      setPendingProviderDraftAction({ run: begin });
+      return;
+    }
+    begin();
+  }
+
+  function handleEditProviderRoute(providerId: string) {
+    if (routeEditProviderId === providerId) return;
+    const begin = () => handleBeginProviderRouteEdit(providerId);
+    if (routeEditProviderId && hasProviderRouteDraft) {
+      setPendingProviderDraftAction({ run: begin });
+      return;
+    }
+    begin();
+  }
+
+  function handleContextWindowDraftChange(providerId: string, value: string) {
+    setContextWindowDraft({ providerId, value });
+  }
+
 
   async function handleUnpinProviderModel(modelRef: string) {
     const unpinned = await unpinProviderModel(modelRef, (ref) => {
@@ -1229,6 +1332,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     if (structuredActionsDisabled) return;
     const updated = await updateProviderContextWindow(providerId, contextWindow);
     if (updated) {
+      setContextWindowDraft((current) => current?.providerId === providerId ? null : current);
       await persistImmediateDraft(copy.applying);
     }
   }
@@ -1332,6 +1436,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
         setHasPendingDecisionInput(false);
         setDecisionEditorGeneration((current) => current + 1);
         setSectionSaveErrors({});
+        clearExistingProviderDraftState();
       }
     } catch (error) {
       markError(error);
@@ -1506,7 +1611,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     if (!leaveGuardOpen || providerLeaveDiscarding) {
       return;
     }
-    if (!hasProviderSetupDraft) {
+    if (!hasProviderSetupDraft && !hasExistingProviderDraft) {
       if (leaveBlocker.state === "blocked") leaveBlocker.proceed();
       return;
     }
@@ -1521,8 +1626,21 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
         dispatchProviderWizard({ type: "reset" });
         setProviderShowMore(false);
       }
+      if (hasExistingProviderDraft) clearExistingProviderDraftState();
       setCloseSetupRequested(false);
-      if (leaveBlocker.state === "blocked") leaveBlocker.proceed();
+      const pendingAction = pendingProviderDraftAction;
+      setPendingProviderDraftAction(null);
+      if (leaveBlocker.state === "blocked") {
+        if (!modelConnectionOnly) publishConfigDraftPresence(false);
+        leaveBlocker.proceed();
+      } else if (pendingAction) {
+        providerDraftGuardBypassRef.current = true;
+        try {
+          pendingAction.run();
+        } finally {
+          queueMicrotask(() => { providerDraftGuardBypassRef.current = false; });
+        }
+      }
     } finally {
       setProviderLeaveDiscarding(false);
     }
@@ -1530,6 +1648,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
 
   function handleCancelLeave() {
     setCloseSetupRequested(false);
+    setPendingProviderDraftAction(null);
     if (leaveBlocker.state === "blocked") {
       leaveBlocker.reset();
     }
@@ -2219,12 +2338,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                       <VActionGroup ariaLabel={copy.routeEditActionsAria}>
                         <VButton
                           isDisabled={Boolean(busyAction)}
-                          onPress={() => {
-                            setRouteEditProviderId("");
-                            setRouteEditProvider({});
-                            setRoutePreview(null);
-                            setProviderActionFeedback(null);
-                          }}
+                          onPress={clearProviderRouteEditState}
                         >
                           {copy.cancel}
                         </VButton>
@@ -2311,7 +2425,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                   </VStateSurface>
                 ) : null}
                   </> : undefined}
-                  onCancelRoute={() => { setRouteEditProviderId(""); setRouteEditProvider({}); setRoutePreview(null); }}
+                  onCancelRoute={clearProviderRouteEditState}
                   rows={providerRows}
                   selectedProviderId={selectedProviderId}
                   selectedTab={selectedProviderTab}
@@ -2319,6 +2433,10 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                   activeCredentialProviderId={providerCredentialEditId}
                   credentialValue={providerCredentialValue}
                   activeRouteProviderId={routeEditProviderId}
+                  contextWindowDraft={contextWindowDraft?.providerId === selectedProviderId
+                    ? contextWindowDraft.value
+                    : String(providerRows.find((row) => row.providerId === selectedProviderId)?.contextWindow ?? "")}
+                  onContextWindowDraftChange={handleContextWindowDraftChange}
                   imageCapabilityBusy={busyAction === copy.imageCapabilityCheckPending}
                   actionFeedback={providerActionFeedback}
                   liveReferenceCountByModelRef={liveReferenceCountByModelRef}
@@ -2333,40 +2451,21 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                     setProviderShowMore(false);
                     setProviderConnecting(true);
                   }}
-                  onSelectProvider={(providerId) => {
-                    setProviderCredentialEditId("");
-                    setProviderCredentialValue("");
-                    setRouteEditProviderId("");
-                    setRouteEditProvider({});
-                    setRoutePreview(null);
-                    setProviderActionFeedback(null);
-                    setSelectedProviderId(providerId);
-                  }}
+                  onSelectProvider={handleSelectProvider}
                   onSelectTab={setSelectedProviderTab}
                   onDiscover={(providerId) => {
                     void handleDiscoverProvider(providerId).catch(() => undefined);
                   }}
-                  onEditCredential={(providerId) => {
-                    setSelectedProviderTab("connection");
-                    setProviderCredentialEditId(providerId);
-                    setProviderCredentialValue("");
-                    setProviderActionFeedback(null);
-                  }}
+                  onEditCredential={handleEditProviderCredential}
                   onCredentialValueChange={setProviderCredentialValue}
-                  onCancelCredential={() => {
-                    setProviderCredentialEditId("");
-                    setProviderCredentialValue("");
-                    setProviderActionFeedback(null);
-                  }}
+                  onCancelCredential={clearProviderCredentialDraftState}
                   onSaveCredential={(providerId) => {
                     void handleUpdateProviderCredential(providerId);
                   }}
                   onSaveContextWindow={(providerId, contextWindow) => {
                     void handleUpdateProviderContextWindow(providerId, contextWindow);
                   }}
-                  onEditRoute={(providerId) => {
-                    handleBeginProviderRouteEdit(providerId);
-                  }}
+                  onEditRoute={handleEditProviderRoute}
                   onPin={(providerId, models) => {
                     void handlePinProviderModels(providerId, models).then((pinned) => {
                       if (pinned) {

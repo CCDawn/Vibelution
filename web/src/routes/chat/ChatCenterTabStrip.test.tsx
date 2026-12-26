@@ -59,7 +59,7 @@ describe("ChatCenterTabStrip return navigation", () => {
     expect(html).toContain("会话操作");
     expect(html).not.toContain("<img");
 
-    const controlsRow = html.match(/<div class="overlay-controls"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? "";
+    const controlsRow = html.match(/<div class="overlay-controls[^"]*"[^>]*>([\s\S]*?)<\/div>/)?.[1] ?? "";
     expect(controlsRow).toContain('aria-label="浏览会话"');
     expect(controlsRow).toContain('aria-label="任务清单 1/3"');
     expect(controlsRow).toContain('aria-label="会话操作"');

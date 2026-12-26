@@ -117,7 +117,7 @@ export function ChatCenterTabStrip({
         {companionHeader ? null : <Suspense fallback={null}>{fileTabs}</Suspense>}
       </div>
       {tokenSpeedControl || sessionBrowserControl || taskProgressControl || sessionActionsControl || !leftOverlayVisible || showRightToggle ? (
-        <div className={styles.overlayPaneControls} role="group" aria-label={lang === "zh" ? "会话视图与操作" : "Session views and actions"}>
+        <div className={`${styles.overlayPaneControls} max-[600px]:[&>button]:!px-1 max-[600px]:[&>button]:!min-w-8 max-[600px]:!max-w-[calc(100%-136px)]`} role="group" aria-label={lang === "zh" ? "会话视图与操作" : "Session views and actions"}>
           {tokenSpeedControl}
           {sessionBrowserControl}
           {taskProgressControl}

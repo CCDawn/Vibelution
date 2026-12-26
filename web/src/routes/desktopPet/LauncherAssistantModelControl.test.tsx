@@ -107,6 +107,7 @@ async function renderControl(
     modelDisplay?: string;
     omitSettings?: boolean;
     lang?: "zh" | "en";
+    showSetupAction?: boolean;
   } = {},
 ) {
   const onModelChange = vi.fn();
@@ -125,6 +126,7 @@ async function renderControl(
       selectionDisabled={props.selectionDisabled ?? false}
       onModelChange={onModelChange}
       onOpenSettings={props.omitSettings ? undefined : onOpenSettings}
+      showSetupAction={props.showSetupAction}
     />,
   ));
   const trigger = container.querySelector<HTMLButtonElement>("button")!;
@@ -430,5 +432,19 @@ describe("Launcher model toolbar control", () => {
     await unmountControl();
     await renderControl({ choices: [], modelId: "", modelDisplay: "未绑定模型", omitSettings: true });
     expect([...container.querySelectorAll("button")].some(node => node.textContent?.trim() === "配置模型服务")).toBe(false);
+  });
+
+  it("hides only the external setup entry when the route already owns it and keeps model settings reachable", async () => {
+    const { trigger, onOpenSettings } = await renderControl({
+      choices: [], modelId: "", modelDisplay: "未绑定模型", showSetupAction: false,
+    });
+    expect([...container.querySelectorAll("button")]
+      .some(node => node.textContent?.trim() === "配置模型服务")).toBe(false);
+    await act(async () => trigger.click());
+    const settings = [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .find(row => row.textContent === "模型设置");
+    expect(settings).toBeTruthy();
+    await act(async () => settings!.click());
+    expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 });

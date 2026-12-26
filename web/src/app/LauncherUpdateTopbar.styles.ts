@@ -6,6 +6,7 @@ const styles = {
   details: "min-w-0 text-vui-xs text-vui-fg-secondary",
   releaseNotes: "min-w-0 text-vui-sm",
   releaseNotesBody: "grid min-w-0 gap-2 pt-1 leading-relaxed",
+  releaseNotesActions: "flex flex-wrap items-center gap-2",
   summary: "cursor-pointer py-2 focus-visible:outline-2",
   changes: "grid min-w-0 gap-2 text-vui-sm leading-relaxed",
   changeList: "m-0 grid gap-1 list-disc pl-5 text-vui-sm leading-relaxed [overflow-wrap:anywhere]",

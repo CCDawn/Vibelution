@@ -6,6 +6,7 @@ import { useBlocker, useSearchParams } from "react-router-dom";
 import { RefreshCw } from "lucide-react";
 
 import {
+  checkLauncherRecoveryTarget,
   getLauncherBranchInstances,
   getLauncherStatus,
   isLauncherControlPlaneNotReady,
@@ -343,6 +344,17 @@ export function LauncherRoute() {
             pendingOperation={lifecycleIntents}
             lifecyclePending={lifecycleMutation.isPending || controlPlaneStarting}
             onLifecycle={requestInstanceLifecycle}
+            refreshInstance={async (id) => {
+              const latest = await checkLauncherRecoveryTarget(id);
+              if (latest) {
+                queryClient.setQueryData(queryKeys.launcherBranchInstances(), (list: typeof branchInstancesQuery.data) =>
+                  list && { ...list, items: list.items.map(item => item.id === id && item.path === latest.path
+                    ? { ...item, runtime: latest.runtime, alive: latest.alive, observedState: latest.observedState } : item) });
+              } else {
+                refreshLauncherData();
+              }
+              return latest;
+            }}
             onStopMany={(instanceIds) => instanceIds.forEach((instanceId) => requestInstanceLifecycle(instanceId, "stop"))}
             rowFeedback={rowFeedback}
           />

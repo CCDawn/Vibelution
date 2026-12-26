@@ -1350,7 +1350,16 @@ export type LauncherFreshness = {
   activeWorkCount?: number;
   activeWorkKey?: string;
   activeWorkScopes?: { workbench: number | null; branches: number | null; assistant: number | null };
-  releaseNotes?: { runningVersion?: string; availableVersion?: string; changes: string[] };
+  releaseNotes?: {
+    runningVersion?: string;
+    availableVersion?: string;
+    /** Backward-compatible preview: the first five changes. */
+    changes: string[];
+    /** Total number of added changes represented by this release note set. */
+    changeCount?: number;
+    /** Complete bounded change list for expanding the preview. */
+    fullChanges?: string[];
+  };
   updateInProgress?: boolean;
   updatePhase?: "checking" | "preparing" | "desktop" | "frontend" | "package" | "saving" | "replacing";
   updateStartedAt?: number;

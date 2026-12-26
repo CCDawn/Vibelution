@@ -88,6 +88,9 @@ export type ConfigProviderRegistryPanelProps = {
   activeCredentialProviderId: string;
   credentialValue: string;
   activeRouteProviderId: string;
+  /** Optional controlled context-window text so the route can protect in-progress edits. */
+  contextWindowDraft?: string;
+  onContextWindowDraftChange?: (providerId: string, value: string) => void;
   imageCapabilityBusy: boolean;
   actionFeedback: ProviderActionFeedback;
   liveReferenceCountByModelRef: Record<string, number>;
@@ -1161,6 +1164,8 @@ export function ConfigProviderRegistryPanel({
   activeCredentialProviderId,
   credentialValue,
   activeRouteProviderId,
+  contextWindowDraft: controlledContextWindowDraft,
+  onContextWindowDraftChange,
   imageCapabilityBusy,
   actionFeedback,
   liveReferenceCountByModelRef,
@@ -1240,19 +1245,28 @@ export function ConfigProviderRegistryPanel({
       ? rows.find((row) => row.providerId === listRows[0].providerId) ?? null
       : null);
   const [modelQuery, setModelQuery] = useState("");
-  const [contextWindowDraft, setContextWindowDraft] = useState("");
+  const [localContextWindowDraft, setLocalContextWindowDraft] = useState("");
+  const contextWindowDraft = controlledContextWindowDraft ?? localContextWindowDraft;
+  const updateContextWindowDraft = (providerId: string, value: string) => {
+    if (onContextWindowDraftChange) {
+      onContextWindowDraftChange(providerId, value);
+      return;
+    }
+    setLocalContextWindowDraft(value);
+  };
   const [modelFilter, setModelFilter] = useState<ProviderModelFilter>(() =>
     defaultProviderModelFilter(provider?.models ?? []),
   );
   const [showAdvancedTools, setShowAdvancedTools] = useState(false);
 
   useEffect(() => {
+    if (onContextWindowDraftChange) return;
     if (!provider) {
-      setContextWindowDraft("");
+      setLocalContextWindowDraft("");
       return;
     }
-    setContextWindowDraft(provider.contextWindow ? String(provider.contextWindow) : "");
-  }, [provider?.providerId, provider?.contextWindow]);
+    setLocalContextWindowDraft(provider.contextWindow ? String(provider.contextWindow) : "");
+  }, [onContextWindowDraftChange, provider?.providerId, provider?.contextWindow]);
 
   // Keep the selection in the visible workspace list; default to its first row.
   useEffect(() => {
@@ -1555,7 +1569,7 @@ export function ConfigProviderRegistryPanel({
                 provider={provider} contextWindowDraft={contextWindowDraft}
                 credentialActive={credentialActive} credentialValue={credentialValue} disabled={disabled}
                 copy={copy}
-                onContextWindowDraftChange={setContextWindowDraft}
+                onContextWindowDraftChange={(value) => updateContextWindowDraft(provider.providerId, value)}
                 onSaveContextWindow={() => saveContextWindowFor(provider)}
                 onEditCredential={() => onEditCredential(provider.providerId)}
                 onCredentialValueChange={onCredentialValueChange} onCancelCredential={onCancelCredential}
