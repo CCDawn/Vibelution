@@ -149,6 +149,7 @@ EXPLICIT_ALLOW_TOOLS = {
     "personal_assistant_desktop_action_tool",
     "personal_assistant_computer_observe_tool",
     "personal_assistant_computer_action_tool",
+    "desktop_control_tool",
     "financial_report_query_tool",
     "financial_market_snapshot_tool",
     "financial_index_context_tool",
@@ -1044,6 +1045,14 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "riskTags": ["model_cost"],
         "permissionTier": HIGH_PERMISSION_TIER,
         "approval": "never",
+        "availability": {"platforms": ["windows"]},
+    },
+    "desktop_control_tool": {
+        "category": "runtime_control",
+        "capabilityTags": ["desktop_action", "desktop_observation", "window_selection"],
+        "riskTags": ["computer_control"],
+        "permissionTier": HIGH_PERMISSION_TIER,
+        "approval": "always",
         "availability": {"platforms": ["windows"]},
     },
     "personal_assistant_computer_action_tool": {

@@ -51,11 +51,19 @@ _INT_LIKE_PATTERN = re.compile(r"^-?(0|[1-9]\d*)$")
 _FLOAT_LIKE_PATTERN = re.compile(r"^-?(0|[1-9]\d*)\.\d+$")
 
 
-def _coerce_tool_arg_value(value: Any, *, string_fields: frozenset[str] = frozenset()) -> Any:
+def _coerce_tool_arg_value(value: Any, *, string_fields: frozenset[str] = frozenset(),
+                           item_fields: dict[str, frozenset[str]] | None = None) -> Any:
     """对 LLM/XML 工具参数做轻量标量归一化。"""
     if isinstance(value, dict):
-        return {k: v if k in string_fields and isinstance(v, str) else _coerce_tool_arg_value(v)
-                for k, v in value.items()}
+        result = {}
+        for k, v in value.items():
+            if k in string_fields and isinstance(v, str):
+                result[k] = v
+            elif item_fields and k in item_fields and isinstance(v, list):
+                result[k] = [_coerce_tool_arg_value(item, string_fields=item_fields[k]) for item in v]
+            else:
+                result[k] = _coerce_tool_arg_value(v)
+        return result
     if isinstance(value, list):
         return [_coerce_tool_arg_value(item) for item in value]
     if not isinstance(value, str):
@@ -82,7 +90,8 @@ def _coerce_tool_arg_value(value: Any, *, string_fields: frozenset[str] = frozen
     return value
 
 
-_STRING_FIELDS_CACHE: tuple[object, dict[str, frozenset[str]]] | None = None
+_StringFields = tuple[frozenset[str], dict[str, frozenset[str]]]
+_STRING_FIELDS_CACHE: tuple[object, dict[str, _StringFields]] | None = None
 
 
 def _string_fields_from_schema(schema: dict) -> frozenset[str]:
@@ -99,14 +108,29 @@ def _string_fields_from_schema(schema: dict) -> frozenset[str]:
     )
 
 
-def _registered_string_fields(tool_name: str) -> frozenset[str]:
-    """Read string types from the cached tool schema, without copying the tool list."""
-    if not tool_name:
-        return frozenset()
-    return _cached_string_fields_by_tool().get(tool_name, frozenset())
+def _schema_string_fields(schema: dict) -> _StringFields:
+    # Preserve string IDs and verbatim user text in arrays of typed records too.
+    # Only follow local item references one level, never arbitrary JSON schemas.
+    nested = {}
+    for name, field in schema.get("properties", {}).items():
+        if not isinstance(field, dict):
+            continue
+        for option in field.get("anyOf", [field]):
+            if not isinstance(option, dict) or option.get("type") != "array":
+                continue
+            item = option.get("items")
+            if not isinstance(item, dict):
+                continue
+            ref = item.get("$ref", "")
+            if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                item = schema.get("$defs", {}).get(ref.removeprefix("#/$defs/"), {})
+            fields = _string_fields_from_schema(item)
+            if fields:
+                nested[name] = fields
+    return _string_fields_from_schema(schema), nested
 
 
-def _cached_string_fields_by_tool() -> dict[str, frozenset[str]]:
+def _cached_string_fields_by_tool() -> dict[str, _StringFields]:
     global _STRING_FIELDS_CACHE
     from tools.Key_Tools import _cached_key_tools
 
@@ -114,7 +138,7 @@ def _cached_string_fields_by_tool() -> dict[str, frozenset[str]]:
     if _STRING_FIELDS_CACHE is not None and _STRING_FIELDS_CACHE[0] is cached:
         return _STRING_FIELDS_CACHE[1]
     fields = {
-        definition.name: _string_fields_from_schema(definition.args_schema.model_json_schema())
+        definition.name: _schema_string_fields(definition.args_schema.model_json_schema())
         for definition in cached
         if getattr(definition, "name", "")
     }
@@ -134,20 +158,17 @@ def parse_tool_args(tool_args: Any, *, tool_name: str = "") -> dict:
     Returns:
         解析后的 dict，失败返回空 dict
     """
-    string_fields = _registered_string_fields(tool_name)
-    if isinstance(tool_args, dict):
-        return _coerce_tool_arg_value(tool_args, string_fields=string_fields)
-    if isinstance(tool_args, str):
-        try:
-            parsed = json.loads(tool_args)
-            return _coerce_tool_arg_value(parsed, string_fields=string_fields) if isinstance(parsed, dict) else {}
-        except (json.JSONDecodeError, TypeError):
-            return {}
     try:
-        parsed = json.loads(str(tool_args))
-        return _coerce_tool_arg_value(parsed, string_fields=string_fields) if isinstance(parsed, dict) else {}
+        parsed = tool_args if isinstance(tool_args, dict) else json.loads(str(tool_args))
     except (json.JSONDecodeError, TypeError):
         return {}
+    if not isinstance(parsed, dict):
+        return {}
+    fields = _cached_string_fields_by_tool().get(tool_name) if tool_name else None
+    if fields is None:
+        return _coerce_tool_arg_value(parsed)
+    return _coerce_tool_arg_value(parsed, string_fields=fields[0], item_fields=fields[1])
+
 
 SYSTEM_DYNAMIC_CONTEXT_HEADER = "## Dynamic System Context"
 

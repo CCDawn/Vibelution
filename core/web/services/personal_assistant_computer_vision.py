@@ -1,7 +1,7 @@
-"""Ephemeral, read-only window understanding for the canonical assistant.
+"""Ephemeral, read-only window understanding for the approved active turn.
 
 The caller owns window consent and screenshot capture. This helper accepts
-inline image bytes only, uses the assistant's current dialogue binding, and
+inline image bytes only, uses the current Agent's dialogue binding, and
 returns bounded observations without adding a transcript or executing tools.
 """
 
@@ -112,6 +112,8 @@ def describe_window(
     images: list[dict],
     owner: tuple[str, str, str],
     cancel_checker: Callable[[], str],
+    access=None,
+    *, shared_area: bool = False, size=None,
 ) -> str:
     """Describe one validated screenshot with the assistant's dialogue model.
 
@@ -132,8 +134,15 @@ def describe_window(
 
     try:
         check_cancelled()
-        agent = _agent_for_owner(owner)
+        agent = _agent_for_owner(owner) if access is None else access.validate(owner)
+        if (access is not None and not access.vision) or (agent.get("toolPolicy") or {}).get("networkAccess") == "none":
+            raise ValueError(_text(*_ERROR))
         image = _image_content(images)
+        prompt = _SYSTEM_PROMPT
+        if shared_area:
+            prompt += "\n当前图片是共享区域。指出清晰可辨的主要控件中心位置，按图片宽高分别归一化为 0–1000。"
+        elif size and len(size) == 2 and all(type(n) is int and 0 < n <= 20000 for n in size):
+            prompt += f"\n窗口截图为 {size[0]} × {size[1]} 像素。以左上角为原点，标出清晰可辨的主要控件中心的估计像素坐标。"
         check_cancelled()
         resolved = resolve_agent_llm(
             agent, "dialogue", config=get_config(), runtime_profile_id=_PROFILE_ID
@@ -148,7 +157,7 @@ def describe_window(
             response = invoke_llm(
                 client,
                 [
-                    {"role": "system", "content": _SYSTEM_PROMPT + "\n" + _text(
+                    {"role": "system", "content": prompt + "\n" + _text(
                         "用简洁中文陈述可见事实，最多2000字符。",
                         "State visible facts in concise English, using at most 2000 characters.",
                     )},

@@ -1068,6 +1068,11 @@ def authorize_tool_execution(
                 context.call_count = max(0, context.call_count - 1)
         return _execution_denial("local_task_scope_denied", str(exc), runtime_agent_id,
                                  runtime_turn_id, context, tool_name=normalized_tool)
+    # A desktop call can affect other applications. Neither a collaboration
+    # preset nor an Agent's full-access profile grants unattended desktop use.
+    if normalized_tool == "desktop_control_tool":
+        approval_requirement = ("always", "execute")
+        approval_permission_preset = "request_approval"
     if approval_requirement is not None:
         from core.web.services.session.tool_approvals import (
             ToolApprovalError,

@@ -25,6 +25,9 @@ from tools.personal_assistant_desktop_tools import (
     personal_assistant_desktop_observe_tool as _personal_assistant_desktop_observe_impl,
     personal_assistant_desktop_action_tool as _personal_assistant_desktop_action_impl,
 )
+from tools.desktop_control_tools import (
+    ComputerActionArgs, DesktopControlArgs, desktop_control_tool as _desktop_control_impl,
+)
 from tools.personal_assistant_computer_tools import (
     personal_assistant_computer_observe_tool as _personal_assistant_computer_observe_impl,
     personal_assistant_computer_action_tool as _personal_assistant_computer_action_impl,
@@ -229,18 +232,6 @@ class _PersonalAssistantDesktopActionArgs(BaseModel):
 class _PersonalAssistantComputerObserveArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     window: str = ""
-
-
-class _PersonalAssistantComputerActionArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    action: Literal["click", "set_value", "type_text", "scroll", "click_at", "hotkey", "launch"]
-    observation_id: str = ""
-    element_id: str = ""
-    text: str = ""
-    window: str = ""
-    target: str = ""
-    x: int | None = None
-    y: int | None = None
 
 
 class _PersonalAssistantDevToolboxArgs(BaseModel):
@@ -3223,17 +3214,24 @@ def _build_key_tools() -> List[BaseTool]:
         """
         return _personal_assistant_computer_observe_impl(window=window, _cancel_checker=_cancel_checker)
 
-    @tool(args_schema=_PersonalAssistantComputerActionArgs)
+    desktop_control_tool = tool(args_schema=DesktopControlArgs)(_desktop_control_impl)
+
+    @tool(args_schema=ComputerActionArgs)
     def personal_assistant_computer_action_tool(action: str, observation_id: str = "", element_id: str = "",
                                                 text: str = "", window: str = "", target: str = "",
                                                 x: int | None = None, y: int | None = None,
-                                                _cancel_checker=None) -> str:
+                                                _cancel_checker=None, to_x=None, to_y=None,
+                                                expect="", steps=None) -> str:
         """【个人助理电脑操作】在目标窗口上发送一个后台动作；始终先 observe 再动作。
 
         click/set_value/type_text/scroll/click_at 使用一次性 observation_id 定位最近一次观察的窗口：
         click 点击控件（element_id）；set_value 精确替换文本；type_text 核对原文后精确追加；
         scroll 的 text 为 up/down/left/right，不需要 element_id；
         click_at 用窗口截图内的整数像素 x/y 点击画布类目标（需先 observe 该窗口）。
+        right_click/double_click/drag 同样使用窗口像素，拖拽终点 to_x/to_y。
+        sequence 的 steps 限同窗 1–6 步，非文本中间步骤须用 expect 指定新出现的文字。
+        skydive_observe 仅观察用户共享区；skydive_mark/skydive_arrow 使用共享区 0–1000 坐标 x/y，
+        箭头终点 to_x/to_y；skydive_clear 清标注，skydive_stop 停止。
         hotkey 不需要 observation_id：window 定位目标窗口，text 为组合键（如 ctrl+c，须含修饰键）。
         launch 不需要窗口：target 为应用名或绝对路径（.exe/.lnk），启动后先 observe 等待窗口出现。
         任何取消、接管、失窗或内容变化都会使旧凭据失效。动作按会话默认审批策略执行。
@@ -3241,7 +3239,7 @@ def _build_key_tools() -> List[BaseTool]:
         拒绝、超时、结果不明后不得自动重试，应重新观察并向用户说明。
         """
         return _personal_assistant_computer_action_impl(action, observation_id, element_id, text, window,
-                                                        target, x, y, _cancel_checker)
+                                                        target, x, y, _cancel_checker, to_x, to_y, expect, steps)
 
     @tool(args_schema=_PersonalAssistantDevToolboxArgs)
     def personal_assistant_dev_toolbox_tool(action: str = "index", tools: list[str] | None = None) -> str:
@@ -4121,6 +4119,7 @@ def _build_key_tools() -> List[BaseTool]:
         personal_assistant_desktop_action_tool,
         personal_assistant_computer_observe_tool,
         personal_assistant_computer_action_tool,
+        desktop_control_tool,
         *launcher_only_tools,
         personal_assistant_git_tool,
         personal_assistant_startup_diagnosis_tool,

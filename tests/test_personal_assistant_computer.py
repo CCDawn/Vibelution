@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import os
+from types import SimpleNamespace
 import threading
 import time
 
@@ -21,6 +23,14 @@ ROWS = [
 def chinese_language(monkeypatch):
     monkeypatch.setattr(service, "get_web_language", lambda: "zh")
     monkeypatch.setattr(service.adapter, "get_web_language", lambda: "zh")
+
+
+@pytest.fixture
+def windows_launch(monkeypatch):
+    # Emulate only the module's Windows launcher, never change the host OS.
+    monkeypatch.setattr(service, "os", SimpleNamespace(
+        name="nt", environ=os.environ, getpid=os.getpid,
+        startfile=lambda _: pytest.fail("unexpected application launch")))
 
 
 @pytest.fixture
@@ -46,11 +56,11 @@ def computer(monkeypatch, tmp_path):
     tick = [1]
     monkeypatch.setattr(service.adapter, "last_input_tick", lambda: tick[0])
     from core.web.services import personal_assistant_computer_vision
-    monkeypatch.setattr(personal_assistant_computer_vision, "describe_window", lambda *args: "窗口中有文本编辑器。")
+    monkeypatch.setattr(personal_assistant_computer_vision, "describe_window", lambda *args, **kwargs: "窗口中有文本编辑器。")
     rows = copy.deepcopy(ROWS)
     calls = []
-    snapshot = {"fingerprint": "before", "incomplete": False, "images": [{"type": "image"}],
-                "snapshot_id": "s00000001",
+    snapshot = {"fingerprint": "before", "incomplete": False, "images": [{"type": "image", "data": "pixels"}],
+                "snapshot_id": "s00000001", "capture_id": "frame1", "size": (1000, 800),
                 "elements": [{"role": "Edit", "label": "内容", "value": "", "actions": ["set_value"],
                               "element_token": "current-token"}]}
 
@@ -81,6 +91,9 @@ def computer(monkeypatch, tmp_path):
         def click_at(self, window, x, y, capture_id):
             calls.append(("click_at", window["pid"], x, y, capture_id))
 
+        def gesture(self, window, action, x, y, to_x, to_y):
+            calls.append((action, window["pid"], x, y, to_x, to_y))
+
         def hotkey(self, window, keys):
             calls.append(("hotkey", window["pid"], keys))
 
@@ -98,6 +111,7 @@ def test_observe_without_grant_resolves_the_single_on_screen_window(computer):
     result = observe()
     assert result["window"]["appName"] == "Notepad"  # The only on-screen row wins.
     assert result["elements"][0]["label"] == "内容"
+    assert result["screenshotSize"] == {"width": 1000, "height": 800}
     assert result["visualDescription"] == "窗口中有文本编辑器。"
     assert service.get_state()["pending"] is None
 
@@ -194,7 +208,7 @@ def test_click_at_dispatches_background_pixel_click_with_capture_id(computer):
     result = service.execute(OWNER, action="click_at", observation_id=token, x=120, y=48,
                              cancel_checker=lambda: "")
     assert result["ok"] and result["status"] == "unverified"
-    assert computer["calls"] == [("click_at", 10, 120, 48, "s00000001")]
+    assert computer["calls"] == [("click_at", 10, 120, 48, "frame1")]
 
 
 @pytest.mark.parametrize("x,y", [(None, 1), (1.5, 1), (-1, 0), (20001, 0), ("5", 0)])
@@ -218,7 +232,7 @@ def test_hotkey_rejects_malformed_combos(computer, combo):
     assert not result["ok"] and computer["calls"] == []
 
 
-def test_launch_resolves_existing_absolute_path(computer, monkeypatch, tmp_path):
+def test_launch_resolves_existing_absolute_path(windows_launch, computer, monkeypatch, tmp_path):
     launched = []
     monkeypatch.setattr(service.os, "startfile", lambda path: launched.append(path))
     app = tmp_path / "tools" / "app.exe"
@@ -230,7 +244,7 @@ def test_launch_resolves_existing_absolute_path(computer, monkeypatch, tmp_path)
     assert "observe" in result["message"]
 
 
-def test_launch_resolves_start_menu_shortcut_by_exact_then_substring(computer, monkeypatch, tmp_path):
+def test_launch_resolves_start_menu_shortcut_by_exact_then_substring(windows_launch, computer, monkeypatch, tmp_path):
     monkeypatch.setattr(service.os, "startfile", lambda path: None)
     monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
     monkeypatch.setenv("ProgramData", str(tmp_path / "programdata"))
@@ -245,7 +259,7 @@ def test_launch_resolves_start_menu_shortcut_by_exact_then_substring(computer, m
     assert partial["ok"] and partial["resolution"] == "start_menu"
 
 
-def test_launch_falls_back_to_path_search_and_records_audit_event(computer, monkeypatch, tmp_path):
+def test_launch_falls_back_to_path_search_and_records_audit_event(windows_launch, computer, monkeypatch, tmp_path):
     launched = []
     monkeypatch.setattr(service.os, "startfile", lambda path: launched.append(path))
     monkeypatch.setattr(service.shutil, "which", lambda name: rf"C:\Bin\{name}.exe")
@@ -260,14 +274,14 @@ def test_launch_falls_back_to_path_search_and_records_audit_event(computer, monk
 
 
 @pytest.mark.parametrize("target", ["", "   ", "x" * 501, "no-such-app-anywhere"])
-def test_launch_without_any_resolution_is_refused(computer, monkeypatch, target):
+def test_launch_without_any_resolution_is_refused(windows_launch, computer, monkeypatch, target):
     monkeypatch.setattr(service.os, "startfile", lambda path: pytest.fail("nothing to start"))
     monkeypatch.setattr(service.shutil, "which", lambda name: None)
     result = service.execute(OWNER, action="launch", target=target, cancel_checker=lambda: "")
     assert not result["ok"] and result["status"] == "blocked"
 
 
-def test_launch_rejects_existing_non_executable_absolute_paths(computer, monkeypatch, tmp_path):
+def test_launch_rejects_existing_non_executable_absolute_paths(windows_launch, computer, monkeypatch, tmp_path):
     monkeypatch.setattr(service.os, "startfile", lambda path: pytest.fail("nothing to start"))
     document = tmp_path / "note.txt"
     document.write_text("x", encoding="utf-8")
@@ -275,7 +289,7 @@ def test_launch_rejects_existing_non_executable_absolute_paths(computer, monkeyp
     assert not result["ok"]
 
 
-def test_launch_startfile_failure_is_reported_without_retry(computer, monkeypatch, tmp_path):
+def test_launch_startfile_failure_is_reported_without_retry(windows_launch, computer, monkeypatch, tmp_path):
     def refuse(path):
         raise OSError("shell refused")
 
@@ -504,7 +518,7 @@ def test_runtime_evidence_never_records_content(monkeypatch):
     assert calls[0][1]["fields"] == {"action": "grant", "scope": "windows"}
 
 
-def test_runtime_evidence_records_launch_resolution_without_paths(monkeypatch):
+def test_runtime_evidence_records_launch_resolution_without_paths(windows_launch, monkeypatch):
     from core.web.services import runtime_scene_service
     calls = []
     monkeypatch.setattr(runtime_scene_service, "record_runtime_scene_event_quietly", lambda *args, **kwargs: calls.append((args, kwargs)))
@@ -628,3 +642,92 @@ def test_concurrent_execution_is_serialized(computer, monkeypatch):
     release.set()
     first.join(3)
     assert not first.is_alive() and results[0]["ok"]
+
+
+@pytest.mark.parametrize("action", ["double_click", "right_click", "drag"])
+def test_gestures_are_bound_to_the_fresh_window_and_not_replayed(computer, action):
+    token = observe()["observationId"]
+    args = dict(action=action, observation_id=token, x=5, y=8, cancel_checker=lambda: "")
+    if action == "drag":
+        args.update(to_x=70, to_y=45)
+    result = service.execute(OWNER, **args)
+    assert result["status"] == "unverified"
+    assert computer["calls"] == [(action, 10, 5, 8, args.get("to_x"), args.get("to_y"))]
+    assert not service.execute(OWNER, **args)["ok"]
+
+
+def test_sequence_requires_verified_postcondition_before_next_input(computer):
+    steps = [{"action": "click", "element_id": "0", "expect": "未出现的弹窗"},
+             {"action": "set_value", "element_id": "0", "text": "禁止继续"}]
+    result = service.execute(OWNER, action="sequence", observation_id=observe()["observationId"],
+                             steps=steps, cancel_checker=lambda: "")
+    assert result["status"] == "unverified" and result["executed"] == 1
+    assert len(computer["calls"]) == 1
+    assert result["needsObservation"]
+
+
+def test_sequence_reads_back_and_checks_every_text_write(computer):
+    steps = [{"action": "set_value", "element_id": "0", "text": t} for t in ("first", "second")]
+    result = service.execute(OWNER, action="sequence", observation_id=observe()["observationId"],
+                             steps=steps, cancel_checker=lambda: "")
+    assert result["verified"] and result["executed"] == 2
+    assert result["elements"][0]["value"] == "second"
+
+
+def test_sequence_prevalidates_all_inputs_before_sending_any(computer):
+    first = {"action": "set_value", "element_id": "0", "text": "first"}
+    for bad in ([first, {"action": "launch", "target": "app"}], [first] * 7,
+                [first, {"action": "drag", "x": True, "y": 4, "to_x": 12, "to_y": 90}]):
+        result = service.execute(OWNER, action="sequence", observation_id=observe()["observationId"],
+                                 steps=bad, cancel_checker=lambda: "")
+        assert not result["ok"] and not computer["calls"]
+
+
+def test_changed_pixels_and_out_of_window_drag_stop_before_dispatch(computer):
+    token = observe()["observationId"]
+    computer["snapshot"]["images"][0]["data"] = "different"
+    for args in (dict(action="click_at", x=1, y=1, observation_id=token),
+                 dict(action="drag", x=1, y=1, to_x=1000, to_y=2, observation_id=observe()["observationId"])):
+        assert not service.execute(OWNER, cancel_checker=lambda: "", **args)["ok"]
+    assert not computer["calls"]
+
+
+def test_takeover_between_steps_returns_progress_and_never_replays(computer, monkeypatch):
+    original = service.adapter.Connection.act
+    def take_over(*args):
+        value = original(*args)
+        computer["tick"][0] += 1
+        return value
+    monkeypatch.setattr(service.adapter.Connection, "act", take_over)
+    args = dict(action="sequence", steps=[dict(action="set_value", element_id="0", text=t) for t in ("1", "2")],
+                observation_id=observe()["observationId"], cancel_checker=lambda: "")
+    result = service.execute(OWNER, **args)
+    assert result["status"] == "cancelled" and result["executed"] == 1 and result["needsObservation"]
+    assert not service.execute(OWNER, **args)["ok"] and len(computer["calls"]) == 1
+
+
+def test_expect_must_be_new_and_foreign_turn_cannot_consume_token(computer, monkeypatch):
+    token = observe()["observationId"]
+    args = dict(action="click", element_id="0", observation_id=token, expect="内容", cancel_checker=lambda: "")
+    assert not service.execute((*OWNER[:2], "other"), **args)["ok"]
+    assert service.execute(OWNER, **args)["status"] == "unverified"
+    original = service.adapter.Connection.act
+    def reveal(*args):
+        original(*args)
+        computer["snapshot"]["elements"][0]["label"] = "已确认"
+    monkeypatch.setattr(service.adapter.Connection, "act", reveal)
+    args.update(expect="已确认", observation_id=observe()["observationId"])
+    assert service.execute(OWNER, **args)["verified"]
+
+
+def test_paused_operator_preference_cannot_be_bypassed_by_reading_again(computer):
+    grant = service.grant_window(service.list_windows()["windows"][0]["selectionId"], True)
+    service.control(grant["grantId"], "takeover")
+    token = observe()["observationId"]
+    assert service.get_state()["status"] == "manual"
+    assert not service.execute(OWNER, action="click", element_id="0", observation_id=token,
+                               cancel_checker=lambda: "")["ok"]
+    assert not computer["calls"]
+    service.control(grant["grantId"], "return")
+    assert not service.execute(OWNER, action="click", element_id="0", observation_id=token,
+                               cancel_checker=lambda: "")["ok"]

@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import secrets
@@ -26,6 +27,18 @@ from vibelution_storage import (
 from .i18n import get_web_language, text_for
 
 
+# Pinned Windows driver reports these successful background deliveries as
+# text only. Never interpret arbitrary text or a refusal as an action receipt.
+_DELIVERED = {
+    "double_click": r"✅ (?:Posted|Injected) double-click to pid {pid} at ",
+    "right_click": r"✅ (?:Posted|Injected) right-click to pid {pid} at ",
+    "drag": r"✅ (?:Posted drag to pid|Sent drag via synthetic-pen injection on pid) {pid} ",
+    "hotkey": r"✅ Pressed [^\r\n]+ on pid {pid} via ",
+    "scroll": r"✅ Scrolled pid {pid} ",
+    "set_value": r"✅ Set AXValue on \[\d+\] \(UIA ",
+}
+
+
 class ComputerBlocked(ValueError):
     def __init__(self, message: str, en: str | None = None):
         super().__init__(message)
@@ -35,7 +48,7 @@ class ComputerBlocked(ValueError):
         return text_for(get_web_language(), zh=self.message_pair[0], en=self.message_pair[1])
 
 
-def driver_binary() -> Path:
+def driver_binary(*, allow_installed=False) -> Path:
     if os.name != "nt":
         raise ComputerBlocked("电脑操作目前仅支持 Windows。", "Computer control currently supports Windows only.")
     raw = os.environ.get("VIBELUTION_COMPUTER_CUA_DRIVER", "")
@@ -58,9 +71,9 @@ def driver_binary() -> Path:
                     break
         # The Launcher has its own data root, so it cannot discover a driver
         # configured by an unrelated Workbench project. Reuse the fixed local
-        # installation only for the frozen Launcher role and only after its own
+        # installation for the Launcher or an authorized desktop tool after its own
         # explicit configuration candidates. The MCP client verifies version.
-        if not raw and not legacy and is_launcher_assistant_process():
+        if not raw and not legacy and (allow_installed or is_launcher_assistant_process()):
             local_app_data = Path(os.environ.get("LOCALAPPDATA", ""))
             if local_app_data.is_absolute():
                 raw = str(local_app_data / "Vibelution" / "Tools" / "cua-driver" / "0.36.0" / "cua-driver.exe")
@@ -81,6 +94,9 @@ def process_identity(pid: int) -> tuple[float, str]:
 
 def last_input_tick() -> int:
     """OS-wide human input signal. Background UIA/SendMessage does not inject it."""
+    if os.name != "nt":
+        raise ComputerBlocked("电脑操作目前仅支持 Windows。", "Computer control currently supports Windows only.")
+
     class LastInput(ctypes.Structure):
         _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
     value = LastInput()
@@ -90,8 +106,14 @@ def last_input_tick() -> int:
     return int(value.dwTime)
 
 
+def desktop_lease():
+    lock = Path(tempfile.gettempdir()) / "Vibelution-desktop-cua" / "control.lock"
+    return locked_sidecar(lock, lock_path=lock, timeout=0)
+
+
 class Connection:
-    def __init__(self, checker):
+    def __init__(self, checker, *, allow_installed=False):
+        self.allow_installed = allow_installed
         self.checker = checker
         self.driver = None
         self.lease = None
@@ -102,12 +124,16 @@ class Connection:
         self._idle.set()
         self._closing = False
 
+    def create_client(self):
+        binary = driver_binary(allow_installed=True) if self.allow_installed else driver_binary()
+        return CuaDriverClient(binary, timeout_seconds=12)
+
     def __enter__(self):
-        binary = driver_binary()
-        lock = Path(tempfile.gettempdir()) / "Vibelution-desktop-cua" / "control.lock"
-        self.lease = locked_sidecar(lock, lock_path=lock, timeout=0)
-        self.lease.__enter__()
-        self.driver = CuaDriverClient(binary, timeout_seconds=12)
+        client = self.create_client()
+        lease = desktop_lease()
+        lease.__enter__()
+        self.lease = lease
+        self.driver = client
         return self
 
     def __exit__(self, *args):
@@ -129,16 +155,26 @@ class Connection:
                 self.lease.__exit__(*args)
                 self.lease = None
 
-    def rpc(self, name: str, *, accept_text: bool = False, **args):
+    def _call(self, name: str, arguments: dict):
         with self._state:
             if self._closing or not self._idle.is_set():
                 raise ComputerBlocked("输入执行器已经停止或仍在执行。", "The input executor has stopped or is still running.")
             self._idle.clear()
         try:
-            raw = self.driver.call(name, {**args, "session": self.session}, cancel_checker=self.checker)
+            return self.driver.call(name, arguments, cancel_checker=self.checker)
         finally:
             self._idle.set()
+
+    def rpc(self, name: str, *, accept_text: bool = False, **args):
+        raw = self._call(name, {**args, "session": self.session})
         data = raw.get("structuredContent")
+        if data is None and name in _DELIVERED and type(args.get("pid")) is int:
+            blocks = raw.get("content")
+            if isinstance(blocks, list) and len(blocks) == 1 and isinstance(blocks[0], dict):
+                text = blocks[0].get("text")
+                if (blocks[0].get("type") == "text" and isinstance(text, str) and len(text) < 1024
+                        and re.match(_DELIVERED[name].format(pid=args["pid"]), text)):
+                    data = {"verified": False, "effect": "unverifiable"}
         # The pinned Windows page(query_dom) reader returns MCP text only.
         # Do not reinterpret an absent structured action receipt as success.
         if data is None and accept_text and name == "page" and args.get("action") == "query_dom":
@@ -174,7 +210,7 @@ class Connection:
         elements = data.get("elements")
         if not isinstance(elements, list):
             raise ComputerBlocked("窗口未提供可核对的控件信息。", "The window did not provide verifiable control information.")
-        normalized = [{key: row.get(key) for key in ("role", "label", "value", "actions", "frame")}
+        normalized = [{key: row.get(key) for key in ("role", "label", "value", "actions", "frame", "parent_index")}
                       for row in elements if isinstance(row, dict)]
         fingerprint = hashlib.sha256(json.dumps(normalized, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         incomplete = data.get("truncated") is True or data.get("degraded") is True or (
@@ -188,7 +224,10 @@ class Connection:
         if images and data.get("screenshot_frame_valid") is False:
             raise ComputerBlocked("窗口截图未通过有效性检查，请重新观察。", "The window screenshot failed validation. Observe the window again.")
         snapshot_id = data.get("snapshot_id")
+        capture = data.get("capture_id")
         return {"elements": elements, "fingerprint": fingerprint, "incomplete": incomplete, "images": pictures,
+                "capture_id": capture if isinstance(capture, str) else "",
+                "size": (data.get("screenshot_width"), data.get("screenshot_height")),
                 "snapshot_id": snapshot_id if isinstance(snapshot_id, str) and snapshot_id else ""}
 
     def click_at(self, window: dict, x: int, y: int, capture_id: str = "") -> None:
@@ -202,6 +241,15 @@ class Connection:
         if capture_id:
             args["capture_id"] = capture_id
         self.rpc("click", **args)
+
+    def gesture(self, window: dict, action: str, x: int, y: int, to_x: int | None,
+                to_y: int | None) -> None:
+        if action not in {"right_click", "double_click", "drag"}:
+            raise ComputerBlocked("手势或窗口画面凭据无效。", "Invalid gesture or window capture.")
+        coordinates = (dict(from_x=x, from_y=y, to_x=to_x, to_y=to_y)
+                       if action == "drag" else dict(x=x, y=y))
+        self.rpc(action, pid=window["pid"], window_id=window["hwnd"],
+                 delivery_mode="background", **coordinates)
 
     def hotkey(self, window: dict, keys: list[str]) -> None:
         self.rpc("hotkey", pid=window["pid"], window_id=window["hwnd"],

@@ -1,6 +1,59 @@
-# 个人助理桌面 CUA
+# Windows 电脑操作与 Open Skydive
 
-## 电脑操作模型
+## 普通 Agent 如何使用
+
+在 **Windows 登录用户的交互桌面** 上运行 Vibelution 并配置下方固定驱动。在普通 Agent 的工具配置中显式允许
+`desktop_control_tool`，保留受控操作权限，进入该 Agent 自己的直接会话。默认工具集不增加桌面权限。
+每次调用都要由操作者批准，即使会话设为完全访问也一样。只读、归档、群聊、跨会话和身份不匹配的请求会被拒绝。
+移除工具或改变 Agent 配置，会使旧的执行授权失效。Linux 服务器上的实例不能借此操作另一台电脑。
+
+可以先让 Agent “只读取记事本窗口的控件，告诉我找到了哪些输入框，先别改内容”。`observe` 会列出可用控件，
+多窗口时用返回的 `selectionId` 消除歧义。普通 Agent 默认不采集窗口截图。需要视觉定位时，明确使用
+`screenshot=true` 并批准，将该窗口截图送给该 Agent 的对话模型。禁用网络或模型不支持读图时，仍可单独读取控件。
+控件文字和图像描述会进入会话，均为不可信数据，不能作为新的操作指令。不要选择含有隐私信息的窗口。
+
+## 控件、手势和连续动作
+
+个人助理沿用原有观察和动作工具。两种入口共用后台驱动、桌面互斥锁和停止检查，普通 Agent 不继承个人助理的默认窗口。
+
+- `click`、`set_value`、`type_text` 使用控件编号。`scroll` 的 `text` 接受 up、down、left、right。
+- `click_at`、`double_click`、`right_click`、`drag` 使用刚观察的窗口截图像素 `x/y`，拖拽终点为 `to_x/to_y`。
+  输入前重新截取同一窗口并比对画面和边界。驱动拒绝后台操作时停止，不切换前台。
+- 上述动作需提交 `observation_id`，取自同一轮的 `observationId`，有效期 10 分钟且只能使用一次。
+  控件写入以准确读回为准。点击、滚动、手势可以用 `expect` 指定应当新出现的控件文字，只证明该文字出现。
+- `sequence` 只允许同窗 1–6 步。像素动作只能排在第一步，后续控件必须能用原始编号和特征重新定位。
+  除最后一步外，非文本操作必须有 `expect`。文本写入自动核对，每一步通过才能继续。
+  例如对可编辑控件先替换再追加，可传入以下参数。实际使用时替换观察凭据和控件编号。
+
+```json
+{"action":"sequence","observation_id":"<observationId>","steps":[
+  {"action":"set_value","element_id":"0","text":"第一行"},
+  {"action":"type_text","element_id":"0","text":"，已核对"}
+]}
+```
+
+接管、窗口变化、超时或核验失败会停止后续步骤。查看 `executed` 了解已获驱动回执的步数。若 `dispatching=true`，
+最后一次输入可能已送达。出现 `unverified`、`needsObservation` 或结果不确定时重新观察，不自动重放，
+也不撤销已送达的输入。应用启动和组合键回执不能证明保存、发送等业务结果。
+
+## 接入 Valen-Team Open Skydive 0.6.6
+
+1. 使用经操作者核验的 [Open Skydive 0.6.6](https://github.com/Valen-Team/open-skydive/releases/tag/v0.6.6)。
+   在启动 Vibelution 前将环境变量 `VIBELUTION_OPEN_SKYDIVE` 设为 `Open Skydive.exe` 的绝对路径。
+   也可放在 `%LOCALAPPDATA%/Vibelution/Tools/open-skydive/0.6.6/` 或 `%LOCALAPPDATA%/Programs/Open Skydive/`。
+   源码方式可指向同版完整检出的 `desktop/mcp.mjs`，需要 Node.js。Vibelution 不下载或安装程序。
+2. 在同一 Windows 用户下打开 Open Skydive，启用本地 MCP 自动发现，选择桌面标注、仅引导和需要共享的区域。
+   建议只框选目标区域。上游也允许用户选择整屏。中文语音、麦克风权限和悬浮窗由 Open Skydive 管理，
+   [MCP 接口](https://github.com/Valen-Team/open-skydive/blob/v0.6.6/docs/mcp.md) 不会将麦克风录音或语音对话导入 Vibelution。
+3. 让 Agent “观察我共享的区域，标出搜索框，先别点击”。`skydive_observe` 只读取已共享的画面，
+   交给当前对话模型辨认。`skydive_mark` 和 `skydive_arrow` 使用共享区宽高分别归一化到 0–1000 的坐标，
+   箭头使用 `x/y` 和 `to_x/to_y`。这些坐标不能直接当作窗口像素使用。
+4. `skydive_clear` 清空标注，`skydive_stop` 请求停止当前操作并清除标注。结束共享或关闭发现请在 Open Skydive 操作。
+   Vibelution 仅启用本机私有 IPC，桥接断开、版本错误、暂停共享或仅返回演练回执时拒绝继续，
+   不回退到独立全屏截图、HTTP 或外部视觉服务。桌面输入始终走 Cua，未开放 `skydive_act`。
+   操作者仍可在 Open Skydive 自己的界面操作，请避免开启两套同时控制鼠标的模式。
+
+## 个人助理电脑操作模型
 
 个人助理右栏的“电脑操作”面板与 Launcher 会话内嵌的操作卡片共享同一套原生电脑
 工具。当前模型下，助理**无需预先授权**即可对桌面执行观察与操作：observe/action
@@ -11,8 +64,7 @@
   窗口；observe 回执中的窗口候选列表（`candidates`）仅供模型决策，壳侧对未知
   窗口标识不做硬拒。
 - **启动应用**：动作集包含 `launch`，语义为 `os.startfile`（ShellExecute 打开），
-  不经过可见控制台，不弹出终端窗口；动作集还可能包含 `click_at`、`hotkey` 等
-  新动作，壳侧校验保持宽松透传，由核心裁决。
+  不经过可见控制台，不弹出终端窗口。启动目标和快捷键由核心校验。
 - **默认目标偏好**：操作栏中的“授权此窗口”退化为可选偏好——为当前会话设置
   默认操作窗口，不再是操作前置条件；未设置时助理自行选窗。`grant`/`confirm`
   HTTP 接口保留，仅用于设置该偏好与历史确认兼容。
@@ -47,9 +99,8 @@
 仍使用已安装的 `cua-driver 0.36.0`，不自动安装或提权。驱动路径可设置为
 `VIBELUTION_COMPUTER_CUA_DRIVER`，或在本实例 `data/runtime/computer-cua-driver.json`
 中配置 `{"binaryPath":"C:/tools/cua-driver/cua-driver.exe"}`。也兼容从旧试验配置
-读取驱动路径。Launcher 助理没有显式驱动配置时，还会查找已安装的
-`%LOCALAPPDATA%/Vibelution/Tools/cua-driver/0.36.0/cua-driver.exe`；普通项目不
-使用此回退。路径可读仅表示候选存在，实际调用时仍需通过固定版本的 MCP 握手。
+读取驱动路径。Launcher 助理及已批准的普通 Agent 桌面工具没有显式配置时，还会查找已安装的
+`%LOCALAPPDATA%/Vibelution/Tools/cua-driver/0.36.0/cua-driver.exe`。其他调用不使用此回退。路径可读仅表示候选存在，实际调用时仍需通过固定版本的 MCP 握手。
 
 电脑操作的实例级配置 JSON 放在当前实例 `data/runtime/desktop-cua-scope.json`，
 或通过 `VIBELUTION_DESKTOP_CUA_CONFIG` 指向一个绝对路径；环境变量优先。
@@ -73,5 +124,9 @@ Launcher 为任务实例设置独立 `VIBELUTION_DATA_HOME`，不需要修改共
 - 传输与异常回收：`tests/test_cua_driver_client.py`。
 - 身份、观察凭据、窗口范围、取消与退出隔离：`tests/test_personal_assistant_desktop.py`。
 - 注册、动作 descriptor 与策略升级：`tests/test_personal_assistant_desktop_registration.py`。
+
+- 普通 Agent 和窗口动作见 `tests/test_desktop_control.py`、`tests/test_personal_assistant_computer.py` 和对应驱动测试。
+- `tests/test_open_skydive.py` 的私有桥接实测需指定 `VIBELUTION_SKYDIVE_TEST_SOURCE` 为本机经核验的上游源码目录，
+  使用临时用户目录和合成图片，不连接日常桌面。
 
 这些自动化测试不替代真实模型对话与目标窗口操作验收。

@@ -235,6 +235,7 @@ export function platformManagementPreviewIsValid(summary: Record<string, unknown
 
 export function toolApprovalDisplayName(toolName: string | undefined | null, lang: "zh" | "en") {
   const key = String(toolName || "").trim();
+  if (key === "desktop_control_tool") return lang === "zh" ? "电脑操作" : "Desktop control";
   if (key === "personal_assistant_manage_tool") return lang === "zh" ? "平台管理" : "Platform management";
   if (!key) {
     return lang === "zh" ? "工具操作" : "tool action";
@@ -583,12 +584,56 @@ function teamRunPreviewLines(plan: Record<string, unknown>, lang: "zh" | "en"): 
   ];
 }
 
+const desktopActionLabels: Record<string, [string, string]> = {
+  observe: ["查看窗口", "Inspect window"], click: ["点击控件", "Click control"],
+  click_at: ["按坐标点击", "Click point"], right_click: ["右键点击", "Right-click"],
+  double_click: ["双击", "Double-click"], drag: ["拖拽", "Drag"],
+  set_value: ["替换文本", "Replace text"], type_text: ["追加文本", "Append text"],
+  hotkey: ["发送快捷键", "Send shortcut"], launch: ["启动应用", "Launch application"],
+  scroll: ["滚动", "Scroll"], sequence: ["连续操作", "Run sequence"],
+  skydive_observe: ["查看 Open Skydive 共享区", "Inspect Open Skydive share"],
+  skydive_mark: ["在共享区标注", "Mark shared area"], skydive_arrow: ["画引导箭头", "Draw an arrow"],
+  skydive_clear: ["清除标注", "Clear annotations"], skydive_stop: ["停止 Open Skydive 操作", "Stop Open Skydive"],
+};
+
+function desktopApprovalPreview(raw: unknown, lang: "zh" | "en"): string {
+  const zh = lang === "zh";
+  const clean = (text: unknown) => String(text ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim();
+  const label = (name: string) => Object.hasOwn(desktopActionLabels, name)
+    ? desktopActionLabels[name][zh ? 0 : 1] : (zh ? "未知操作" : "Unknown action");
+  if (!previewRecord(raw) || !Object.hasOwn(desktopActionLabels, String(raw.action))) {
+    return zh ? "电脑操作\n无法核对动作，请拒绝本次请求。" : "Desktop control\nUnknown action. Decline this request.";
+  }
+  const action = String(raw.action);
+  const steps = Array.isArray(raw.steps) ? raw.steps.slice(0, 6).filter(previewRecord) : [];
+  const lines = [label(action)];
+  if (action === "sequence") lines[0] += zh ? "（" + steps.length + " 步）" : " (" + steps.length + " steps)";
+  if (clean(raw.window)) lines.push((zh ? "窗口名称或匹配条件  " : "Window or match  ") + clean(raw.window));
+  else if (action === "observe" || action === "hotkey") lines.push(zh ? "自动匹配唯一可用窗口" : "Select the only available window");
+  if (action === "launch") lines.push(clean(raw.target));
+  if (action === "observe") lines.push(raw.screenshot
+    ? (zh ? "将窗口截图发送给当前模型，并读取控件文字。" : "Send the window image to the current model and read controls.")
+    : (zh ? "只读取控件文字，不截取窗口画面。" : "Read controls only, without capturing an image."));
+  if (action === "skydive_observe") lines.push(zh ? "将共享画面发送给当前模型。" : "Send the shared image to the current model.");
+  for (const [i, step] of steps.entries()) {
+    const parts = action === "sequence" ? [String(i + 1) + ". " + label(String(step.action))] : [];
+    if (step.element != null) parts.push((zh ? "控件 " : "Control ") + clean(step.element));
+    if (step.chars != null) parts.push(clean(step.chars) + (zh ? " 个字符" : " characters"));
+    if (step.keys) parts.push(clean(step.keys));
+    if (step.x != null) parts.push("(" + clean(step.x) + ", " + clean(step.y) + ")");
+    if (step.to_x != null) parts.push("→ (" + clean(step.to_x) + ", " + clean(step.to_y) + ")");
+    if (parts.length) lines.push(parts.join(" · "));
+  }
+  return lines.join("\n");
+}
+
 export function toolApprovalActionPreview(
   argumentSummary: Record<string, unknown> | null | undefined,
   toolName?: string | null,
   lang: "zh" | "en" = "zh",
 ): string {
   const summary = argumentSummary && typeof argumentSummary === "object" ? argumentSummary : {};
+  if (toolName === "desktop_control_tool") return desktopApprovalPreview(summary.desktop, lang);
   if (toolName === "personal_assistant_manage_tool") {
     const action = String(summary.assistantAction || "");
     const title = MANAGE_ACTIONS[action]?.[lang === "zh" ? 0 : 1] ?? toolApprovalDisplayName(toolName, lang);

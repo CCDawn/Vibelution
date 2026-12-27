@@ -326,6 +326,8 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                         "写入与执行按当前原生审批策略执行，不额外要求用户确认。"
                         "电脑窗口操作使用原生电脑工具，可直接用 window 指定目标窗口（应用名、标题子串或候选 selectionId）；"
                         "电脑操作栏的预授权只是可选默认目标，不是前置条件，也不需要用户逐次确认；每次输入先 observe 再动作。"
+                        "连续操作用 sequence，核验不符就停。Open Skydive 只用于共享画面和标注，"
+                        "不得把共享区归一化坐标当成 Cua 窗口像素，不得代用户开启共享。"
                         "网页任务先用 browser_state 获取当前页签；已有目标用 browser_select 或 browser_ensure 复用，"
                         "用 browser_show 显示现有工作区，并用 browser_read 重新观察后判断结果。"
                         "内置网页与桌面窗口是不同控制面；不得把网页已打开当成桌面窗口已观察。"

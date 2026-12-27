@@ -740,6 +740,7 @@ class ToolExecutor:
 
     _READ_ONLY_BLOCKED_TOOLS = {
         "personal_assistant_computer_action_tool",
+        "desktop_control_tool",
         "personal_assistant_desktop_action_tool",
         "financial_evidence_stage_tool",
         "financial_evidence_withdraw_tool",
@@ -813,6 +814,7 @@ class ToolExecutor:
         self._timeout_map = {
             "personal_assistant_computer_observe_tool": 90,
             "personal_assistant_computer_action_tool": 90,
+            "desktop_control_tool": 90,
             "personal_assistant_desktop_observe_tool": 90,
             "personal_assistant_desktop_action_tool": 90,
             # Leave headroom for the finance socket budget and a final in-flight read.
@@ -955,6 +957,13 @@ class ToolExecutor:
         except Exception:
             runtime_identity = {}
 
+        if tool_name == "desktop_control_tool":
+            # Detach nested steps from the caller before opening the approval.
+            from tools.desktop_control_tools import DesktopControlArgs
+            try:
+                tool_args = DesktopControlArgs.model_validate(tool_args).model_dump(exclude_unset=True)
+            except ValueError:
+                return ("[电脑操作] 参数不符合桌面工具约定。", None)
         external_arguments_json = None
         external_execution_arguments_json = None
         external_func = None
@@ -1244,6 +1253,8 @@ class ToolExecutor:
         if _tool_accepts_cancel_checker(func) and "_cancel_checker" not in call_args:
             call_args["_cancel_checker"] = cancel_checker
 
+        if tool_name == "desktop_control_tool":
+            call_args["_desktop_approval"] = execution_authorization
         executor = create_owned_tool_executor(tool_stop_event)
         future = None
 
