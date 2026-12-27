@@ -964,6 +964,15 @@ class ToolExecutor:
                 tool_args = DesktopControlArgs.model_validate(tool_args).model_dump(exclude_unset=True)
             except ValueError:
                 return ("[电脑操作] 参数不符合桌面工具约定。", None)
+            if tool_args.get("action") == "scroll":
+                from core.web.services.personal_assistant_computer_service import can_preview_scroll
+
+                owner = tuple(runtime_identity.get(k, "") for k in ("agentId", "sessionId", "turnId"))
+                if not can_preview_scroll(owner, tool_args.get("observation_id", "")):
+                    return (json.dumps({
+                        "ok": False, "status": "blocked", "needsObservation": True,
+                        "message": "请先 observe 指定窗口并传 screenshot=true，再用本次 observationId 原值作为 scroll 的 observation_id。",
+                    }, ensure_ascii=False), None)
         external_arguments_json = None
         external_execution_arguments_json = None
         external_func = None

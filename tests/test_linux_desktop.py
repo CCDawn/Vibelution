@@ -28,7 +28,7 @@ def test_linux_driver_is_local_ordinary_only(monkeypatch):
             linux.LinuxConnection(lambda: "").create_client().launch_spec()
 
 
-@pytest.mark.parametrize("action", ["hotkey", "scroll", "launch"])
+@pytest.mark.parametrize("action", ["hotkey", "launch"])
 def test_no_foreground_fallback(action):
     with pytest.raises(ComputerBlocked):
         linux.check_action(action, False, None)
@@ -36,7 +36,7 @@ def test_no_foreground_fallback(action):
         linux.check_action("sequence", False, [{"action": "set_value"}, {"action": action}])
 
 
-@pytest.mark.parametrize("action", ["click_at", "right_click", "double_click", "drag"])
+@pytest.mark.parametrize("action", ["click_at", "right_click", "double_click", "drag", "scroll"])
 def test_pixel_actions_are_standalone_and_require_a_separate_observation(action):
     linux.check_action("observe", True, None)
     linux.check_action(action, False, None)
@@ -208,3 +208,93 @@ def test_pixel_capture_excludes_sensitive_apps_before_reading(monkeypatch):
     for app in ["konsole", "keepassxc", "pinentry-qt"]:
         with pytest.raises(ComputerBlocked):
             connection.snapshot({"executable": "/usr/bin/" + app}, images=True)
+
+
+def test_browser_keys_are_limited_to_printable_characters_and_checked_before_each_key():
+    from core.infrastructure.linux_browser_fields import send_text
+
+    sent = []
+
+    def check(prefix):
+        if len(prefix) >= 2:
+            raise ValueError("focus changed")
+
+    with pytest.raises(ValueError, match="focus changed"):
+        send_text("site", check, sent.append)
+    assert sent == ["s", "i"]
+    for invalid in ["bad\n", "ab\t", "\x1b", "a" * 129, "", "中文"]:
+        with pytest.raises(ValueError):
+            send_text(invalid, check, sent.append)
+    assert sent == ["s", "i"]
+
+
+def test_desktop_observation_does_not_request_an_old_chat_attachment():
+    from core.web.services.session.image_attachments import (
+        _has_recent_image_attachment_reference as refers,
+    )
+
+    assert not refers("用 desktop_control_tool，先 observe 不带截图。只操作这个搜索表单。")
+    assert not refers("请用 desktop_control_tool 在这张网页执行 screenshot=true。")
+    assert refers("请看上一张图片，再用 desktop_control_tool 操作这个页面。")
+    assert refers("用 desktop_control_tool 对照我刚才上传的截图。")
+
+
+def test_browser_document_excludes_browser_ui_password_and_embedded_fields():
+    from types import SimpleNamespace as NS
+
+    from core.infrastructure.linux_browser_fields import web_snapshot
+
+    states = NS(**{s: s for s in ["VISIBLE", "SHOWING", "DEFUNCT", "EDITABLE", "ENABLED", "SENSITIVE", "READ_ONLY", "CHECKED"]})
+    atspi = NS(StateType=states, Text=NS(get_character_count=lambda node: 0, get_text=lambda *args: ""))
+
+    def node(role, path, *children, tag="", kind="text", name=""):
+        return NS(
+            path=path,
+            app=NS(bus_name="app"),
+            get_role=lambda: NS(value_nick=role),
+            get_child_count=lambda: len(children),
+            get_child_at_index=children.__getitem__,
+            get_state_set=lambda: NS(
+                contains=lambda s: s in {"VISIBLE", "SHOWING", "EDITABLE", "ENABLED", "SENSITIVE"}
+            ),
+            get_document_attributes=lambda: {"URI": "https://example.org/"},
+            get_attributes=lambda: {"tag": tag, "text-input-type": kind},
+            get_name=lambda: name,
+            get_text_iface=lambda: True,
+            get_action_iface=lambda: True,
+            get_n_actions=lambda: 1,
+            get_action_name=lambda _: "press",
+            clear_cache=lambda: None,
+        )
+
+    forms = [
+        node(
+            "form",
+            path,
+            node("entry", path + "/query", tag="input", kind="search", name="Search"),
+            node("push-button", path + "/go", tag="button", name="Go"),
+        )
+        for path in ["a", "b"]
+    ]
+    doc = node(
+        "document-web",
+        "page",
+        *forms,
+        node("password-text", "private"),
+        node("entry", "file", tag="input", kind="file"),
+        node("push-button", "file-picker", tag="input", kind="", name="Private name"),
+        node("entry", "hidden", tag="input", kind="hidden"),
+        node("document-web", "frame", node("entry", "nested", tag="input")),
+    )
+    root = node("frame", "root", node("entry", "address", tag="input"), doc)
+    snapshot, controls = web_snapshot({"pid": 42}, root, atspi)
+    assert [r["label"] for r in snapshot["elements"]] == [
+        "[form 1] Search",
+        "[form 1] Go",
+        "[form 2] Search",
+        "[form 2] Go",
+    ]
+    assert len(controls) == 4
+    doc.get_document_attributes = lambda: {"URI": "chrome://settings/"}
+    with pytest.raises(ValueError):
+        web_snapshot({}, root, atspi)

@@ -121,3 +121,21 @@ def test_cover_from_other_frame_blocks_capture(monkeypatch):
         x.target(12)
     tree[1] = (0, [20, 10])
     assert x.target(12)[1] == (100, 100, 300, 200)
+
+
+@pytest.mark.parametrize("direction,button", [("up", 4), ("down", 5), ("left", 6), ("right", 7)])
+def test_scroll_defaults_to_window_center_and_releases_each_tick(target, direction, button):
+    target.session.act({**target.args, "action": "scroll", "direction": direction, "x": None, "y": None})
+    assert [(e[2], e[3], e[4]) for e in target.events if e[2] != 6] == [
+        (4, (400, 300), button),
+        (5, (400, 300), button),
+    ] * 3
+    with pytest.raises(ValueError):
+        target.session.act(target.args)
+
+
+@pytest.mark.parametrize("direction,x,y", [("bad", 1, 2), ("down", None, 4), ("up", 800, 300)])
+def test_scroll_never_infers_partial_or_bad_coordinates(target, direction, x, y):
+    with pytest.raises(ValueError):
+        target.session.act({**target.args, "action": "scroll", "direction": direction, "x": x, "y": y})
+    assert not target.events

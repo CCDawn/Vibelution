@@ -121,7 +121,14 @@ def windows():
     for (pid, title), nodes in matches.items():
         ids = visible[pid, title]
         if len(nodes) == len(ids) == 1:
-            yield {"pid": pid, "title": title, "window_id": ids[0], "is_on_screen": True}, nodes[0]
+            try:
+                app_name = Path(f"/proc/{pid}/exe").resolve(strict=True).name
+            except OSError:
+                continue
+            yield (
+                {"pid": pid, "title": title, "window_id": ids[0], "is_on_screen": True, "app_name": app_name},
+                nodes[0],
+            )
 
 
 def _identity(node):
@@ -145,6 +152,10 @@ def snapshot(args):
     if len(matched) != 1:
         raise ValueError
     window, root = matched[0]
+    if window.get("app_name") in {"chrome", "chromium", "chromium-browser"}:
+        from linux_browser_fields import web_snapshot
+
+        return web_snapshot(window, root, Atspi)
     elements, controls = [], {}
     pending = [(root, 0)]
     visited = set()
@@ -254,6 +265,36 @@ class Driver:
             value = args["value"]
             if not isinstance(value, str) or len(value) > 8000 or "\x00" in value:
                 raise ValueError
+            if fresh.get("modality") == "chromium_document":
+                from linux_browser_fields import fill
+                from linux_x11_pixels import X11, ManualTakeover
+
+                x11 = X11(self.activity)
+                xid = args["xid"]
+                rect = x11.target(xid)[1]
+
+                def guard():
+                    screen = _sync()
+                    active = screen.get_active_window()
+                    if (
+                        not active
+                        or active.get_xid() != xid
+                        or active.get_pid() != args["pid"]
+                        or active.get_name() != args["title"]
+                        or not x11.focused(xid)
+                        or x11.target(xid)[1] != rect
+                    ):
+                        raise ValueError
+                    if self.activity.changed():
+                        raise ManualTakeover
+
+                try:
+                    fill(node, args, row["value"], Atspi, x11, guard)
+                    return {"status": "ok"}
+                except ManualTakeover:
+                    return {"status": "manual"}
+                except (GLib.Error, ValueError, OSError):
+                    return {"status": "field_blocked"}
             accepted = Atspi.EditableText.set_text_contents(node, value)
         return {"status": "ok" if accepted else "unconfirmed"}
 

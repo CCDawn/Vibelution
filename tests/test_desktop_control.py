@@ -343,6 +343,11 @@ def test_linux_pixels_require_an_approved_unchanged_image_for_each_gesture(deskt
         assert result["screenshotSize"] == {"width": 120, "height": 80}
         return result["observationId"]
 
+    monkeypatch.setattr(computer.sys, "platform", "linux")
+    for ticket in ["", "missing"]:
+        blocked = invoke(action="scroll", text="down", observation_id=ticket)
+        assert not blocked["ok"] and "observation_id" in blocked["message"]
+    assert not desktop.approvals
     old = observe()
     state["data"] = "changed"
     assert not invoke(action="click_at", x=0, y=0, observation_id=old)["ok"]
@@ -352,10 +357,13 @@ def test_linux_pixels_require_an_approved_unchanged_image_for_each_gesture(deskt
     assert not invoke(action="drag", x=0, y=0, to_x=120, to_y=79, observation_id=observe())["ok"]
     assert not invoke(action="click", element_id="0", observation_id=observe())["ok"]
     assert not sent
-    for action, coords in [("click_at", {}), ("drag", {"to_x": 119, "to_y": 79})]:
+    assert not invoke(action="scroll", x=1, text="down", observation_id=observe())["ok"]
+    assert not invoke(action="scroll", x=120, y=5, text="up", observation_id=observe())["ok"]
+    for action, coords in [("click_at", {}), ("drag", {"to_x": 119, "to_y": 79}), ("scroll", {"text":"down"})]:
         args = dict(action=action, x=0, y=0, observation_id=observe(), **coords)
         result = invoke(**args)
         assert result["ok"] and result["needsObservation"] and not result["verified"]
         assert result["executed"] == 1 and "observationId" not in result
         assert not invoke(**args)["ok"]
-    assert [a["action"] for a in sent] == ["click_at", "drag"]
+    assert [a["action"] for a in sent] == ["click_at", "drag", "scroll"]
+    assert sent[-1]["direction"] == "down"
