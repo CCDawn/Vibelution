@@ -665,6 +665,15 @@ describe("Launcher freshness is based on the real packaged shell", () => {
   it("never turns a failed inspection into an up-to-date verdict", () => {
     expect(projectLauncherUpdateFreshness(input)).toMatchObject({ current: null, updateAvailable: false, runningShort: "", activeWorkState: "idle" });
   });
+  it.each([false, true])("does not infer an update from missing build evidence (packaged=%s)", (packaged) => {
+    const reason = "missing_provenance";
+    const read = { ...input, packaged, runningBuild: null,
+      raw: { current: true, shellStale: true, shellReason: reason, availableBuildState: "not_built" },
+      shell: { schemaVersion: 1 as const, stale: true, reason, currentElectronTree: "a".repeat(40) } };
+    expect(projectLauncherUpdateFreshness(read)).toMatchObject({ current: null, shellStale: false, updateAvailable: false });
+    expect(projectLauncherUpdateFreshness({ ...read, raw: { ...read.raw, shellReason: "provenance_mismatch" },
+      shell: { ...read.shell, reason: "provenance_mismatch" } })).toMatchObject({ shellStale: true, updateAvailable: true });
+  });
   it("detects stale frontend bytes even when the Python process claims current", () => {
     expect(projectLauncherUpdateFreshness({ ...input, shell: { schemaVersion: 1, stale: true, reason: "frontend_content_mismatch", currentElectronTree: "c".repeat(40), packagedSourceCommit: "a".repeat(40), currentCommit: "b".repeat(40) } })).toMatchObject({ current: false, updateAvailable: true, runningShort: "a".repeat(12), headShort: "b".repeat(12) });
   });

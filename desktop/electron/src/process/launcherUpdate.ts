@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ActiveWorkStatus } from "../shutdown/shutdownCoordinator.js";
 import { ACTIVE_WORK_BLOCK_MESSAGE_RESTART } from "./activeWorkGuard.js";
-import type { DesktopShellStatus } from "./desktopShellFreshness.js";
+import { missingDesktopIdentity, type DesktopShellStatus } from "./desktopShellFreshness.js";
 import { parseLauncherBuild, type LauncherBuild } from "./launcherBuildIdentity.js";
 
 export type LauncherUpdatePhase = "checking" | "preparing" | "desktop" | "frontend" | "package" | "saving" | "replacing";
@@ -179,7 +179,8 @@ export async function executeLauncherUpdate(input: {
 }
 
 export function desktopShellVersionKnown(shell: DesktopShellStatus | undefined): shell is DesktopShellStatus {
-  return Boolean(shell && shell.currentElectronTree && shell.reason !== "frontend_inspection_failed" && !shell.reason.endsWith("_unavailable")
+  return Boolean(shell && shell.currentElectronTree && !missingDesktopIdentity(shell.reason)
+    && shell.reason !== "frontend_inspection_failed" && !shell.reason.endsWith("_unavailable")
     && (shell.stale || shell.reason === "current"));
 }
 
@@ -205,8 +206,10 @@ export function projectLauncherUpdateFreshness(input: {
   const raw = typeof input.raw === "object" && input.raw !== null ? input.raw as Record<string, unknown> : {};
   const shell = input.shell;
   const known = desktopShellVersionKnown(shell);
-  let current = input.packaged ? (known ? !shell.stale : null) : raw.current;
-  const shellStale = input.packaged ? (known && shell.stale === true) : raw.shellStale === true;
+  const shellReason = input.packaged ? (shell?.reason ?? "inspection_failed") : raw.shellReason;
+  const missingIdentity = missingDesktopIdentity(shellReason);
+  let current = input.packaged ? (known ? !shell.stale : null) : missingIdentity && raw.current !== false ? null : raw.current;
+  const shellStale = input.packaged ? (known && shell.stale === true) : !missingIdentity && raw.shellStale === true;
   const nativeUpdate = current === false || shellStale;
   const hasBuildSnapshot = input.runningBuild !== undefined;
   const availableBuild = parseLauncherBuild(raw.availableBuild, input.packaged ? "packaged" : "unpackaged");
@@ -223,8 +226,8 @@ export function projectLauncherUpdateFreshness(input: {
     label: current === true ? "Launcher 已是最新" : current === false || shellStale ? "Launcher 落后本地代码" : "Launcher 版本未知",
     shellStale,
     desktopKind: input.packaged ? "packaged" : "unpackaged",
-    shellReason: input.packaged ? (shell?.reason ?? "inspection_failed") : raw.shellReason,
-    updateAvailable: nativeUpdate || buildsDiffer || (hasBuildSnapshot && availableBuildState === "not_built"),
+    shellReason,
+    updateAvailable: nativeUpdate || buildsDiffer || (Boolean(input.runningBuild) && !missingIdentity && availableBuildState === "not_built"),
     activeWorkState: input.activeWork.state,
     activeWorkScopes: input.activeWork.scopes,
     activeWorkGroups: updateTaskGroups(input.activeWork),

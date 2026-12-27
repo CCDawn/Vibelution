@@ -1859,6 +1859,9 @@ def test_ensure_unpackaged_electron_rebuilds_stale_bundle(tmp_path, monkeypatch)
     # esbuild CLI rejects space-separated values for value flags (e.g. "--outfile x"),
     # so the launcher must pass them joined, matching the npm build:preload script.
     esbuild_call = next(command for command in calls if any(part.startswith("--outfile") for part in command))
+    assert esbuild_call[0] == (r"C:\nodejs\node.exe" if os.name == "nt" else str(
+        tmp_path / "desktop" / "electron" / "node_modules" / "esbuild" / "bin" / "esbuild"
+    ))
     assert any(part.startswith("--outfile=") for part in esbuild_call)
     assert "--platform=node" in esbuild_call and "--format=cjs" in esbuild_call
     assert not list((tmp_path / "desktop" / "electron").glob(".build-stage-*"))

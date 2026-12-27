@@ -166,6 +166,7 @@ describe("PlatformVersionRoute live reading", () => {
 
     const recorded = host.querySelector('[data-version-kind="workbench-record-version"]');
     expect(recorded?.textContent).toContain("工作台记录版本");
+    expect(recorded?.closest("details")?.open).toBe(false);
     expect(recorded?.textContent).toContain("v9.2.3");
 
     const file = host.querySelector('[data-version-kind="version-file"]');

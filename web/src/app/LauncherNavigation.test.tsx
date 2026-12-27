@@ -14,7 +14,7 @@ let root: Root, host: HTMLDivElement;
 beforeEach(() => { vi.resetAllMocks(); host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
-async function render(options: { onNavigate?: () => void; taskContent?: React.ReactNode; updateAvailable?: boolean; updateFailed?: boolean; updateInProgress?: boolean } = {}, entry = "/launcher/assistant") {
+async function render(options: { onNavigate?: () => void; taskContent?: React.ReactNode; updateAvailable?: boolean; needsBuild?: boolean; updateFailed?: boolean; updateInProgress?: boolean } = {}, entry = "/launcher/assistant") {
   const router = createMemoryRouter([{ path: "*", element: <LauncherNavigation lang="zh" items={[]} {...options} /> }],
     { initialEntries: [entry] });
   await act(async () => root.render(<RouterProvider router={router} />));
@@ -95,6 +95,12 @@ describe("Launcher navigation", () => {
     expect(link("对话").getAttribute("aria-current")).toBe("page");
     expect([...host.querySelectorAll("a")].map(node => node.textContent?.trim())).toEqual(["对话", "项目与分支"]);
     expect(host.querySelectorAll('a[aria-current="page"]')).toHaveLength(1);
+  });
+
+  it("labels a required build separately from a ready update", async () => {
+    await render({ updateAvailable: true, needsBuild: true });
+    expect(link("更新待构建").getAttribute("href")).toBe("/launcher/updates");
+    expect(host.textContent).not.toContain("有新版");
   });
 
   it("places explicit task content between the main entries and footer actions", async () => {

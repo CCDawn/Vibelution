@@ -62,6 +62,10 @@ function shortTree(value: string | undefined): string {
   return text ? text.slice(0, 12) : "";
 }
 
+export function missingDesktopIdentity(reason: unknown): boolean {
+  return reason === "missing_package" || reason === "missing_provenance" || reason === "missing_bundle" || reason === "missing_binary";
+}
+
 export function formatTrayLauncherFreshness(
   status: Pick<DesktopShellStatus, "stale" | "reason" | "packagedElectronTree" | "currentElectronTree">
 ): TrayLauncherFreshness {
@@ -73,11 +77,8 @@ export function formatTrayLauncherFreshness(
       label: packaged ? `Launcher 已是最新 · ${packaged}` : "Launcher 已是最新"
     };
   }
-  if (status.reason === "missing_package" || status.reason === "missing_provenance") {
-    return {
-      current: false,
-      label: `Launcher 壳未就绪 · ${status.reason}`
-    };
+  if (missingDesktopIdentity(status.reason)) {
+    return { current: null, label: "无法确认桌面版本" };
   }
   if (packaged && current && packaged !== current) {
     return {

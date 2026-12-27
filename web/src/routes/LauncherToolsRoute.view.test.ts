@@ -19,6 +19,13 @@ describe("Launcher tools navigation and density", () => {
     expect(routeSource).toContain('id: "sandbox", label: copy.developerSandboxTab');
   });
 
+  it("keeps previews inside maintenance without exposing internal plan metadata", () => {
+    expect(routeSource).not.toContain("response.message || copy.maintenancePlanReady");
+    expect(routeSource).toContain("预览已生成，尚未执行");
+    expect(routeSource).not.toMatch(/(?:maintenanceHint|cleanupRequiresConfirm): "[^"]*planHash/);
+    expect(routeSource).toContain('routeSection === "maintenance" ? maintenanceNotice : diagnosticNotice');
+  });
+
   it("only reads maintenance inventories for the selected capable view", () => {
     expect(routeSource).toContain('const canMaintainProject = hasLauncherIpcBridge()');
     expect(routeSource).toContain('maintenanceVisible = routeSection === "maintenance"');

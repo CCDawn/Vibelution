@@ -278,6 +278,17 @@ describe("Launcher assistant backend wait", () => {
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
   });
 
+  it.each([["ASSISTANT_PLATFORM_UNSUPPORTED", "Windows"], ["ASSISTANT_PYTHONW_REQUIRED", "运行组件"]])(
+    "gives a usable alternative instead of retrying %s", async (code, hint) => {
+      await renderRoute({ status: async () => { throw new Error(code); } });
+      expect(container.textContent).toContain(hint);
+      expect(container.textContent).not.toMatch(/重试|ASSISTANT_/);
+      const projects = container.querySelector<HTMLButtonElement>("button");
+      expect(projects?.textContent).toContain("查看项目");
+      await act(async () => { projects?.click(); });
+      expect(invoke.mock.calls.some(([request]) => request.operation === "openLauncherProjects")).toBe(true);
+    });
+
   it("offers one retry for an Electron host failure without blaming the workbench", async () => {
     await renderRoute({ status: async () => {
       throw new Error("Error invoking remote method 'assistant:invoke': Error: ASSISTANT_HOST_FAILED");
@@ -288,6 +299,7 @@ describe("Launcher assistant backend wait", () => {
     await settle();
     expect(container.querySelectorAll("button")).toHaveLength(1);
     expect(container.textContent).toContain("个人助理暂时无法连接");
+    expect(container.textContent).toContain("诊断");
     expect(container.textContent).not.toMatch(/工作台后端|ASSISTANT_|正在等待|仍无法连接个人助理/);
   });
 

@@ -148,12 +148,12 @@ export function LauncherShell() {
           chrome="workbench"
           className={styles.workspace}
           columnsClassName={styles.columns}
-          sidebar={<div className={styles.navigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} updateAvailable={updateAvailable} updateFailed={updateFailed} updateInProgress={updateInProgress} taskContent={<LauncherTaskNavigationSlot lang={lang}/>}/></div>}
+          sidebar={<div className={styles.navigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} updateAvailable={updateAvailable} needsBuild={freshnessQuery.data?.availableBuildState === "not_built"} updateFailed={updateFailed} updateInProgress={updateInProgress} taskContent={<LauncherTaskNavigationSlot lang={lang}/>}/></div>}
           main={routeContent}
         />
       </VWorkbenchFrame>
       <VDialog open={navigationOpen} onOpenChange={setNavigationOpen} title={lang === "zh" ? "功能导航" : "Navigation"} size="sm">
-        <div className={styles.mobileNavigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} onNavigate={() => setNavigationOpen(false)} updateAvailable={updateAvailable} updateFailed={updateFailed} updateInProgress={updateInProgress} taskContent={<LauncherTaskNavigationSlot lang={lang} onNavigate={()=>setNavigationOpen(false)}/>}/></div>
+        <div className={styles.mobileNavigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} onNavigate={() => setNavigationOpen(false)} updateAvailable={updateAvailable} needsBuild={freshnessQuery.data?.availableBuildState === "not_built"} updateFailed={updateFailed} updateInProgress={updateInProgress} taskContent={<LauncherTaskNavigationSlot lang={lang} onNavigate={()=>setNavigationOpen(false)}/>}/></div>
       </VDialog>
     </div>
    </LauncherAssistantTaskCards></LauncherApprovalTargetContext.Provider></LauncherNotificationProvider>

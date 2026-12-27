@@ -72,6 +72,7 @@ import {
   launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy,
   launcherAssistantSessionOwnerUnsupported, launcherAssistantSseHealthy,
   launcherAssistantStatusDegradeTone, launcherAssistantBackendWaitNextDelay, launcherAssistantInitialStatusState,
+  launcherAssistantHostRequirement,
   launcherAssistantHostRestartEligible,
   launcherAssistantContextRing, launcherAssistantModelDisplay,
   launcherAssistantEditBackfillDraft,
@@ -113,6 +114,11 @@ const COPY = {
     waitingBackend: "正在连接个人助理…",
     backendUnavailableTitle: "个人助理连接超时",
     backendUnavailableHint: "自动等待已结束。请确认桌面应用仍在运行，然后重试。",
+    platformTitle: "当前系统暂不支持个人助理",
+    platformHint: "个人助理需要 Windows 桌面应用。你仍可打开项目，在工作台中继续对话。",
+    runtimeTitle: "缺少个人助理运行组件",
+    runtimeHint: "请修复桌面应用的安装。你仍可打开项目，在工作台中继续对话。",
+    retryHelp: "连接仍未恢复。请在「设置 → 诊断」查看运行状态，或打开项目进入工作台。",
     hostUnavailableTitle: "个人助理暂时无法连接",
     hostUnavailableHint: "自动恢复未成功。可以重试，或只重启个人助理进程。其他项目会继续运行。",
     restartAssistant: "重启助理",
@@ -156,6 +162,11 @@ const COPY = {
     waitingBackend: "Connecting to your assistant…",
     backendUnavailableTitle: "Assistant connection timed out",
     backendUnavailableHint: "Check that the desktop app is still running, then retry.",
+    platformTitle: "Assistant unavailable on this system",
+    platformHint: "The assistant requires the Windows desktop app. Open a project to continue chatting in the workbench.",
+    runtimeTitle: "Assistant components missing",
+    runtimeHint: "Repair the desktop app installation. You can still open a project and chat in the workbench.",
+    retryHelp: "Still offline. Check Settings → Diagnostics or open a project to use the workbench.",
     hostUnavailableTitle: "Could not connect to the assistant",
     hostUnavailableHint: "Automatic recovery failed. Retry the connection or restart just the assistant. Other projects will keep running.",
     restartAssistant: "Restart assistant",
@@ -1946,6 +1957,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const lifecycleClosing = initialStatusState === "lifecycle-closing";
   const backendUnavailable = initialStatusState === "backend-unavailable";
   const hostUnavailable = initialStatusState === "host-unavailable";
+  const hostRequirement = hostUnavailable ? launcherAssistantHostRequirement(status.error) : null;
   const bridgeUnavailable = initialStatusState === "bridge-unavailable";
   const firstLoadUnavailable = lifecycleClosing || backendUnavailable || hostUnavailable || bridgeUnavailable;
   // Debounced degradation of the status poll over the mounted conversation: a
@@ -2042,6 +2054,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const initialStatusText = lifecycleClosing ? copy.lifecycleClosing
     : waitingForBackend ? copy.waitingBackend
     : backendUnavailable ? copy.backendUnavailableStatus
+    : hostRequirement === "platform" ? copy.platformTitle : hostRequirement === "runtime" ? copy.runtimeTitle
     : hostUnavailable ? copy.hostUnavailableStatus
     : bridgeUnavailable ? copy.bridgeUnavailableStatus : "";
   const transientStatusFeedback = statusRetryPending ? copy.retrying
@@ -2080,6 +2093,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   if (embedded && !detail.data && (initialStatusState || status.isError)) {
     const diagnostic = hostRestartFeedback || statusRetryFeedback || (status.error ? launcherAssistantErrorText(status.error, lang) : "");
     const connectionHint = hostRestartEligible ? copy.hostUnavailableHint
+      : statusRetryFeedback === copy.statusRetryFailed ? copy.retryHelp
       : (lang === "zh" ? "请稍后重试。无需重启工作台。" : "Try again shortly. You can leave the workbench running.");
     if (initialStatusState === "waiting-backend") return <VStateSurface fill tone="loading"
       data-launcher-assistant-waiting="backend" title={copy.waitingBackend} />;
@@ -2095,6 +2109,14 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         title={copy.backendUnavailableTitle} actions={recoveryActions}>{copy.backendUnavailableHint}</VStateSurface>
       {hostRestartDialog}
     </>;
+    if (hostRequirement) return <VStateSurface fill tone="unavailable"
+      data-launcher-assistant-waiting="host-unavailable"
+      title={hostRequirement === "platform" ? copy.platformTitle : copy.runtimeTitle}
+      actions={<VButton isPending={launcherPending} onPress={() => void openLauncher("projects")}>
+        {lang === "zh" ? "查看项目" : "View projects"}
+      </VButton>}>
+      {feedback || (hostRequirement === "platform" ? copy.platformHint : copy.runtimeHint)}
+    </VStateSurface>;
     if (initialStatusState === "host-unavailable") return <>
       <VStateSurface fill tone="unavailable" busy={statusRetryPending}
         data-launcher-assistant-waiting="host-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
@@ -2160,7 +2182,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         <VNativeButton role="menuitem" disabled={launcherPending} onClick={openModelConnectionSettings}>
           {lang === "zh" ? "模型连接" : "Model connection"}
         </VNativeButton>
-        {firstLoadUnavailable ? <VNativeButton role="menuitem" disabled={statusRetryPending} onClick={() => void retryStatus()}>
+        {firstLoadUnavailable && !hostRequirement ? <VNativeButton role="menuitem" disabled={statusRetryPending} onClick={() => void retryStatus()}>
           {statusRetryPending ? copy.retrying : copy.retry}
         </VNativeButton> : null}
         {preferences.characterId === "dafeiyu" && <VNativeButton role="menuitem" onClick={() => {

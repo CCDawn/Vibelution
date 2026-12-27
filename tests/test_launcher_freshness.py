@@ -268,6 +268,15 @@ def test_freshness_shell_stale_flows_from_unified_panel(monkeypatch):
     assert payload["updateAvailable"] is True
 
 
+def test_unknown_launcher_source_does_not_advertise_an_update(monkeypatch):
+    launcher_freshness.reset_launcher_start_identity_for_tests()
+    monkeypatch.setattr(launcher_freshness, "_git_identity", lambda: {"commit": "", "branch": ""})
+    _patch_shell_panel(monkeypatch, stale=False, reason="missing_provenance")
+    payload = launcher_freshness.get_launcher_freshness()
+    assert payload["current"] is None
+    assert payload["updateAvailable"] is False
+
+
 def test_launcher_freshness_response_model_still_accepts_legacy_payload(monkeypatch):
     """The workbench /api/launcher/freshness contract keeps every legacy field."""
 
