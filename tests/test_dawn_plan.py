@@ -233,3 +233,18 @@ def test_crash_before_final_reuses_design_and_both_decisions(tmp_path, monkeypat
     monkeypatch.setattr(loop.c, "publish", publish)
     assert go()["state"] == "plan_reviewed"
     assert provider.calls == ["author", "lead", "review"]
+
+
+@pytest.mark.parametrize("threshold", ["0.01", ".025", "０．００１"])
+def test_probability_before_item_label_is_not_an_allocation(threshold):
+    from scripts.research_dawn_plan import compile_design
+
+    base = {"sample": "pool", "metrics": "paired", "budget": "fixed"}
+    edits = {"method": f"报告 p1 < {threshold} 题占比和配对差"}
+    _, checked = compile_design(base, edits, DESIGN, LIMITS)
+    assert checked["total"] == DESIGN["total"]
+    for count in ("16题", "8格", "分配 810 次评测"):
+        with pytest.raises(ValueError, match="正文"):
+            compile_design(
+                base, {"method": edits["method"] + "，另加" + count}, DESIGN, LIMITS
+            )
