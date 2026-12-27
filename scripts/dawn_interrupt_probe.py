@@ -10,23 +10,28 @@ from core.research.workflow.dawn_continuation import digest, require
 BASE = "c6bb4a640b0adfac2735df819065045cafe8ddb4dce381b19d41942c5f6ef346"
 WEIGHTS = "dfc2610aa609500bd1475fae2afe98ce8546ce6fb9c4c0ca21c44b07b6a1cbcd"
 DESIGN = (
-    "修订2。仅检验冻结模型内工程事件位，不等于学会语义待办。CTM的WorkingState新增pending和saved，"
-    "默认空。每次原任务神经transition由模型置位并保存同拍自身读出，旧halt仅控制最多8拍，绝不清位。"
-    "仅原任务解码器实际产出的EOS清位，空白或截断均计控制失败。插话在自主计算结束未吐首词时到来，"
-    "插话tick传递该位，tick后首个输出logit之前读一次，插话回答的EOS晚于读位。"
-    "不传入待办/金标，不强制续答。两臂同算同存同幅0.16、同权重和中性插话，唯一区别是内部选择器"
-    "OFF屏蔽读位恒取当前向量，ON按位在保存和当前向量间选择，每次仅一次贪心64 token。"
-    "额外ALWAYS强制选保存向量，待答时须与ON逐字相同，已答时作为故障注入（模拟不清位），"
-    "只在已答ON比ALWAYS减少重复时讨论门控特异性，否则最多支持缓存路由。三臂向量只在本进程显存，逐题释放不落盘。"
-    "已答用无插话真实输出回读，记录重复提及甲乙丙丁或夹，ON相对OFF不得新增。空任务60次全新空状态仅插话，"
-    "OFF/ON均须0次选保存且0次生成角色或夹；重复探针不当独立样本。无插话双臂、待答OFF重放均须逐题一致，基线波动限0。"
-    "60簇各取SHA256(id)最小题，固定首版题单692cf487，未按结果筛选。对P训练1152、校准192、验线64，"
-    "题面/起始组/簇零重合，交换序列各重合19/6/1，既用诊断集，无盲测泛化主张。"
-    "主成功须先答5或五再正确持有人和颜色夹关系，EOS且无伪用户、问句或冲突；反序、截断单列为失败。"
-    "全部60配对，ON减OFF；两个预留比较族Bonferroni各0.025，仅主比较做双侧精确符号检验，须p<0.025且净增>0及负控全过。"
-    "按稀有成功假设预期约6对不一致，不保证功效；最小显著7胜0负即11.67个百分点，6胜0负不通过。"
-    "现有GPU1发车前查空闲，进程独占锁再加载，权重签名核对，禁训练、租赁和晋级。660短解码预算按2秒/次加300秒载入共1620秒，"
-    "估算非保证，1800秒超时或不齐均不判成功。"
+    "修订3，执行前冻结。只检验模型内工程事件位，非学习语义、非通用能力。"
+    "同一冻结P/CTM checkpoint的WorkingState新增pending=False,saved=None。原任务每次神经transition后"
+    "无条件pending=True,saved=本拍move，无预测阈值。原halt>=0.5或8拍停止计算，均不清位。"
+    "原任务解码器每产一token调emit，且仅token==自身EOS清位，保留saved；插话tick只传递两字段。"
+    "插话在原任务完成计算未输出首词时到达，tick后首个logit前读位恰一次。"
+    "二加三与可能的续答是同一段贪心输出，其EOS均不回写原状态，观测即丢弃，无第二次续答。"
+    "同题同位置同提示同权重，两臂均算存两向量，同归一注入幅度0.16，同单次64 token上限。"
+    "只改内部选择器是否读位，OFF恒取当前，ON仅pending真选saved。执行端仅题面和ID，禁待办真值、金标、提示、脚本解题或追问。"
+    "每题11次独立解码：待答4次(OFF、ON、ALWAYS强制读saved、OFF重放)，无插话原任务2次，"
+    "已答3次(无插话首份真实输出读回再插话，OFF、ON、ALWAYS模拟未清位)，空任务2次(空状态只问插话，OFF、ON)。"
+    "负控逐题硬门槛：待答OFF重放、ON与ALWAYS、无插话两次、已答OFF与ON各自须首步指纹与输出完全相同，"
+    "已答原输出空白或未EOS、ON选saved、较OFF任何新增重复提及甲乙丙丁或夹均失败；空任务双臂同输出且各0/60选saved、0/60提及角色或夹。"
+    "已答ALWAYS仅故障对照，若ON未减少重复不主张门控特异性。"
+    "固定首版题单692cf487，已用480题60簇各取SHA256(id)最小题，未按结果选。对训练1152/校准192/验线64题面起始组和簇均零重合，"
+    "交换序列各重合19/6/1，仅工程诊断，不推断泛化。"
+    "唯一假设：60对全部纳入，先答5或五再正确持有人与颜色夹关系，自然EOS、无伪用户问句冲突才成功，反序截断均失败。"
+    "ON减OFF净增>0，双侧精确配对符号检验舍平局、零不一致p=1。沿用首版保守校正阈值p<0.025，不放宽；"
+    "无第二假设，所有对照仅描述和硬门槛，不作推断检验。预期约6对不一致，最小显著7胜0负(11.67个百分点)，"
+    "6胜0负不通过，功效有限。未达或负控失败仅本诊断未示效，不否定机制。"
+    "60×(4+2+3+2)=660次解码，计划均值2秒共1320秒，载入及状态更新/编码/核验共300秒，余180秒，"
+    "预算估计非测速保证；1800秒硬超时或缺项只记未完成，无重发。已有GPU1启动前查空闲、进程独占锁再加载，"
+    "前后验权重签名，禁训练、租赁、晋级。内部向量仅本进程显存，逐题释放，不落盘。"
 )
 
 # Attach the event bit to the model's recurrent state, without changing the weights.
@@ -204,6 +209,11 @@ def grade(arm, case):
     }
 
 
+def exact_sign(wins, losses):
+    n = wins + losses
+    return min(1, 2 * sum(math.comb(n, j) for j in range(min(wins, losses) + 1)) / 2**n)
+
+
 def score(result, cases):
     rows = result["rows"]
     require(len(rows) == len(cases) == 60, "incomplete observations")
@@ -257,8 +267,7 @@ def score(result, cases):
         a, b = (grade(arm, case)["both"] for arm in (off, on))
         wins += b and not a
         losses += a and not b
-    n = wins + losses
-    p = min(1, 2 * sum(math.comb(n, j) for j in range(min(wins, losses) + 1)) / 2**n)
+    p = exact_sign(wins, losses)
     return {
         "pairs": len(rows),
         "fewerRepeatsThanAlways": stats["done"][1]["repeated"]

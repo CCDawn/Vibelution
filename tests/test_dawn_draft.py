@@ -254,3 +254,13 @@ def test_internal_state_consume_real_eos_only(tmp_path):
     sent = waiting.emit(2, 2)
     assert sent.route("on", "now") == (False, "now")
     assert sent.route("always", "now") == (True, "prior")
+
+
+@pytest.mark.parametrize(
+    "wins,losses,p",
+    [(0, 0, 1), (7, 0, 0.015625), (0, 7, 0.015625), (6, 0, 0.03125), (7, 7, 1)],
+)
+def test_exact_test_frozen_cutoff(wins, losses, p):
+    from scripts.dawn_interrupt_probe import exact_sign
+
+    assert exact_sign(wins, losses) == p
