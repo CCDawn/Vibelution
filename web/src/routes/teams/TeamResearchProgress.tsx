@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { getTeamResearchHandoff } from "../../api/teamResearchLedger";
 import { VButton, VStatusChip } from "../../components/vui";
+import styles from "./TeamResearchProgress.styles";
 import { phases } from "./TeamResearchWorkflow";
 
 export const TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS = 7_000;
@@ -30,13 +31,13 @@ export function TeamResearchProgress({ teamId, lang, onOpen }: {
     : stale ? (zh ? "交接待同步" : "Handoff pending") : phase;
   return (
     <section aria-label={zh ? "科研进展" : "Research progress"} data-testid="research-progress"
-      className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--vui-border)] px-4 py-2 text-sm">
+      className={styles.bar}>
       <VStatusChip tone={query.isError || stale || run.stage === "blocked" ? "danger" : "neutral"}>
         {status}
       </VStatusChip>
-      <strong className="min-w-0 grow basis-56 truncate" title={title} aria-live="polite">{title}</strong>
+      <strong className={styles.title} title={title} aria-live="polite">{title}</strong>
       <span>{next ? (zh ? "上轮已回收" : "Previous collected") : (zh ? "已回收" : "Collected")} {run.completedLanes}/{run.totalLanes}</span>
-      <time className="text-xs" dateTime={run.updatedAt}>{new Date(run.updatedAt).toLocaleString(zh ? "zh-CN" : "en-US")}</time>
+      <time className={styles.time} dateTime={run.updatedAt}>{new Date(run.updatedAt).toLocaleString(zh ? "zh-CN" : "en-US")}</time>
       <VButton density="compact" variant="secondary" onPress={onOpen}>{zh ? "查看科研" : "Open research"}</VButton>
     </section>
   );
