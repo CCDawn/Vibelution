@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timezone
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
 import tomllib
@@ -2520,9 +2521,72 @@ def _terminate_pid_with_winapi(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
-def _stop_backend() -> dict:
+def _request_operator_restart_exit(port: int, pid: int) -> None:
+    """Ask this checkout's local workbench to save turns before retiring it."""
+    # Use a direct loopback connection. Do not forward control headers through
+    # system proxies or follow redirects to another instance.
+    with contextlib.closing(HTTPConnection(DEFAULT_HOST, port, timeout=18)) as connection:
+        def request(method: str, path: str, expected: int, **kwargs) -> dict:
+            try:
+                connection.request(method, path, **kwargs)
+                response = connection.getresponse()
+                if response.status != expected:
+                    raise RuntimeError(f"Restart stopped at {path} (HTTP {response.status}).")
+                value = json.loads(response.read(512 * 1024))
+            except (OSError, ValueError, HTTPException):
+                raise RuntimeError(f"Could not confirm restart at {path}.") from None
+            if not isinstance(value, dict):
+                raise RuntimeError(f"Invalid restart response at {path}.")
+            return value
+
+        health = request("GET", "/api/health", 200)
+        root = health.get("workspaceRoot")
+        if health.get("pid") != pid or not root or Path(root).resolve() != PROJECT_ROOT:
+            raise RuntimeError("Cannot confirm workbench identity for restart.")
+        control = request("GET", "/api/control-token", 200).get("controlToken")
+        if not isinstance(control, str) or not control or _listening_pid_for_port(port) != pid:
+            raise RuntimeError("Cannot confirm local restart control.")
+        # Share the desktop's explicit operator-restart contract. The backend
+        # has a 12 s harvest budget and may reject the save (409 or 503).
+        result = request(
+            "POST", "/api/runtime/shutdown", 202,
+            headers={"Content-Type": "application/json", "X-Vibelution-Control-Token": control},
+            body=json.dumps({
+                "source": "electron_user_restart", "reason": "user_restart", "interruptActiveWork": True,
+            }),
+        )
+        if result.get("accepted") is not True or result.get("mode") != "local_retire":
+            raise RuntimeError("The workbench did not confirm saving work for restart.")
+
+
+def _save_before_operator_restart(state: dict, port: int) -> dict:
+    pid = int(state.get("backendPid") or 0)
+    owner = _listening_pid_for_port(port)
+    if not pid or _pid_probe(pid) == "dead":
+        if owner and _is_project_workbench_pid(owner):
+            raise RuntimeError("Cannot confirm workbench identity for restart.")
+        return {**state, "backendPid": 0, "backendLaunchPid": 0}
+    if owner != pid or not _is_project_workbench_pid(pid):
+        raise RuntimeError("Cannot confirm workbench identity for restart.")
+    if state.get("host", DEFAULT_HOST) not in (DEFAULT_HOST, "localhost"):
+        raise RuntimeError("Saving work for restart requires a local workbench.")
+    _request_operator_restart_exit(port, pid)
+    deadline = time.monotonic() + 30
+    while _pid_probe(pid) != "dead":
+        if time.monotonic() >= deadline:
+            raise RuntimeError("The previous workbench did not exit after saving. Restart paused.")
+        time.sleep(0.1)
+    if _listening_pid_for_port(port):
+        raise RuntimeError("The workbench listener changed during restart.")
+    # The backend has exited. Only remaining window handles need retirement.
+    return {**state, "backendPid": 0, "backendLaunchPid": 0}
+
+
+def _stop_backend(*, operator_restart: bool = False) -> dict:
     state = _read_state()
     port = int(state.get("backendPort") or state.get("port") or DEFAULT_PORT)
+    if operator_restart:
+        state = _save_before_operator_restart(state, port)
     retired = _retire_project_workbench_instance(state, port)
     if _listening_pid_for_port(port) > 0 and not _wait_for_port_release(port):
         owner_pid = _listening_pid_for_port(port)
@@ -2658,7 +2722,7 @@ def main(argv: list[str] | None = None) -> int:
             restart_source_identity = _runtime_source_identity()
             _ensure_frontend_build(restart_source_identity)
             _assert_runtime_source_identity(restart_source_identity)
-            _stop_backend()
+            _stop_backend(operator_restart=not _is_internal_action(args.action))
             state = _start_backend(args.port, args.host, no_browser=bool(args.no_browser))
             print(
                 "Workbench restarted (fresh instance"
