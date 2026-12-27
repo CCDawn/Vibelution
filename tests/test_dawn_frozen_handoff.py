@@ -10,7 +10,8 @@ from tests.test_dawn_continuation import put, read, seed
 
 
 @pytest.fixture
-def frozen(tmp_path, monkeypatch):
+def frozen(tmp_path, monkeypatch, request):
+    policy = getattr(request, "param", False)
     team, ledger, _, control, project = seed(tmp_path)
     hand = read(team / "automation.json")
     parent = hand["roundId"]
@@ -27,17 +28,58 @@ def frozen(tmp_path, monkeypatch):
     program = save("program.json", sources=[])
     release = save("release.json", source=program)
     stats = {"updates": 0, "training": False, "promote": False}
+    if policy:
+        stats = {"promote": False, "qualified": False}
+        save("measurement.json", **stats)
+        save(
+            "questions.json", train=[{"actions": ["wait"]}], holdout=[{"text": "test"}]
+        )
+        sources = ["1" * 64, "2" * 64]
+        save("protocol.json", sha=sources)
+        save(
+            "admission.json",
+            round=parent,
+            release=release,
+            verdict="accept",
+            review="review",
+            agent="lead",
+            session="lead",
+            review_agent="peer",
+            review_session="peer",
+        )
+        lanes = []
+        for i, source in enumerate(sources):
+            raw = save(
+                f"eval{i}-raw.json",
+                round=parent,
+                gpu=i,
+                source=source,
+                updates=1,
+                weights="base",
+                policy={"episodes": 1, "rows": 1},
+                rows=[{"i": 0, "user": "test"}],
+            )
+            lanes.append(
+                {"sha": raw, "exit": 0, "source": source, "ack": {"sha": source}}
+            )
+        save("remote-check.json", lanes=lanes)
     save("stats.json", **stats)
     for who in ("lead", "peer"):
-        save(who + ".json", identity={"agent": who})
+        save(
+            who + ".json",
+            identity={"agent": who, "session": who},
+            answer={"verdict": "accept", "release": release, "reason": "ok"},
+        )
     result = save(
         "result.json",
         round=parent,
         release=release,
         measurement=stats,
-        training=False,
+        training=policy,
         promote=False,
-        updates=0,
+        baseUpdated=False,
+        weights={"common": {"weights": "base"}},
+        updates=2 if policy else 0,
         sources=dict(pins),
     )
     put(batch / "completed.json", record=marker, result=result, summary=stats)
@@ -59,7 +101,9 @@ def frozen(tmp_path, monkeypatch):
         put(
             d / "accepted.json",
             **identity,
-            answer=json.dumps(answer),
+            answer=("```json\n" + json.dumps(answer) + "\n```")
+            if policy
+            else json.dumps(answer),
             usage={"source": "provider_usage", "totalTokens": 17, "llmModelId": "m"},
         )
         reviews.append(
@@ -74,6 +118,8 @@ def frozen(tmp_path, monkeypatch):
         promote=False,
         review=reviews,
     )
+    if policy:
+        save("package-verified.json", release=release)
     proof = {
         "round": parent,
         "promote": False,
@@ -85,7 +131,7 @@ def frozen(tmp_path, monkeypatch):
         **proof,
         experiment="accepted",
         baseUpdated=False,
-        modelsUpdated=False,
+        modelsUpdated=policy,
     )
     put(batch / "evidence_receipt.json", **proof, signoff=signoff, review=audit)
     put(batch / "kb-receipt.json", round=parent, item=hand["knowledgeId"], audit=audit)
@@ -99,8 +145,9 @@ def frozen(tmp_path, monkeypatch):
             experimentId="accepted",
             reviewSummary=audit,
             spec={
-                "operation": "dawn-frozen-test",
-                "training": False,
+                "operation": "dawn-idle-policy" if policy else "dawn-frozen-test",
+                "training": policy,
+                "review": "review",
                 "rental": False,
                 "promote": False,
             },
@@ -119,7 +166,10 @@ def frozen(tmp_path, monkeypatch):
     return team, ledger, control, project, batch
 
 
-def test_signed_frozen_result_drafts_once(tmp_path, frozen):
+@pytest.mark.parametrize(
+    "frozen", [False, True], indirect=True, ids=["frozen", "policy"]
+)
+def test_signed_result_drafts_once(tmp_path, frozen):
     team, ledger, control, project, _ = frozen
     state = director.status(control)
     assert director.run(tmp_path, team)["state"] == "preview"
@@ -175,4 +225,22 @@ def test_control_revision_and_pauses_take_precedence(tmp_path, frozen):
         {"action": "pause", "expectedRevision": 4, "requestId": "test"}
     )["ok"]
     assert director.run(tmp_path, team, execute=True)["state"] == "paused"
+    assert len(ledger.list_rounds(team_id="dawn", project_id=project)) == 1
+
+
+@pytest.mark.parametrize("frozen", [True], indirect=True)
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "measurement.json",
+        "eval0-raw.json",
+        "remote-check.json",
+        "post-peer.json",
+        "admission.json",
+    ],
+)
+def test_policy_training_requires_bound_evidence(tmp_path, frozen, bad):
+    team, ledger, _, project, batch = frozen
+    put(batch / bad, wrong=True)
+    assert director.run(tmp_path, team, execute=True)["state"] == "review_conflict"
     assert len(ledger.list_rounds(team_id="dawn", project_id=project)) == 1

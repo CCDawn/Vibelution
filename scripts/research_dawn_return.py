@@ -362,7 +362,7 @@ def _signed_retry(root, team, ledger, handoff):
     return True
 
 
-def _signed_evaluation(batch, hashes, handoff, exp):
+def _signed_evaluation(batch, hashes, handoff, exp, *, readout=False):
     parent = handoff["roundId"]
     kb = read(batch / "kb-receipt.json")
     evidence = read(batch / "evidence_receipt.json")
@@ -376,7 +376,8 @@ def _signed_evaluation(batch, hashes, handoff, exp):
         == audit["round"]
         == parent
         and proof["experiment"] == exp["experimentId"]
-        and proof["baseUpdated"] is proof["modelsUpdated"] is False
+        and proof["baseUpdated"] is False
+        and proof["modelsUpdated"] is readout
         and proof["promote"] is evidence["promote"] is audit["promote"] is False
         and proof["pins"] == evidence["pins"]
         and proof["pins"]["acceptance.json"] == kb["audit"]
@@ -447,7 +448,7 @@ def successor(root, team, handoff, state):
     }
 
 
-def _frozen_votes(batch, audit):
+def _result_votes(batch, audit):
     identities = []
     subjects = set()
     for role, pin in zip(("lead", "peer"), audit["review"], strict=True):
@@ -460,7 +461,7 @@ def _frozen_votes(batch, audit):
             and answer["result"] == audit["result"]
             and feedback.HEX.fullmatch(answer["subject"])
             and identity["agent"] == read(batch / f"{role}.json")["identity"]["agent"],
-            "wrong frozen review",
+            "wrong result review",
         )
         # An abandoned request may coexist with the accepted review. Match by hash.
         for path in batch.glob(f"ds-post-{role}-*/accepted.json"):
@@ -476,25 +477,95 @@ def _frozen_votes(batch, audit):
                 and request["source"] == identity["session"]
                 and answer["subject"] in request["content"]
                 and answer["result"] in request["content"]
-                and json.loads(saved["answer"]) == answer
+                and json.loads(
+                    feedback._text(saved["answer"])
+                    .removeprefix("```json")
+                    .removesuffix("```")
+                )
+                == answer
                 and usage["source"] == "provider_usage"
                 and type(usage["totalTokens"]) is int
                 and usage["totalTokens"] > 0
                 and usage["llmModelId"] == feedback._text(vote["model"]),
-                "invalid frozen delivery",
+                "invalid review delivery",
             )
             break
         else:
-            raise ValueError("missing frozen review")
+            raise ValueError("missing result review")
     feedback._distinct(identities)
     require(len(subjects) == 1, "different review subjects")
 
 
-def _frozen_proposal(root, team, handoff, state, exp):
-    batch, hashes, release, marker = _delivery(
-        root, team, handoff["roundId"], exp, training=False
+def _verify_readout(batch, hashes, result, pins, review):
+    """Two fitted action heads, no base update. Only a new proposal is permitted."""
+    from scripts.research_dawn_draft import validate_reviews
+
+    sources = result["sources"]
+    feedback._bound(batch / "package-verified.json", pins["package-verified.json"])
+    require(
+        result["baseUpdated"] is False
+        and result["updates"] == 2
+        and {"eval0-raw.json", "eval1-raw.json", "remote-check.json", "admission.json"}
+        <= sources.keys()
+        and read(batch / "measurement.json", hashes["measurement.json"])
+        == result["measurement"],
+        "invalid readout measurement",
     )
-    proof, audit, evidence = _signed_evaluation(batch, hashes, handoff, exp)
+    admission = feedback._bound(batch / "admission.json", sources["admission.json"])
+    votes = []
+    for role, prefix in (("lead", ""), ("peer", "review_")):
+        name = role + ".json"
+        vote = feedback._bound(batch / name, sources[name])
+        identity = vote["identity"]
+        require(
+            all(identity[k] == admission[prefix + k] for k in ("agent", "session")),
+            "wrong release reviewers",
+        )
+        votes.append({**vote["answer"], **identity})
+    validate_reviews(*votes, result["release"])
+    questions = read(batch / "questions.json", hashes["questions.json"])
+    programs = read(batch / "protocol.json", hashes["protocol.json"])["sha"]
+    lanes = feedback._bound(batch / "remote-check.json", sources["remote-check.json"])[
+        "lanes"
+    ]
+    require(
+        admission["round"] == result["round"]
+        and admission["release"] == result["release"]
+        and admission["review"] == review
+        and admission["verdict"] == "accept"
+        and len(lanes) == len(programs) == 2
+        and questions["train"]
+        and questions["holdout"],
+        "wrong readout admission",
+    )
+    for gpu, lane in enumerate(lanes):
+        pin = sources[f"eval{gpu}-raw.json"]
+        raw = feedback._bound(batch / f"eval{gpu}-raw.json", pin)
+        require(
+            lane["exit"] == 0
+            and lane["sha"] == pin
+            and lane["ack"]["sha"] == lane["source"] == raw["source"] == programs[gpu]
+            and raw["round"] == result["round"]
+            and raw["gpu"] == gpu
+            and raw["weights"] == result["weights"]["common"]["weights"]
+            and type(raw["updates"]) is int
+            and raw["updates"] == 1
+            and raw["policy"]["episodes"] == len(questions["train"])
+            and raw["policy"]["rows"]
+            == sum(len(x["actions"]) for x in questions["train"])
+            and [(x["i"], x["user"]) for x in raw["rows"]]
+            == list(enumerate(x["text"] for x in questions["holdout"])),
+            "inconsistent readout lane",
+        )
+
+
+def _evaluation_proposal(root, team, handoff, state, exp, *, readout):
+    batch, hashes, release, marker = _delivery(
+        root, team, handoff["roundId"], exp, training=readout
+    )
+    proof, audit, evidence = _signed_evaluation(
+        batch, hashes, handoff, exp, readout=readout
+    )
     seal = hashes["result.json"]
     result = read(batch / "result.json", seal)
     stats = feedback._bound(batch / "stats.json", proof["pins"]["stats.json"])
@@ -504,17 +575,14 @@ def _frozen_proposal(root, team, handoff, state, exp):
         and release["source"] == hashes["program.json"]
         and result["round"] == handoff["roundId"]
         and result["release"] == hashes["release.json"]
-        and result["training"] is result["promote"] is False
+        and result["training"] is readout
+        and result["promote"] is stats["promote"] is False
         and type(result["updates"]) is int
-        and result["updates"] == 0
         and result["measurement"] == stats
-        and stats["training"] is stats["promote"] is False
-        and type(stats["updates"]) is int
-        and stats["updates"] == 0
         and {"lead.json", "peer.json", "stats.json"} <= result["sources"].keys()
         and read(batch / "completed.json")
         == {"record": marker, "result": seal, "summary": result["measurement"]},
-        "unbound frozen result",
+        "unbound evaluation result",
     )
     for name, pin in result["sources"].items():
         path = batch / name
@@ -525,9 +593,19 @@ def _frozen_proposal(root, team, handoff, state, exp):
             and not path.is_symlink()
             and path.stat().st_size <= 16 * 1024 * 1024
             and digest(path.read_bytes()) == pin,
-            "changed frozen input",
+            "changed evaluation input",
         )
-    _frozen_votes(batch, audit)
+    if readout:
+        _verify_readout(batch, hashes, result, proof["pins"], exp["spec"]["review"])
+    else:
+        require(
+            result["updates"] == 0
+            and stats["training"] is False
+            and type(stats["updates"]) is int
+            and stats["updates"] == 0,
+            "not frozen",
+        )
+    _result_votes(batch, audit)
     _check_return(root, batch, seal, marker, state)
     return _planning_draft(
         batch.name.split("-")[0],
@@ -573,8 +651,11 @@ def recorded_proposal(root, team, handoff, state):
         "invalid recorded handoff",
     )
     _require_signed_acceptance(exp, parent)
-    if frozen:
-        return _frozen_proposal(root, team, handoff, state, exp)
+    readout = (
+        spec.get("operation") == "dawn-idle-policy" and spec.get("training") is True
+    )
+    if frozen or readout:
+        return _evaluation_proposal(root, team, handoff, state, exp, readout=readout)
     batch, hashes, release, marker = _delivery(root, team, parent, exp, training=True)
     seal = hashes["result.json"]
     require(release["source"] == hashes["program.json"], "wrong training code")
