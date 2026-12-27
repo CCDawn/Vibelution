@@ -2268,9 +2268,11 @@ def _preflight_frontend_build_for_restart(
     # every Python entry point. ``force`` means ensure current sources, never throw
     # away a verified matching release just because the tray command was clicked.
     from core.launcher.frontend_build import ensure_frontend_build
+    from core.launcher.workbench_preflight import preflight_workbench
 
     root = Path(project_root).resolve() if project_root is not None else PROJECT_ROOT
     try:
+        preflight_workbench(root)
         build = ensure_frontend_build(root)
     except (OSError, RuntimeError, TimeoutError) as exc:
         payload = {

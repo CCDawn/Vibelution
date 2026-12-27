@@ -130,6 +130,7 @@ def _stub_fresh_start(launcher, monkeypatch, tmp_path, *, call_order):
         "pythonLaunchPolicy": "pythonw",
         "creationFlagNames": ["CREATE_NO_WINDOW"],
     })
+    monkeypatch.setattr(launcher, "preflight_workbench", lambda root, python: None)
     monkeypatch.setattr(launcher, "_ensure_project_python_runtime", lambda: {})
     monkeypatch.setattr(launcher, "_backend_environment", lambda host: {})
     monkeypatch.setattr(launcher, "no_window_subprocess_kwargs", lambda **kwargs: {})
@@ -813,6 +814,7 @@ def test_python_launcher_start_launches_backend_with_project_venv_python(monkeyp
             "startedAt": "2026-01-01T00:00:00+00:00",
         },
     )
+    monkeypatch.setattr(launcher, "preflight_workbench", lambda root, python: None)
     monkeypatch.setattr(launcher, "_ensure_project_python_runtime", lambda: str(venv_python))
     monkeypatch.setattr(
         launcher,
@@ -1176,6 +1178,8 @@ def test_python_launcher_restart_refuses_mismatched_live_listener(monkeypatch):
 def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch, action, operator):
     launcher = _load_python_launcher()
     calls: list[tuple[str, object]] = []
+    candidate = {"pythonExecutable": "checked"}
+    monkeypatch.setattr(launcher, "_prepare_backend_python", lambda: calls.append(("probe", candidate)) or candidate)
     source_identity = {
         "projectRoot": str(launcher.PROJECT_ROOT),
         "branch": "main",
@@ -1204,7 +1208,7 @@ def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch, act
     monkeypatch.setattr(
         launcher,
         "_start_backend",
-        lambda port, host, *, no_browser, restart_from_release: calls.append(
+        lambda port, host, *, no_browser, restart_from_release, prepared_python: calls.append(("reuse", prepared_python)) or calls.append(
             ("start", {"port": port, "host": host, "noBrowser": no_browser, "old": restart_from_release})
         )
         or {"instanceGeneration": 2, "previousInstanceHandles": [111]},
@@ -1214,11 +1218,34 @@ def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch, act
 
     assert result == 0
     assert calls == [
+        ("probe", candidate),
         ("build", source_identity),
         ("assert", source_identity),
         ("stop", operator),
+        ("reuse", candidate),
         ("start", {"port": 8123, "host": "127.0.0.1", "noBrowser": True, "old": "release-old" if operator else ""}),
     ]
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_candidate_http_failure_preserves_running_backend(monkeypatch, tmp_path, action):
+    launcher = _load_python_launcher()
+    monkeypatch.setattr(launcher, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(launcher, "_read_state", lambda: {"backendPid": 123})
+    monkeypatch.setattr(launcher, "_runtime_source_identity", lambda: {})
+    monkeypatch.setattr(launcher, "_ensure_project_python_runtime", lambda: "candidate")
+    monkeypatch.setattr(launcher, "_select_background_python", lambda _: {"pythonExecutable": "candidate-background"})
+    calls = []
+
+    def reject(root, python):
+        calls.append((root, python))
+        raise launcher.WorkbenchPreflightError("incompatible")
+
+    monkeypatch.setattr(launcher, "preflight_workbench", reject)
+    for name in ("_stop_backend", "_retire_project_workbench_instance", "_write_state", "_ensure_frontend_build"):
+        monkeypatch.setattr(launcher, name, lambda *a, **kw: pytest.fail("live instance must stay untouched"))
+    assert launcher.main(["--action", action, "--no-browser", "--port", "8123"]) == 1
+    assert calls == [(launcher.PROJECT_ROOT, "candidate-background")]
 
 
 def test_python_launcher_start_always_fresh_never_short_circuits_running(monkeypatch, capsys):
@@ -1311,6 +1338,7 @@ def test_python_launcher_start_retires_previous_handles_before_spawn(monkeypatch
         "pythonLaunchPolicy": "pythonw",
         "creationFlagNames": ["CREATE_NO_WINDOW"],
     })
+    monkeypatch.setattr(launcher, "preflight_workbench", lambda root, python: None)
     monkeypatch.setattr(launcher, "_ensure_project_python_runtime", lambda: {})
     monkeypatch.setattr(launcher, "_backend_environment", lambda host: {})
     monkeypatch.setattr(launcher, "no_window_subprocess_kwargs", lambda **kwargs: {})
@@ -1438,6 +1466,7 @@ def test_python_launcher_start_backend_requires_current_frontend(monkeypatch, tm
             "startedAt": "2026-01-01T00:00:00+00:00",
         },
     )
+    monkeypatch.setattr(launcher, "preflight_workbench", lambda root, python: None)
     monkeypatch.setattr(launcher, "_ensure_project_python_runtime", lambda: str(venv_python))
     monkeypatch.setattr(
         launcher,

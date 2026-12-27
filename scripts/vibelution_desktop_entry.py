@@ -2506,8 +2506,10 @@ def _ensure_latest_launcher_bridge(args: argparse.Namespace) -> dict[str, object
 
 def _ensure_frontend_build_bridge(args: argparse.Namespace) -> dict[str, object]:
     from core.launcher.frontend_build import ensure_frontend_build
+    from core.launcher.workbench_preflight import preflight_workbench
 
     root = _workspace_root(args)
+    preflight_workbench(root)
     build = ensure_frontend_build(root)
     payload = {
         "schemaVersion": 1,

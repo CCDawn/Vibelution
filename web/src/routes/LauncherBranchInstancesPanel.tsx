@@ -576,6 +576,7 @@ export function LauncherBranchInstancesPanel({
         {showRowStop ? (
           <VButton
             type="button"
+            className={layout === "list" && showOpen ? "ms-auto" : undefined}
             aria-label={`${instanceStopLabel(item, zh, pendingOperation)} ${launcherBranchDisplayName(item)}`}
             variant="secondary"
             density="compact"

@@ -397,6 +397,23 @@ describe("Launcher model connection", () => {
     expect(assistantInvoke).not.toHaveBeenCalled();
   });
 
+  it("lets unsupported desktops configure workbench models without offering host actions", async () => {
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke: assistantInvoke, hostSupported: false });
+    const fresh = workspace({ llm: { providers: {} } });
+    fresh.providerOptions = [];
+    fresh.modelCatalog = { schemaVersion: 2, providerCount: 0, modelCount: 0, providers: {} };
+    fresh.modelLibraryCount = 0;
+    launcherInvoke.mockResolvedValue(passed(fresh));
+    await render();
+    const start = await waitForElement(() => button("开始配置服务"));
+    expect(host.textContent).toContain("个人助理仅支持 Windows");
+    expect(host.querySelector("[data-launcher-assistant-setup-guide]")).toBeNull();
+    expect(host.textContent).not.toContain("重新启动个人助理");
+    await act(async () => start.click());
+    expect(button("开始配置服务")).toBeFalsy();
+    expect(assistantInvoke).not.toHaveBeenCalled();
+  });
+
   it("walks from an edited service through explicit restart and verified binding back to chat", async () => {
     let saved = workspace();
     let bound = "relay/first";
