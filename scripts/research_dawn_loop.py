@@ -26,7 +26,21 @@ def native(batch, policy):
     require(agents == policy["agents"], "wrong team or batch")
 
     def ask(role, prompt):
-        key = "loop-" + role + "-" + digest(prompt.encode())[:24]
+        # Existing transport keys bind the exact prompt. Never submit a second
+        # turn just to explain the format more explicitly.
+        prefix = "loop-" + role + "-"
+        key = prefix + digest(prompt.encode())[:24]
+        if not (batch / key).exists():
+            contract = (
+                "仅允许subject、method、question、falsifier、responses五个字段。"
+                "前四项为字符串，方法最多1800字，问题和证伪条件各最多500字。"
+                "responses是对象，键逐字复制每条decision完整64位编号，值是非空处理说明字符串，不能嵌套。"
+                if role == "author"
+                else "只允许三个字符串字段subject、verdict、reason。verdict仅可为accept、hold或stop。"
+                "理由及整改要求都写在reason中，最多1500字。不得另设stop字段。"
+            )
+            prompt = prompt.replace("\nsubject=", contract + "\nsubject=", 1)
+            key = prefix + digest(prompt.encode())[:24]
         return receive(key, agents[role], prompt)
 
     return ask
@@ -57,6 +71,41 @@ def request(ask, check, agents, role, subject, instruction, used):
     return {"identity": identity, "answer": answer}
 
 
+def _detailed_hold(answer):
+    """Only a rejection can carry supporting notes. No new decision authority."""
+    if answer.get("verdict") != "hold" or answer.get("stop", False) is not False:
+        return False
+    if (
+        set(answer)
+        - {
+            "subject",
+            "verdict",
+            "reason",
+            "stop",
+            "safety",
+            "checks",
+            "blocking_issues",
+            "required_fixes",
+        }
+        or len(canonical(answer)) > 16384
+    ):
+        return False
+    checks = answer.get("checks", {})
+    if not isinstance(checks, dict):
+        return False
+    notes = list(checks.values())
+    if "safety" in answer:
+        notes.append(answer["safety"])
+    for key in ("blocking_issues", "required_fixes"):
+        items = answer.get(key, [])
+        if not isinstance(items, list):
+            return False
+        notes.extend(items)
+    return all(
+        isinstance(note, str) and 0 < len(note.strip()) <= 1800 for note in notes
+    )
+
+
 def panel(send, subject, *, result=False):
     task = (
         "只复核测量可信度，负结果可签收，不代表科研通过。"
@@ -70,7 +119,8 @@ def panel(send, subject, *, result=False):
         )
         answer = vote["answer"]
         require(
-            set(answer) == {"subject", "verdict", "reason"}
+            {"subject", "verdict", "reason"} <= set(answer)
+            and (len(answer) == 3 or (not result and _detailed_hold(answer)))
             and answer["verdict"] in ("accept", "hold", "stop")
             and len(feedback._text(answer["reason"])) <= 1800,
             "invalid decision",
@@ -166,7 +216,15 @@ def revise(source, plan, issues, history, send, folder):
         if any(v["answer"]["verdict"] == "stop" for v in votes):
             return {"state": "safety_hold", "attempt": attempt}
         issues = [
-            {"decision": sha(v), "reason": v["answer"]["reason"]}
+            {
+                "decision": sha(v),
+                "reason": v["answer"]["reason"],
+                **{
+                    k: v["answer"][k]
+                    for k in ("blocking_issues", "required_fixes")
+                    if k in v["answer"]
+                },
+            }
             for v in votes
             if v["answer"]["verdict"] == "hold"
         ]
