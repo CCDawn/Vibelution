@@ -25,11 +25,14 @@ import time
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Mapping
 
+from core.web.server_shutdown import server_shutdown_requested
+
+from .stream_subscriber import AsyncSessionStreamSubscriber
+
 SESSION_INDEX_CHANGE_UPSERTED = "session.upserted"
 SESSION_INDEX_CHANGE_REMOVED = "session.removed"
 
 _HEARTBEAT_SECONDS = 15.0
-_POLL_SECONDS = 0.5
 _QUEUE_SIZE = 64
 
 _SUBSCRIBERS_LOCK = threading.Lock()
@@ -192,13 +195,6 @@ def encode_session_index_sse_frame(payload: dict[str, Any]) -> str:
     return f"event: {event_type}\ndata: {body}\n\n"
 
 
-def _poll(subscriber: queue.Queue[dict[str, Any]], timeout: float) -> dict[str, Any] | None:
-    try:
-        return subscriber.get(timeout=timeout)
-    except queue.Empty:
-        return None
-
-
 async def stream_session_index_events_async(
     *,
     heartbeat_seconds: float = _HEARTBEAT_SECONDS,
@@ -209,25 +205,39 @@ async def stream_session_index_events_async(
     can be quiet for minutes when no turn is running.
     """
 
-    subscriber = subscribe_session_index_events()
+    if server_shutdown_requested():
+        return
     loop = asyncio.get_running_loop()
+    subscriber = AsyncSessionStreamSubscriber(maxsize=_QUEUE_SIZE, loop=loop)
+    with _SUBSCRIBERS_LOCK:
+        _SUBSCRIBERS.add(subscriber)
+    heartbeat_interval = max(0.0, float(heartbeat_seconds))
     try:
         yield encode_session_index_sse_frame({"type": "ready", "at": _utc_now_text()})
         last_heartbeat = time.monotonic()
-        while True:
-            payload = await loop.run_in_executor(None, _poll, subscriber, _POLL_SECONDS)
-            now = time.monotonic()
-            if payload is None:
-                if now - last_heartbeat >= heartbeat_seconds:
+        while not server_shutdown_requested():
+            remaining = max(0.0, heartbeat_interval - (time.monotonic() - last_heartbeat))
+            try:
+                payload = await subscriber.get_async(timeout=remaining)
+            except TimeoutError:
+                if server_shutdown_requested():
+                    break
+                now = time.monotonic()
+                if now - last_heartbeat >= heartbeat_interval:
                     last_heartbeat = now
                     yield encode_session_index_sse_frame(
                         {"type": "heartbeat", "at": _utc_now_text()}
                     )
                 continue
-            last_heartbeat = now
+            if payload is None:
+                break
+            last_heartbeat = time.monotonic()
             yield encode_session_index_sse_frame(payload)
     finally:
-        unsubscribe_session_index_events(subscriber)
+        try:
+            subscriber.close()
+        finally:
+            unsubscribe_session_index_events(subscriber)
 
 
 __all__ = [

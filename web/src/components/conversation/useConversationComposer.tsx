@@ -952,6 +952,7 @@ export function useConversationComposer({
                       ? `${styles.composerAttachmentChip} ${styles.composerAttachmentChipFailed}`
                       : styles.composerAttachmentChip}
                     role="listitem"
+                    data-reload-blocked="attachment"
                     aria-invalid={uploadFailed || undefined}
                     title={uploadFailed ? t("attachmentUploadFailedRetryHint") : undefined}
                   >

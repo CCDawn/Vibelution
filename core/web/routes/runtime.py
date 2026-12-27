@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.runtime_manager.command_queue import cancel_lifecycle_command
+from core.web.server_shutdown import server_shutdown_requested, wait_for_server_shutdown
 from core.web.routes.runtime_models import (
     BrowserTelemetryPayload,
     RuntimeBrowserTelemetryResponse,
@@ -167,12 +168,13 @@ def runtime_browser_telemetry(payload: BrowserTelemetryPayload) -> dict:
 )
 async def runtime_events() -> StreamingResponse:
     async def event_stream():
-        while True:
+        while not server_shutdown_requested():
             payload = {
                 "type": "heartbeat",
                 "at": datetime.now(timezone.utc).isoformat(),
             }
             yield f"event: heartbeat\ndata: {json.dumps(payload)}\n\n"
-            await asyncio.sleep(15)
+            if await wait_for_server_shutdown(15):
+                break
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

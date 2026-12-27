@@ -19,7 +19,10 @@ import weakref
 from typing import Any
 from uuid import uuid4
 
+from core.web.server_shutdown import server_shutdown_requested
+
 from .stream_projection_delta import WITNESS_FIELD, drop_turn_delta_projector, turn_delta_projector
+from .stream_subscriber import AsyncSessionStreamSubscriber as _AsyncSessionStreamSubscriber
 from .stream_transport_delta import SessionStreamItemDelta
 
 # Last-Event-ID resume replay window (aligns with ZCode eventRetentionPerSession:
@@ -29,6 +32,7 @@ SESSION_STREAM_RESUME_MAX_EVENTS = 2000
 # Per-replayed-journal-event payload bound: resume replay exists to prove what
 # was missed and mark the handover watermark, not to re-ship whole bodies.
 SESSION_STREAM_RESUME_MAX_PAYLOAD_CHARS = 8192
+_SHUTDOWN_POLL_SECONDS = 0.1
 
 _SESSION_STREAM_PUBLISH_LOCKS_LOCK = threading.Lock()
 _SESSION_STREAM_PUBLISH_LOCKS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
@@ -92,41 +96,6 @@ def _record_session_stream_lifecycle_event(
 
 def _stream_duration_ms(started_at: float) -> int:
     return max(0, round((time.perf_counter() - started_at) * 1000))
-
-
-class _AsyncSessionStreamSubscriber(queue.Queue[dict[str, Any]]):
-    """Bounded subscriber queue that wakes one async SSE consumer from any thread."""
-
-    def __init__(self, *, maxsize: int, loop: asyncio.AbstractEventLoop) -> None:
-        super().__init__(maxsize=maxsize)
-        self._loop = loop
-        self._ready = asyncio.Event()
-
-    def put_nowait(self, item: dict[str, Any]) -> None:
-        super().put_nowait(item)
-        try:
-            self._loop.call_soon_threadsafe(self._ready.set)
-        except RuntimeError:
-            # The HTTP client can disconnect while a worker is publishing its
-            # last snapshot. The queue is unregistered by the stream finally.
-            return
-
-    async def get_async(self, *, timeout: float) -> dict[str, Any]:
-        while True:
-            try:
-                return self.get_nowait()
-            except queue.Empty:
-                pass
-
-            self._ready.clear()
-            # Close the clear/await race: a publisher may have enqueued after
-            # the first empty read but before the readiness flag was cleared.
-            try:
-                return self.get_nowait()
-            except queue.Empty:
-                pass
-
-            await asyncio.wait_for(self._ready.wait(), timeout=timeout)
 
 
 def _resolve_session_stream_bootstrap(
@@ -269,6 +238,8 @@ def stream_session_events(
     last_event_id: int = 0,
 ):
     """Yield SSE events for one persisted chat session."""
+    if server_shutdown_requested():
+        return
     s = _service()
     stream_connection_id = uuid4().hex
     stream_started_at = time.perf_counter()
@@ -313,13 +284,27 @@ def stream_session_events(
             event_count += 1
             yield resume_frame
         item_delta = SessionStreamItemDelta()
-        while True:
-            try:
-                event = subscriber.get(timeout=s._SESSION_STREAM_HEARTBEAT_SECONDS)
-            except queue.Empty:
+        heartbeat_seconds = max(0.0, float(s._SESSION_STREAM_HEARTBEAT_SECONDS))
+        next_heartbeat_at = time.monotonic() + heartbeat_seconds
+        while not server_shutdown_requested():
+            remaining_heartbeat = max(0.0, next_heartbeat_at - time.monotonic())
+            wait_timeout = min(remaining_heartbeat, _SHUTDOWN_POLL_SECONDS)
+            if wait_timeout <= 0:
                 heartbeat_count += 1
                 yield ": keep-alive\n\n"
+                next_heartbeat_at = time.monotonic() + heartbeat_seconds
                 continue
+            try:
+                event = subscriber.get(timeout=wait_timeout)
+            except queue.Empty:
+                if server_shutdown_requested():
+                    break
+                if time.monotonic() >= next_heartbeat_at:
+                    heartbeat_count += 1
+                    yield ": keep-alive\n\n"
+                    next_heartbeat_at = time.monotonic() + heartbeat_seconds
+                continue
+            next_heartbeat_at = time.monotonic() + heartbeat_seconds
             event_count += 1
             yield s._encode_sse_event(
                 str(event.get("type") or "message"),
@@ -368,6 +353,8 @@ async def stream_session_events_async(
     last_event_id: int = 0,
 ):
     """Yield SSE events without occupying a worker while the stream is idle."""
+    if server_shutdown_requested():
+        return
     s = _service()
     stream_connection_id = uuid4().hex
     stream_started_at = time.perf_counter()
@@ -377,6 +364,7 @@ async def stream_session_events_async(
     failed = False
     conversation_id = ""
     initial_mode = ""
+    subscriber: _AsyncSessionStreamSubscriber | None = None
     try:
         conversation_id, initial_mode, detail, state = _resolve_session_stream_bootstrap(
             session_id,
@@ -415,13 +403,17 @@ async def stream_session_events_async(
             event_count += 1
             yield resume_frame
         item_delta = SessionStreamItemDelta()
-        while True:
+        while not server_shutdown_requested():
             try:
                 event = await subscriber.get_async(timeout=s._SESSION_STREAM_HEARTBEAT_SECONDS)
             except TimeoutError:
+                if server_shutdown_requested():
+                    break
                 heartbeat_count += 1
                 yield ": keep-alive\n\n"
                 continue
+            if event is None:
+                break
             event_count += 1
             yield s._encode_sse_event(
                 str(event.get("type") or "message"),
@@ -444,21 +436,25 @@ async def stream_session_events_async(
             )
         raise
     finally:
-        if opened:
-            try:
-                _record_session_stream_lifecycle_event(
-                    session_id=conversation_id,
-                    stream_connection_id=stream_connection_id,
-                    transport="sse_async",
-                    initial_mode=initial_mode,
-                    phase="closed",
-                    event_count=event_count,
-                    heartbeat_count=heartbeat_count,
-                    duration_ms=_stream_duration_ms(stream_started_at),
-                    close_reason="error" if failed else "client_disconnect",
-                )
-            finally:
-                s._unregister_session_stream_subscriber(conversation_id, subscriber)
+        try:
+            if opened:
+                try:
+                    _record_session_stream_lifecycle_event(
+                        session_id=conversation_id,
+                        stream_connection_id=stream_connection_id,
+                        transport="sse_async",
+                        initial_mode=initial_mode,
+                        phase="closed",
+                        event_count=event_count,
+                        heartbeat_count=heartbeat_count,
+                        duration_ms=_stream_duration_ms(stream_started_at),
+                        close_reason="error" if failed else "client_disconnect",
+                    )
+                finally:
+                    s._unregister_session_stream_subscriber(conversation_id, subscriber)
+        finally:
+            if subscriber is not None:
+                subscriber.close()
 
 
 def get_session_stream_initial_state(session_id: str) -> dict | None:

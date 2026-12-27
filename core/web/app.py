@@ -139,6 +139,7 @@ def create_app() -> FastAPI:
                 active_release = candidate
         return {
             "status": "ok",
+            "runningVersion": app.version,
             "routesReady": routes_ready,
             "shellReady": bool(getattr(app.state, "web_shell_ready", False)),
             # Identity lets the launcher distinguish a stale same-project backend

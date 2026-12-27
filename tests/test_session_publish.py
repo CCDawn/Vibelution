@@ -4,6 +4,7 @@ import asyncio
 import json
 import queue
 import threading
+from itertools import count
 from types import SimpleNamespace
 
 import pytest
@@ -502,7 +503,12 @@ def test_overlapping_detail_hydration_keeps_latest_snapshot(monkeypatch, old_seq
     monkeypatch.setattr(service, "_SESSION_STREAM_SUBSCRIBERS", {session_id: {subscriber}})
     monkeypatch.setattr(service, "_is_session_running", lambda _id: False)
     monkeypatch.setattr(service, "_record_session_detail_snapshot_published_event", lambda **kwargs: None)
-    monkeypatch.setattr(publish, "_clear_session_detail_snapshot_slot", lambda *args, **kwargs: 0)
+    # Both snapshots carry active turns, even with a terminal-looking phase.
+    # Advance past throttling so every ordering exercises actual delivery.
+    clock = count(1.0, service._SESSION_STREAM_MIN_BUSY_SNAPSHOT_INTERVAL_SECONDS + 1)
+    monkeypatch.setattr(service, "_perf_counter", clock.__next__)
+    monkeypatch.setattr(service, "_SESSION_STREAM_LAST_SNAPSHOT_AT", {})
+    monkeypatch.setattr(service, "_SESSION_STREAM_THROTTLED_COUNTS", {})
 
     def hydrate(_id, **kwargs):
         entered.set()

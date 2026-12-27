@@ -861,6 +861,8 @@ export type RuntimeSummary = {
 
 export type BackendHealth = {
   status: string;
+  /** Product VERSION captured when the serving app was created. */
+  runningVersion?: string;
   /** Process identity changes only when the backend is actually replaced. */
   pid?: number;
   /** Existing health contract: feature requests can wait without occupying HTTP connections. */
