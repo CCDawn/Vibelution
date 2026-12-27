@@ -15,6 +15,7 @@ from typing import Any
 from core.research.workflow.contracts import NodeReadiness
 from core.research.workflow.definition import build_challenge_cup_workflow_definition
 from core.research.workflow.definition_registry import definition_identity
+from core.research.workflow import kaggle_offline_definition as kaggle
 from core.research.workflow.stage_one_definition import build_stage_one_workflow_definition
 from core.research.workflow.knowledge_sideflow_definition import (
     build_knowledge_sideflow_workflow_definition,
@@ -81,6 +82,7 @@ class NodeReadinessService:
                 build_knowledge_sideflow_workflow_definition(),
                 build_operator_definition(),
                 build_operator_definition(baseline=True),
+                *kaggle.offline_definitions(),
             )
         )
         self._node_by_id: dict[str, WorkflowNodeSpec] = {
@@ -96,6 +98,9 @@ class NodeReadinessService:
             for current_definition in self._definitions
         }
         self._registry: dict[str, EvaluatorFn] = _build_registry()
+        for node_id in (kaggle.PREPARE, kaggle.VALIDATE):
+            if node_id in self._node_by_id:
+                self._registry[node_id] = _evaluate_kaggle_offline
         self._cache: OrderedDict[tuple[str, ...], NodeReadiness] = OrderedDict()
         self.assert_registry_complete()
 
@@ -242,6 +247,14 @@ def _cache_key(
     vector = context.domain_revision_vector(team_id, run_id)
     encoded = ",".join(f"{key}={value}" for key, value in sorted(vector.items()))
     return (team_id, run_id, run_version, node_id, encoded)
+
+
+def _evaluate_kaggle_offline(*, run, node, common, context) -> DomainVerdict:
+    if node.nodeId == kaggle.VALIDATE and not common.accepted_handoff_ids:
+        return DomainVerdict(blockers=(
+            blocker("layout_missing", "布局未就绪", "请先完成布局准备", category="handoff"),
+        ))
+    return DomainVerdict()
 
 
 def _build_registry() -> dict[str, EvaluatorFn]:

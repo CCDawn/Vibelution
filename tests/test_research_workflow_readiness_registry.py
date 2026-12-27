@@ -4,8 +4,18 @@ from __future__ import annotations
 
 import pytest
 
-from core.web.services.team_workflow.research_runtime.readiness import NodeReadinessService
-from core.web.services.team_workflow.research_runtime.readiness.service import _build_registry
+from core.research.workflow.operator_optimization_definition import (
+    build_operator_definition,
+)
+from core.research.workflow.stage_one_definition import (
+    build_stage_one_workflow_definition,
+)
+from core.web.services.team_workflow.research_runtime.readiness import (
+    NodeReadinessService,
+)
+from core.web.services.team_workflow.research_runtime.readiness.service import (
+    _build_registry,
+)
 from tests._support.readiness_fakes import (
     DEFINITION,
     DEFINITION_NODE_IDS,
@@ -15,10 +25,17 @@ from tests._support.readiness_fakes import (
 
 
 def test_registry_keys_exactly_match_definition_nodes() -> None:
-    assert set(_build_registry()) == DEFINITION_NODE_IDS
-    # 17 nodes since the problem_understanding entry node joined the
-    # canonical graph; the set equality above is the real contract.
-    assert len(_build_registry()) == len(DEFINITION_NODE_IDS)
+    # The base registry also serves stage one and both independent operator graphs.
+    other_nodes = {
+        node.nodeId
+        for definition in (
+            build_stage_one_workflow_definition(),
+            build_operator_definition(),
+            build_operator_definition(baseline=True),
+        )
+        for node in definition.nodes
+    }
+    assert set(_build_registry()) == DEFINITION_NODE_IDS | other_nodes
 
 
 def test_registry_integrity_asserted_at_construction() -> None:

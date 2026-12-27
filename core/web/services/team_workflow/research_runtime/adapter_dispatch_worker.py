@@ -61,7 +61,7 @@ from .domain_ports import DomainPorts
 from .failure_projection import apply_node_run_failure
 from .ids import new_id
 from .iteration_route import branch_decision_from_run, routed_successors
-from .operator_terminal_policy import operator_round_terminal_policy
+from .workflow_terminal_policy import workflow_terminal_policy
 
 # Adapter execution may synchronously wait for a canonical Agent turn.  The
 # lease must outlive that bounded wait so another Workbench process cannot
@@ -1005,13 +1005,13 @@ class AdapterDispatchWorker:
                 and action.node_id == "operator_baseline"
                 and not successors
             )
-            operator_policy = operator_round_terminal_policy(run)
-            operator_round_terminal = bool(
-                operator_policy is not None
-                and action.node_id == operator_policy.node_id
+            terminal_policy = workflow_terminal_policy(run)
+            workflow_terminal = bool(
+                terminal_policy is not None
+                and action.node_id == terminal_policy.node_id
                 and not successors
             )
-            if successors or action.node_id == "result_package" or operator_baseline_terminal or operator_round_terminal:
+            if successors or action.node_id == "result_package" or operator_baseline_terminal or workflow_terminal:
                 state_update = {"branch_decision": branch} if branch else {}
                 if follow is not None and follow.next_node_id:
                     state_update["agent_next_node_id"] = follow.next_node_id
@@ -1030,17 +1030,17 @@ class AdapterDispatchWorker:
                 run.status != RunStatus.PAUSED.value
                 and (action.node_id == "result_package"
                      or operator_baseline_terminal
-                     or operator_round_terminal)
+                     or workflow_terminal)
             ):
                 if operator_baseline_terminal:
                     completion_kind, terminal_reason = (
                         "baseline_measured",
                         "baseline_measurement_verified",
                     )
-                elif operator_round_terminal and operator_policy is not None:
+                elif workflow_terminal and terminal_policy is not None:
                     completion_kind, terminal_reason = (
-                        operator_policy.completion_kind,
-                        operator_policy.terminal_reason,
+                        terminal_policy.completion_kind,
+                        terminal_policy.terminal_reason,
                     )
                 else:
                     completion_kind, terminal_reason = terminal_facts_for_run(run)

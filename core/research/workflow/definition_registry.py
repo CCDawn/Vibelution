@@ -186,6 +186,12 @@ def register_definition(
         raise WorkflowDefinitionSnapshotInvalid(
             "cannot register a definition without a computed structureHash"
         )
+    # Direct callers can pass a modified object carrying a previously valid
+    # hash. Check the actual graph even on a registry hit, before checkpointing.
+    if definition_structure_hash(definition) != definition.structureHash:
+        raise WorkflowDefinitionHashMismatch(
+            f"workflow definition does not match structureHash: {definition.workflowId}"
+        )
     identity = definition_identity(definition)
     key = (identity.workflowId, identity.workflowVersionId)
     with _LOCK:

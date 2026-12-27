@@ -147,9 +147,15 @@ class WorkflowRunInputSnapshot:
         operator_workflow = scope.get("workflow") in {
             "operator-optimization", "operator-optimization-baseline",
         }
+        from ..kaggle_offline_definition import (
+            KAGGLE_OFFLINE_WORKFLOW_ID,
+            resolve_offline_definition,
+        )
+
+        kaggle_offline = scope.get("workflow") == KAGGLE_OFFLINE_WORKFLOW_ID
         if (
             "researchScopeEnvelope" not in payload
-            or (not operator_workflow and "catalogScope" not in payload)
+            or (not operator_workflow and not kaggle_offline and "catalogScope" not in payload)
         ):
             raise ContractValidationError(
                 "researchScopeEnvelope and catalogScope are required"
@@ -185,7 +191,8 @@ class WorkflowRunInputSnapshot:
             "modelRoutingPolicy": require_mapping(payload, "modelRoutingPolicy"),
             "evaluationContract": require_mapping(payload, "evaluationContract"),
             "agentBindingSnapshot": require_list(
-                payload, "agentBindingSnapshot", non_empty=scope.get("workflow") != "operator-optimization-baseline"
+                payload, "agentBindingSnapshot",
+                non_empty=not kaggle_offline and scope.get("workflow") != "operator-optimization-baseline",
             ),
             "createdBy": require_text(payload, "createdBy"),
             "createdAt": require_text(payload, "createdAt"),
@@ -218,6 +225,26 @@ class WorkflowRunInputSnapshot:
                 raise ContractValidationError("Operator run context does not match its scope")
             if payload.get("catalogScope"):
                 raise ContractValidationError("Operator runs must not claim a competition catalog scope")
+            canonical["catalogScope"] = {}
+        elif kaggle_offline:
+            from ..definition_registry import WorkflowDefinitionRegistryError
+
+            try:
+                resolve_offline_definition(canonical["workflowVersionId"])
+            except WorkflowDefinitionRegistryError as exc:
+                raise ContractValidationError("Invalid offline Kaggle definition") from exc
+            context = canonical["researchObjectiveContract"]
+            if (
+                scope.get("program") != "kaggle"
+                or context.get("competitionSlug") != canonical["questionId"]
+                or context.get("researchProjectId") != canonical["projectId"]
+                or context.get("campaignId") != scope.get("campaign")
+                or canonical["sourcePolicy"].get("offline") is not True
+                or canonical["constraintSnapshot"].get("submissionEligible") is not False
+                or canonical["trackAndRubricSnapshot"].get("submissionEligible") is not False
+                or payload.get("catalogScope")
+            ):
+                raise ContractValidationError("Invalid offline Kaggle scope")
             canonical["catalogScope"] = {}
         else:
             canonical["catalogScope"] = _normalize_catalog_scope(payload)

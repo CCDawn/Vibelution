@@ -56,7 +56,7 @@ from .dispatch_governance import (
 )
 from .ids import new_id
 from .iteration_route import branch_decision_from_run, routed_successors
-from .operator_terminal_policy import operator_round_terminal_policy
+from .workflow_terminal_policy import workflow_terminal_policy
 
 # A run is created before START_NODE is accepted so the request can be made
 # idempotent.  That window must nevertheless be bounded: after this deadline
@@ -2750,9 +2750,9 @@ def _terminal_facts_for_close(
     """
     if _is_sideflow_run(run):
         return "knowledge_sideflow", "knowledge_package_accepted"
-    operator_policy = operator_round_terminal_policy(run)
-    if operator_policy is not None:
-        return operator_policy.completion_kind, operator_policy.terminal_reason
+    terminal_policy = workflow_terminal_policy(run)
+    if terminal_policy is not None:
+        return terminal_policy.completion_kind, terminal_policy.terminal_reason
     return terminal_facts_for_run(run)
 
 
@@ -2770,9 +2770,9 @@ def _run_terminal_close_applies(
     """
     if _is_sideflow_run(run):
         return True
-    operator_policy = operator_round_terminal_policy(run)
-    if operator_policy is not None:
-        return str(node_id or "") == operator_policy.node_id
+    terminal_policy = workflow_terminal_policy(run)
+    if terminal_policy is not None:
+        return str(node_id or "") == terminal_policy.node_id
     return str(node_id or "") == "result_package"
 
 

@@ -514,6 +514,8 @@ class RealDomainReadinessContext:
         return [str(row[0]) for row in rows]
 
     def adapter_registered(self, node_id: str) -> bool:
+        from core.research.workflow import kaggle_offline_definition as kaggle
+
         if self._registry is None:
             return True
         from core.research.workflow.knowledge_sideflow_definition import (
@@ -538,6 +540,8 @@ class RealDomainReadinessContext:
             None,
         )
         if node is None:
+            if node_id in (kaggle.PREPARE, kaggle.VALIDATE) and kaggle.offline_definitions():
+                return self._registry.get(f"system_action:{node_id}") is not None
             return False
         if node.actorKind == ActorKind.AGENT:
             kind = "start_agent_task"
