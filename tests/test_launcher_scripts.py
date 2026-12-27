@@ -293,6 +293,9 @@ def test_desktop_entry_launcher_identity_falls_back_to_profile_window(monkeypatc
     icon_handles: list[int] = []
 
     monkeypatch.setattr(bridge, "os", type("FakeOs", (), {"name": "nt"})())
+    # Keep COM initialization inside the same simulated Windows boundary as the HWND.
+    ole32 = types.SimpleNamespace(CoInitialize=lambda _reserved: 0)
+    monkeypatch.setattr(bridge, "ctypes", types.SimpleNamespace(windll=types.SimpleNamespace(ole32=ole32)))
     monkeypatch.setattr(bridge, "LAUNCHER_ICON_PATH", tmp_path / "vibelution.ico")
     bridge.LAUNCHER_ICON_PATH.write_text("icon", encoding="utf-8")
     monkeypatch.setattr(bridge, "_visible_windows_for_process", lambda pid: [])
