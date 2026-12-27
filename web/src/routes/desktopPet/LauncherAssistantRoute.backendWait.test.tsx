@@ -93,9 +93,9 @@ describe("Launcher assistant backend wait", () => {
     expect(waiting).toBeTruthy();
     expect(waiting?.getAttribute("data-tone")).toBe("loading");
     expect(waiting?.getAttribute("aria-busy")).toBe("true");
-    expect(waiting?.textContent).toContain("正在等待工作台后端启动");
-    // The transport failure is explained in user-facing language.
-    expect(waiting?.textContent).toContain("无法连接工作台后端。");
+    expect(waiting?.textContent).toContain("正在连接个人助理");
+    // A bounded automatic connection attempt is not a terminal failure.
+    expect(waiting?.textContent).not.toContain("无法连接工作台后端。");
     expect(waiting?.textContent).not.toContain("backend unreachable");
     // Pulse skeleton lines are the light activity indicator.
     expect(waiting?.querySelectorAll('[aria-hidden="true"] .animate-pulse').length).toBeGreaterThan(0);
@@ -122,14 +122,14 @@ describe("Launcher assistant backend wait", () => {
     const petRoot = container.querySelector('[data-vui-domain-recipe="launcher-assistant"][data-expanded="false"]');
     expect(petRoot?.getAttribute("data-waiting")).toBe("backend");
     expect(petRoot?.querySelector('[role="status"]')?.getAttribute("data-notice")).toBe("false");
-    expect(petRoot?.textContent).toContain("正在等待工作台后端启动");
+    expect(petRoot?.textContent).toContain("正在连接个人助理");
     expect(container.querySelector('[data-testid="pet-character"]')).toBeTruthy();
     // The backend starts: the same float returns to its normal status line.
     statusFails = false;
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await settle(); await settle();
     expect(petRoot?.getAttribute("data-waiting")).toBeNull();
-    expect(petRoot?.textContent).not.toContain("正在等待工作台后端启动");
+    expect(petRoot?.textContent).not.toContain("正在连接个人助理");
     // The recovered float shows the normal idle status line again.
     expect(petRoot?.textContent).toContain("在的，随时吩咐。");
   });
@@ -161,7 +161,7 @@ describe("Launcher assistant backend wait", () => {
     // loading skeleton or its "waiting for the backend" claim.
     expect(closing?.getAttribute("data-tone")).toBe("unavailable");
     expect(closing?.textContent).toContain("助理已随上一次退出停止");
-    expect(closing?.textContent).not.toContain("正在等待工作台后端启动");
+    expect(closing?.textContent).not.toContain("正在连接个人助理");
     expect(closing?.querySelectorAll('[aria-hidden="true"] .animate-pulse').length).toBe(0);
     const retry = closing?.querySelector("button");
     expect(retry?.textContent).toContain("重试");
@@ -176,7 +176,7 @@ describe("Launcher assistant backend wait", () => {
     const petRoot = container.querySelector('[data-vui-domain-recipe="launcher-assistant"][data-expanded="false"]');
     expect(petRoot?.getAttribute("data-waiting")).toBe("lifecycle-closing");
     expect(petRoot?.textContent).toContain("助理已随上一次退出停止");
-    expect(petRoot?.textContent).not.toContain("正在等待工作台后端启动");
+    expect(petRoot?.textContent).not.toContain("正在连接个人助理");
   });
 
   it("mounts the normal page once the resumed host answers after CLOSING", async () => {
@@ -200,9 +200,9 @@ describe("Launcher assistant backend wait", () => {
     await settle();
     const unavailable = container.querySelector('[data-launcher-assistant-waiting="backend-unavailable"]');
     expect(unavailable?.getAttribute("data-tone")).toBe("unavailable");
-    expect(unavailable?.textContent).toContain("工作台后端暂未响应");
+    expect(unavailable?.textContent).toContain("个人助理连接超时");
     expect(unavailable?.textContent).toContain("自动等待已结束");
-    expect(unavailable?.textContent).toContain("无法连接工作台后端。");
+    expect(unavailable?.textContent).not.toContain("无法连接工作台后端。");
     expect(unavailable?.textContent).not.toContain("backend unreachable");
     expect(unavailable?.querySelector("button")?.textContent).toContain("重试");
     // Once the bounded window is spent, automatic probing stops.
@@ -225,7 +225,7 @@ describe("Launcher assistant backend wait", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
     await settle();
     const unavailable = container.querySelector('[data-launcher-assistant-waiting="backend-unavailable"]');
-    expect(unavailable?.textContent).toContain("工作台后端暂未响应");
+    expect(unavailable?.textContent).toContain("个人助理连接超时");
     const retry = unavailable?.querySelector<HTMLButtonElement>("button");
     expect(retry).toBeTruthy();
     await act(async () => { retry?.click(); });
@@ -278,15 +278,28 @@ describe("Launcher assistant backend wait", () => {
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
   });
 
+  it("offers one retry for an Electron host failure without blaming the workbench", async () => {
+    await renderRoute({ status: async () => {
+      throw new Error("Error invoking remote method 'assistant:invoke': Error: ASSISTANT_HOST_FAILED");
+    } });
+    const retry = container.querySelector<HTMLButtonElement>("button");
+    expect(retry?.textContent).toContain("重试");
+    await act(async () => { retry?.click(); });
+    await settle();
+    expect(container.querySelectorAll("button")).toHaveLength(1);
+    expect(container.textContent).toContain("个人助理暂时无法连接");
+    expect(container.textContent).not.toMatch(/工作台后端|ASSISTANT_|正在等待|仍无法连接个人助理/);
+  });
+
   it("shows an explicit host failure immediately without claiming the backend is still starting", async () => {
     vi.useFakeTimers();
     await renderRoute({ status: async () => { throw new Error("ASSISTANT_HOST_UNAVAILABLE"); } });
     const surface = container.querySelector('[data-launcher-assistant-waiting="host-unavailable"]');
     expect(surface?.getAttribute("data-tone")).toBe("unavailable");
-    expect(surface?.textContent).toContain("个人助理后端不可用");
-    expect(surface?.textContent).toContain("个人助理进程暂不可用，请稍后重试。");
+    expect(surface?.textContent).toContain("个人助理暂时无法连接");
+    expect(surface?.textContent).toContain("只重启个人助理进程");
     expect(surface?.textContent).not.toContain("ASSISTANT_HOST_UNAVAILABLE");
-    expect(surface?.textContent).not.toContain("正在等待工作台后端启动");
+    expect(surface?.textContent).not.toContain("正在连接个人助理");
     expect(surface?.querySelector("button")?.textContent).toContain("重试");
     const reads = statusCalls();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
@@ -306,7 +319,7 @@ describe("Launcher assistant backend wait", () => {
     expect(surface?.className).toContain("max-w-[min(100%,34rem)]");
     expect(surface?.textContent).toContain("请在 Vibelution 桌面应用中打开助理");
     expect(surface?.textContent).toContain("请从系统托盘打开启动器");
-    expect(surface?.textContent).not.toContain("正在等待工作台后端启动");
+    expect(surface?.textContent).not.toContain("正在连接个人助理");
     const initialFetchCalls = forbiddenFetch.mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     await settle();
@@ -322,7 +335,7 @@ describe("Launcher assistant backend wait", () => {
     const pet = container.querySelector('[data-vui-domain-recipe="launcher-assistant"][data-expanded="false"]');
     expect(pet?.getAttribute("data-waiting")).toBe("backend-unavailable");
     expect(pet?.querySelector('[role="status"]')?.getAttribute("data-notice")).toBe("true");
-    expect(pet?.textContent).toContain("个人助理暂不可用，请重试");
+    expect(pet?.textContent).toContain("助理未连接，打开对话重试");
     expect(pet?.querySelector<HTMLButtonElement>('button[aria-label="打开对话"]')?.disabled).toBe(false);
   });
 
@@ -378,7 +391,7 @@ describe("Launcher assistant backend wait", () => {
     const restartCalls = () => invoke.mock.calls.filter(([request]) => request.operation === "restartHost");
     expect(restartCalls()).toHaveLength(0);
     const surface = container.querySelector<HTMLElement>('[data-launcher-assistant-waiting="host-unavailable"]')!;
-    expect(surface.textContent).toContain("个人助理后端不可用");
+    expect(surface.textContent).toContain("个人助理暂时无法连接");
     expect(surface.textContent).toContain("自动恢复未成功");
     expect(surface.textContent).toContain("只重启个人助理进程");
     const retry = [...surface.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "重试");
@@ -460,7 +473,7 @@ describe("Launcher assistant backend wait", () => {
     vi.useFakeTimers();
     await renderRoute({ language: "en", status: async () => { throw new Error("ASSISTANT_HOST_UNAVAILABLE"); } });
     const surface = container.querySelector<HTMLElement>('[data-launcher-assistant-waiting="host-unavailable"]')!;
-    expect(surface.textContent).toContain("Assistant backend unavailable");
+    expect(surface.textContent).toContain("Could not connect to the assistant");
     expect(surface.textContent).toContain("Retry the connection");
     const retry = [...surface.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Retry")!;
     await act(async () => retry.click());

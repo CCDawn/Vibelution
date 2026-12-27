@@ -52,7 +52,12 @@ export function LauncherAssistantTaskSidebar({lang="zh",onNavigate}:{lang?:"zh"|
   else if(model&&settled&&!chosen)setChosen({identity:model.identity,group:initial});
  },[model?.identity,settled,initial,chosen]);
  if(!model)return null;
- const count=(group:Group)=>model.tasks.filter(task=>taskGroup(task)===group).length;
+ const count=(group:Group)=>{
+  const known=model.tasks.filter(task=>taskGroup(task)===group).length;
+  if(model.loading&&!model.tasks.length)return "…";
+  if(!known&&(!model.enabled||model.unavailable||model.teamUnavailable))return "—";
+  return known;
+ };
  const group=chosen&&chosen.identity===model.identity?chosen.group:initial;
  const filtered=model.tasks.filter(task=>taskGroup(task)===group);
  return <section className={styles.root} aria-label={copy.label} data-assistant-task-cards>

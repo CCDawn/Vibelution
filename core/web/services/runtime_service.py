@@ -2146,6 +2146,10 @@ def _active_runtime_task_cards() -> list[dict[str, Any]]:
 
 def _work_run_summary() -> dict[str, dict[str, dict | None]]:
     from core.runtime_manager.formal_review_work import summary as formal_review_summary
+    from core.runtime_manager.research_work import research_activity
+    research: dict[str, list[dict[str, str]]] = {}
+    for item in research_activity():
+        research.setdefault(item["kind"], []).append(item)
     formal_review = formal_review_summary()
     chat = _safe_load_chat_turn_work_run_summary()
     chat_room = _safe_load_chat_room_work_run_summary()
@@ -2180,6 +2184,7 @@ def _work_run_summary() -> dict[str, dict[str, dict | None]]:
             "source_collection_run": source_collection.get("latest"),
         },
         "activeItems": {
+            **research,
             "formal_review": formal_review.get("activeItems", []),
             "chat_turn": [
                 item for item in (chat.get("activeItems") or [])

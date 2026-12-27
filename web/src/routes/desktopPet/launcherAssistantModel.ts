@@ -161,7 +161,7 @@ export function launcherAssistantHostRestartEligible(error: unknown): boolean {
 /** Refusals that already prove the assistant backend will not become ready on
  * its own. They bypass the cold-boot wait instead of pretending to boot. */
 const LAUNCHER_ASSISTANT_FATAL_STATUS_CODES = [
-  "ASSISTANT_HOST_UNAVAILABLE", "ASSISTANT_EXITED", "ASSISTANT_STARTUP_TIMEOUT",
+  "ASSISTANT_HOST_UNAVAILABLE", "ASSISTANT_HOST_FAILED", "ASSISTANT_PYTHONW_REQUIRED", "ASSISTANT_EXITED", "ASSISTANT_STARTUP_TIMEOUT",
   "ASSISTANT_STOPPED", "ASSISTANT_WINDOW_UNAVAILABLE", "ASSISTANT_REGISTRY_UNCONFIRMED",
   "ASSISTANT_SENDER_FORBIDDEN", "ASSISTANT_REQUEST_INVALID", "ASSISTANT_HOST_RESTART_FAILED",
 ] as const;

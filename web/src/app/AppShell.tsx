@@ -1387,7 +1387,7 @@ export function AppShell() {
   const showTaskCenterLink = chatEnabled && location.pathname !== "/chat";
   const settingsLabel = lang === "en" ? "Settings" : "设置";
   const settingsAndToolsLabel = settingsLabel;
-  const activeConversationsLabel = lang === "en" ? "Active conversations" : "进行中的会话";
+  const activeTasksLabel = lang === "en" ? "Active tasks" : "进行中的任务";
   const cancelShutdownLabel = lang === "en" ? "Cancel close" : "取消关闭";
   const cancelRestartLabel = lang === "en" ? "Cancel restart" : "取消重启";
   const closeLifecycleNoticeLabel = lang === "en" ? "Close notice" : "关闭提示";
@@ -1540,11 +1540,14 @@ export function AppShell() {
   // Both halves of the badge come from this one summary snapshot.
   const shellRunningTasks = runtimeQuery.data?.runtimeTasks?.running ?? [];
   const taskMenuRuntimeTasks = countedRuntimeTasks(activeWorkIndicator, shellRunningTasks);
-  const activeWorkCountDisplay = activeWorkUnavailable ? "—" : activeWorkLoading ? "…" : String(projectTaskCount(activeWorkIndicator, shellRunningTasks));
+  const researchUnavailable = Boolean(runtimeQuery.data?.workRuns?.activeItems?.research_unavailable?.length);
+  const researchWarning = researchUnavailable
+    ? (lang === "en" ? "Research status is unavailable. Check experiment progress before restarting." : "科研状态暂时无法确认，请在重启前核对实验进度。") : "";
+  const activeWorkCountDisplay = researchUnavailable ? "?" : activeWorkUnavailable ? "—" : activeWorkLoading ? "…" : String(projectTaskCount(activeWorkIndicator, shellRunningTasks));
   const activeWorkStaleFailures = activeWorkIndicator?.staleFailures ?? [];
   // Human-readable only (no raw session ids). Used for shutdown copy and aria, not native title.
   const activeWorkDetailsTitle = activeWorkIndicator?.items.map((item) => item.detail).join(" · ") ?? "";
-  const activeWorkLabels = [...new Set(activeWorkIndicator?.items.map((item) => item.label) ?? [])].join(" · ");
+  const activeWorkLabels = [...new Set([...(activeWorkIndicator?.items.map((item) => item.label) ?? []), researchWarning].filter(Boolean))].join(" · ");
   // Both owners share a delayed poll and immediately recheck when this window regains focus.
   // Code staleness restarts this window. A stale desktop shell replaces the
   // shell; a window reload cannot clear that banner. The layered decision is
@@ -1627,7 +1630,7 @@ export function AppShell() {
   const updateBannerDismissActionLabel = launcherShellUpdate
     ? (lang === "en" ? "Dismiss until the next desktop update" : "下次有新版本时再提醒")
     : updateBannerDismissLabel(lang);
-  const activeWorkRestartNotice = (activeWorkIndicator?.items.length ?? 0) > 0
+  const activeWorkRestartNotice = activeWorkLabels
     ? restartActiveWorkNoticeMessage(lang, activeWorkLabels)
     : "";
   const [confirmUpdate, setConfirmUpdate] = useState(false);
@@ -1636,7 +1639,7 @@ export function AppShell() {
     ? [desktopImpact.range, desktopImpact.notice, activeWorkLabels].filter(Boolean).join("\n")
     : [lang === "en" ? "Restarting the workbench interrupts any tasks still running here. Saved records are kept."
       : "重启工作台会中断这里仍在运行的任务，已有记录会保留。",
-      activeWorkUnavailable || activeWorkLoading || runtimeQuery.isRefetchError
+      researchUnavailable || activeWorkUnavailable || activeWorkLoading || runtimeQuery.isRefetchError
         ? (lang === "en" ? "Current tasks could not be verified." : "当前任务状态暂时无法确认。")
         : (lang === "en" ? "Current workbench tasks " : "当前工作台任务 ") + activeWorkCountDisplay,
       activeWorkLabels].filter(Boolean).join("\n");
@@ -3460,7 +3463,7 @@ export function AppShell() {
             align="end"
             side="bottom"
             sideOffset={8}
-            aria-label={activeConversationsLabel}
+            aria-label={activeTasksLabel}
             contentClassName={styles.activeWorkPopoverContent}
             trigger={(
               <VButton
@@ -3470,7 +3473,7 @@ export function AppShell() {
                 className={styles.activeWorkTrigger}
                 aria-expanded={activeWorkOpen}
                 aria-label={lang === "en" ? "Running" : "运行中"}
-                title={`${activeConversationsLabel} · ${statusSummaryTitle}`}
+                title={`${activeTasksLabel} · ${statusSummaryTitle}`}
                 onPointerDownCapture={() => {
                   if (utilityOpen) schedulePopoverSwitch(() => setActiveWorkOpen(true));
                   closeUtilityMenu();
@@ -3485,10 +3488,10 @@ export function AppShell() {
               </VButton>
             )}
           >
-            <section className={styles.activeWorkPanel} aria-label={activeConversationsLabel}>
+            <section className={styles.activeWorkPanel} aria-label={activeTasksLabel}>
               <div className={styles.activeWorkDetailHeader}>
-                <strong>{activeConversationsLabel}</strong>
-                <span>{activeWorkUnavailable
+                <strong>{activeTasksLabel}</strong>
+                <span>{researchUnavailable ? (lang === "en" ? "Partial status" : "状态待确认") : activeWorkUnavailable
                   ? (lang === "en" ? "Unavailable" : "暂不可用")
                   : activeWorkLoading
                     ? (lang === "en" ? "Checking" : "正在检查")
@@ -3516,10 +3519,11 @@ export function AppShell() {
                   </ul>
                 </div>
               ) : null}
-              {!activeWorkIndicator?.items.length && !taskMenuRuntimeTasks.length ? <p className={styles.activeWorkEmpty}>{activeWorkUnavailable
-                ? (lang === "en" ? "Unable to read active conversations." : "暂时无法读取进行中的会话。")
+              {researchWarning && <p className={styles.activeWorkEmpty} role="status">{researchWarning}</p>}
+              {!researchUnavailable && !activeWorkIndicator?.items.length && !taskMenuRuntimeTasks.length ? <p className={styles.activeWorkEmpty}>{activeWorkUnavailable
+                ? (lang === "en" ? "Unable to read active tasks." : "暂时无法读取进行中的任务。")
                 : activeWorkLoading
-                  ? (lang === "en" ? "Checking active conversations…" : "正在检查进行中的会话…")
+                  ? (lang === "en" ? "Checking active tasks…" : "正在检查进行中的任务…")
                   : activeWorkIndicator && activeWorkStaleFailures.length
                     ? t("activeWorkEmptyStaleFailure")
                     : t("activeWorkEmpty")}</p> : null}

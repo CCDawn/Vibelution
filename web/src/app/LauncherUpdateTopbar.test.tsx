@@ -10,7 +10,7 @@ import navigationSource from "./LauncherNavigation.tsx?raw";
 import { LauncherUpdateTopbar } from "./LauncherUpdateTopbar";
 import { queryKeys } from "../api/queryKeys";
 
-const api = vi.hoisted(() => ({ hasLauncherIpcBridge: vi.fn(), getLauncherFreshness: vi.fn(), restartLatestLauncher: vi.fn() }));
+const api = vi.hoisted(() => ({ hasLauncherStateRefreshBridge: vi.fn(), refreshLauncherState: vi.fn(), hasLauncherIpcBridge: vi.fn(), getLauncherFreshness: vi.fn(), restartLatestLauncher: vi.fn() }));
 vi.mock("../api/launcher", () => api);
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,6 +50,7 @@ async function click(text: string) {
 
 beforeEach(() => {
   api.hasLauncherIpcBridge.mockReturnValue(true);
+  api.hasLauncherStateRefreshBridge.mockReturnValue(false);
   api.getLauncherFreshness.mockReset().mockResolvedValue(available);
   api.restartLatestLauncher.mockReset().mockResolvedValue({ accepted: true, message: "accepted" });
 });
@@ -68,6 +69,40 @@ describe("shared Launcher update topbar", () => {
     expect(host.textContent).not.toContain("更新并重启");
     expect(host.textContent).not.toContain("重新检测");
     expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes unversioned development builds from source and flags active research before confirmation", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "active", activeWorkCount: 1,
+      activeWorkGroups: { research: 1 }, availableBuildState: "not_built", runningBuild: null,
+      desktopKind: "unpackaged", releaseNotes: { availableVersion: "9.2.1" } });
+    await mount();
+    expect(host.textContent).toContain("开发版，未读取到桌面版本");
+    expect(host.textContent).toContain("待构建源码版本 9.2.1");
+    expect(host.textContent).toContain("科研轮次 1");
+    await click("更新并重启");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("科研轮次正在执行或收尾");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("does not label an unknown packaged build as development or an unreadable ledger as idle", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "unknown", researchUnavailable: true,
+      runningBuild: null, desktopKind: "packaged", releaseNotes: { availableVersion: "9.2.1" } });
+    await mount();
+    expect(host.textContent).toContain("未读取到桌面版本");
+    expect(host.textContent).not.toMatch(/开发版|当前空闲|当前 —/);
+    expect(host.textContent).toContain("科研状态暂时无法确认");
+  });
+
+  it("refreshes the desktop task snapshot before review and refuses a stale submission", async () => {
+    api.hasLauncherStateRefreshBridge.mockReturnValue(true);
+    api.refreshLauncherState.mockResolvedValueOnce({ freshness: "fresh" }).mockResolvedValueOnce({ freshness: "stale" });
+    await mount();
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "active", activeWorkCount: 1, activeWorkGroups: { research: 1 } });
+    await click("更新并重启");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("科研轮次");
+    await click("中断任务并重启");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("本次未重启");
   });
 
   it("lets users recheck unknown tasks from confirmation without requesting a restart", async () => {

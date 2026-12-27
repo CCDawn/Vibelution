@@ -864,7 +864,10 @@ export function LauncherBranchInstancesPanel({
         </ul>
       </VConfirmDialog>
 
-      <VConfirmDialog
+      <LauncherRestartDialog
+        zh={zh}
+        action="stop"
+        scope={batchStopItems.length === 1 && batchStopItems[0].current ? "workbench" : "branch"}
         open={batchStopIds !== null}
         onOpenChange={(open) => {
           if (!open && !batchStopPending) {
@@ -895,7 +898,7 @@ export function LauncherBranchInstancesPanel({
             </li>
           ))}
         </ul>
-      </VConfirmDialog>
+      </LauncherRestartDialog>
     </section>
   );
 }

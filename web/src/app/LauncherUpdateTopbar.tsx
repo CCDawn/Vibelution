@@ -3,7 +3,7 @@ import { useNowTick } from "./useNowTick";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { getLauncherFreshness, hasLauncherIpcBridge, restartLatestLauncher } from "../api/launcher";
+import { getLauncherFreshness, hasLauncherIpcBridge, hasLauncherStateRefreshBridge, refreshLauncherState, restartLatestLauncher } from "../api/launcher";
 import { queryKeys } from "../api/queryKeys";
 import { VButton, VConfirmDialog } from "../components/vui";
 import styles from "./LauncherUpdateTopbar.styles";
@@ -21,6 +21,7 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     return () => { mounted.current = false; };
   }, []);
   const [validating, setValidating] = useState(false);
+  const [reviewUnavailable, setReviewUnavailable] = useState(false);
   const [reviewChanged, setReviewChanged] = useState(false);
   const queryClient = useQueryClient();
   const updateAttempts = useMutationState({ filters: { mutationKey: LAUNCHER_UPDATE_MUTATION_KEY }, select: (mutation) => mutation.state });
@@ -69,7 +70,7 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     || (settledAfterAcceptance && hasUpdate ? (zh ? "更新未完成，Launcher 仍在运行旧版本。请重试。" : "The update did not finish. Launcher is still running the previous version. Please retry.") : "");
   const unknown = freshnessQuery.isError || (!hasUpdate && !verifiedCurrent);
   const checking = freshnessQuery.isFetching && unknown;
-  const { caution, unknown: workUnknown, range, notice, tasks } = updateImpact(freshness, zh);
+  const { caution, unknown: workUnknown, range, notice, tasks } = updateImpact(reviewUnavailable ? undefined : freshness, zh);
   const updatePhase = freshness?.updateInProgress === true ? freshness.updatePhase : undefined;
   const phaseStatus = updatePhase === "checking" ? (zh ? "正在检查更新" : "Checking for updates")
     : updatePhase === "desktop" ? (zh ? "正在准备桌面程序" : "Preparing the desktop app")
@@ -90,6 +91,10 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
   const showRestart = canRestart && !unknown && hasUpdate;
   const [showAllChanges, setShowAllChanges] = useState(false);
   const notes = freshness?.releaseNotes;
+  const development = (freshness?.desktopKind ?? freshness?.runningBuild?.kind) === "unpackaged";
+  const missingDesktopVersion = development
+    ? (zh ? "开发版，未读取到桌面版本" : "Development build, desktop version unavailable")
+    : (zh ? "未读取到桌面版本" : "Desktop version unavailable");
   const recordedChanges = notes?.changes ?? [];
   const previewChanges = recordedChanges.slice(0, 5);
   const fullChanges = notes?.fullChanges?.length ? notes.fullChanges : recordedChanges;
@@ -97,21 +102,55 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
   const hasAdditionalChanges = fullChanges.length > previewChanges.length;
   const visibleChanges = showAllChanges && hasAdditionalChanges ? fullChanges : previewChanges;
   const fullChangesTruncated = showAllChanges && totalChangeCount > fullChanges.length;
-  async function validateUpdate() {
-    if (updateLock.current || busy || !showRestart) return;
+  // A version snapshot can be reused for a minute. An explicit task check
+  // must first reconcile the native workbench state, including research.
+  async function checkUpdate(action: "refresh" | "review" | "submit") {
+    if (action === "refresh" && busy) return refreshUpdateFreshness(queryClient);
+    if (updateLock.current || (action !== "refresh" && (busy || !showRestart))) return;
+    if (action === "review" && !hasLauncherStateRefreshBridge()) {
+      setReviewChanged(false);
+      setConfirming(true);
+      return;
+    }
+    let submitted = false;
     updateLock.current = true;
     setValidating(true);
     try {
+      if (!busy && hasLauncherStateRefreshBridge()) {
+        const snapshot = await refreshLauncherState();
+        if (snapshot.freshness !== "fresh") throw new Error("Task status unavailable");
+      }
+      if (!mounted.current) return;
+      if (action === "refresh") {
+        await refreshUpdateFreshness(queryClient);
+        if (mounted.current) {
+          setReviewChanged(false);
+          setReviewUnavailable(false);
+        }
+        return;
+      }
       const check = await freshnessQuery.refetch();
       if (!mounted.current) return;
+      setReviewUnavailable(false);
+      if (action === "review" && check.isSuccess && !check.data.updateInProgress && isLauncherUpdateAvailable(check.data)) {
+        setReviewChanged(false);
+        setConfirming(true);
+        return;
+      }
       if (!check.isSuccess || check.data.updateInProgress || !isLauncherUpdateAvailable(check.data)
           || updateConsentKey(check.data) !== updateConsentKey(freshness)) {
         setReviewChanged(true);
-        updateLock.current = false;
         return;
       }
+      submitted = true;
       updateMutation.mutate();
+    } catch {
+      if (mounted.current) {
+        setReviewUnavailable(true);
+        setReviewChanged(true);
+      }
     } finally {
+      if (!submitted) updateLock.current = false;
       if (mounted.current) setValidating(false);
     }
   }
@@ -120,7 +159,7 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     : unknown
       ? (zh ? "请重新检测，确认桌面版本后再更新。" : "Some desktop build details are missing. Check again before updating.")
       : freshness?.availableBuildState === "not_built"
-        ? (zh ? "检测到本地代码变化。确认更新后将自动构建桌面应用并重启。" : "Local code changed. Confirm to build and restart the desktop app.")
+        ? (zh ? "确认更新后将从本机源码构建桌面应用，并重启桌面应用和工作台。" : "Confirm to build from local source and restart the desktop app and workbench.")
         : (zh ? "仅比较本机的桌面应用版本，不检查远程发布。" : "Only local desktop builds are compared. Remote releases are not checked.");
   const nativeStartedAt = freshness?.updateStartedAt;
   const startedAt = busy ? (typeof nativeStartedAt === "number" && Number.isFinite(nativeStartedAt) && nativeStartedAt > 0 && nativeStartedAt <= Date.now()
@@ -144,8 +183,8 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     {!busy && !checking ? <p className={styles.metadata} data-update-section="scope-note">{hint}</p> : null}
     {!unknown && (notes?.runningVersion || notes?.availableVersion) ? <div className={styles.versionSummary} data-update-section="desktop-version">
       <span className={styles.versionLabel}>{zh ? "桌面应用版本" : "Desktop app version"}</span>
-      <span>{zh ? "当前" : "Installed"} <strong>{notes.runningVersion || "—"}</strong></span>
-      {hasUpdate ? <span>{freshness?.availableBuildState === "not_built" ? (zh ? "待构建源码版本" : "Source version") : (zh ? "更新至" : "Update to")} <strong>{notes.availableVersion || "—"}</strong></span> : null}
+      <span>{notes.runningVersion ? <>{zh ? "当前" : "Installed"} <strong>{notes.runningVersion}</strong></> : missingDesktopVersion}</span>
+      {hasUpdate && notes.availableVersion ? <span>{freshness?.availableBuildState === "not_built" ? (zh ? "待构建源码版本" : "Source version") : (zh ? "更新至" : "Update to")} <strong>{notes.availableVersion}</strong></span> : null}
     </div> : null}
     {elapsedSeconds !== null ? <p className={styles.metadata} aria-live="off">{zh ? `已用时 ${elapsedSeconds} 秒` : `Elapsed ${elapsedSeconds}s`}</p> : null}
     {busy && busyImpactNotice ? <p role="status" className={styles.warning} data-update-section="busy-impact">{busyImpactNotice}</p> : null}
@@ -160,8 +199,8 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
         <summary className={styles.disclosureSummary}>{zh ? "查看受影响的任务" : "Review affected tasks"}</summary>
         <p>{range}</p>
         {tasks.length ? <p>{zh ? "已统计的任务" : "Reported tasks"} · {tasks.join(" · ")}</p> : null}
-        <p>{zh ? "支持续算的科研任务会从最近保存的进度继续。重启后，请在任务中心核对进度。"
-          : "Research tasks that support resuming continue from their last checkpoint. Check Task Center after restart."}</p>
+        <p>{zh ? "重启后请在任务中心核对进度。只有支持续算的任务才能从保存点继续。"
+          : "Check Task Center after restart. Only resumable tasks can continue from a saved checkpoint."}</p>
       </details> : null}
     </section> : null}
     <div className={styles.pageActions} data-update-section="actions">
@@ -169,9 +208,9 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
         {zh ? "暂不更新" : "Not now"}
       </VButton> : null}
       {busy || showRestart
-        ? <VButton variant={caution && !busy ? "danger" : "primary"} isPending={busy || validating} isDisabled={busy || validating} onPress={() => { setReviewChanged(false); setConfirming(true); }}>{validating ? (zh ? "正在核对任务" : "Checking tasks") : busy ? (progressUnknown ? (zh ? "更新处理中" : "Updating") : phaseStatus) : failure ? (zh ? "重试更新" : "Retry update") : (zh ? "更新并重启" : "Update and restart")}</VButton>
-        : <VButton variant="primary" isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton>}
-      {busy || showRestart ? <VButton isDisabled={validating} isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton> : null}
+        ? <VButton variant={caution && !busy ? "danger" : "primary"} isPending={busy || validating} isDisabled={busy || validating} onPress={() => { void checkUpdate("review"); }}>{validating ? (zh ? "正在核对任务" : "Checking tasks") : busy ? (progressUnknown ? (zh ? "更新处理中" : "Updating") : phaseStatus) : failure ? (zh ? "重试更新" : "Retry update") : (zh ? "更新并重启" : "Update and restart")}</VButton>
+        : <VButton variant="primary" isPending={freshnessQuery.isFetching || validating} onPress={() => { void checkUpdate("refresh"); }}>{zh ? "重新检测" : "Check again"}</VButton>}
+      {busy || showRestart ? <VButton isDisabled={validating} isPending={freshnessQuery.isFetching || validating} onPress={() => { void checkUpdate("refresh"); }}>{zh ? "重新检测" : "Check again"}</VButton> : null}
     </div>
     {hasUpdate && !unknown && !busy ? <details className={styles.releaseNotes} data-update-section="release-notes">
       <summary className={styles.summary}>{zh ? `本次变化${totalChangeCount ? `（${totalChangeCount} 项）` : ""}` : `What’s changing${totalChangeCount ? ` (${totalChangeCount})` : ""}`}</summary>
@@ -204,14 +243,14 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     <VConfirmDialog open={confirming} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={range + (zh ? "。 " : ". ") + notice} confirmLabel={workUnknown ? (zh ? "仍要重启" : "Restart anyway") : caution ? (zh ? "中断任务并重启" : "Interrupt tasks and restart") : (zh ? "确认更新" : "Confirm update")}
       tone={caution ? "danger" : undefined} cancelLabel={zh ? "取消" : "Cancel"} onConfirm={() => {
       setConfirming(false);
-      void validateUpdate();
+      void checkUpdate("submit");
     }}>
       {caution || workUnknown ? <div className={styles.confirmBody}>
         {caution && !workUnknown ? <p role="alert" className={styles.warning}>{zh ? "如需保持任务运行，请取消并等任务结束后再更新。" : "To keep tasks running, cancel and update after they finish."}</p> : null}
         {workUnknown ? <VButton variant="secondary" onPress={() => {
           setConfirming(false);
           setReviewChanged(false);
-          void refreshUpdateFreshness(queryClient);
+          void checkUpdate("refresh");
         }}>{zh ? "重新检测任务" : "Check tasks again"}</VButton> : null}
       </div> : null}
     </VConfirmDialog>

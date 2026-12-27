@@ -1336,7 +1336,9 @@ def _read_launcher_work_run_activity() -> tuple[list[dict[str, str]], list[_Reco
             payload = None
         _append_active_work_run(items, seen, kind=kind, payload=payload)
 
-    return items, recoverable_chat_owners
+    # Surface research even when the eight-item desktop preview is full.
+    from core.runtime_manager.research_work import research_activity
+    return research_activity() + items, recoverable_chat_owners
 
 
 

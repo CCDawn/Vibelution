@@ -43,7 +43,7 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 describe("Launcher notification topbar", () => {
   it("opens compact rows with warnings first and reveals affected features and diagnostics only on demand", async () => {
     await render([appearance, connection]);
-    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 2 项提醒");
+    expect(trigger().getAttribute("aria-label")).toContain("助理状态未更新, 2 项提醒");
     expect(panel()).toBeNull();
     await click(trigger());
     const items = [...panel()!.querySelectorAll("li")];
@@ -159,7 +159,7 @@ describe("Launcher notification topbar", () => {
       title: "部分任务结果暂未汇报", description: "可在对话中让助理核对原任务的状态。" };
     await render([progress, delivery]);
     expect(trigger().getAttribute("aria-label")).toContain("部分任务进度待核对, 2 项提醒");
-    expect(trigger().textContent).not.toContain("刷新没成功");
+    expect(trigger().textContent).not.toContain("助理状态未更新");
     await click(trigger());
     expect(panel()?.querySelectorAll("li")).toHaveLength(2);
     expect(panel()?.textContent).toContain(delivery.title);
@@ -169,7 +169,7 @@ describe("Launcher notification topbar", () => {
     expect(readTasks).toHaveBeenCalledOnce();
 
     await render([progress, delivery, connection]);
-    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 3 项提醒");
+    expect(trigger().getAttribute("aria-label")).toContain("助理状态未更新, 3 项提醒");
     expect(panel()?.querySelectorAll("li")).toHaveLength(3);
     expect(panel()?.textContent).toContain(progress.title);
   });

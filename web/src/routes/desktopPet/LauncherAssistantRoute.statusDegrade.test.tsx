@@ -240,8 +240,8 @@ describe("Launcher assistant status degradation", () => {
     // No session data has ever loaded: the cold-boot wait skeleton stays
     // (the transport keeps probing, so a late backend is joined automatically).
     const surface = container.querySelector('[data-vui="state-surface"][data-fill="true"][data-tone="loading"]');
-    expect(surface?.textContent).toContain("正在等待工作台后端启动");
-    expect(surface?.textContent).toContain("个人助理正在重新启动，请稍后重试。");
+    expect(surface?.textContent).toContain("正在连接个人助理");
+    expect(surface?.textContent).not.toContain("请稍后重试");
     expect(surface?.textContent).not.toContain("host restarting");
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeNull();
     expect(container.querySelector('[data-assistant-embedded="true"]')).toBeNull();

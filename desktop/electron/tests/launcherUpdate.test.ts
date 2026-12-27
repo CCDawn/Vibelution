@@ -777,6 +777,18 @@ describe("Launcher freshness serves the settled state-refresh snapshot before sp
     return sandbox;
   }
 
+  it("keeps active research visible and never treats an unreadable ledger as idle", async () => {
+    const store = settledSnapshotStore();
+    store.projectStatus = () => ({ lifecycleProof: { activeWorkRuns: {
+      count: 1, items: [{ kind: "research_round", runId: "private-round" }] } } });
+    const result = await snapshotFreshnessHarness(store).readFreshness();
+    expect(result).toMatchObject({ activeWorkState: "active", activeWorkGroups: { research: 1 } });
+    expect(JSON.stringify(result)).not.toContain("private-round");
+    expect(activeWorkStatusFromLauncherStatus({ lifecycleProof: {
+      activeWorkRuns: { count: 1, kinds: ["research_unavailable"] }
+    } }).state).toBe("unknown");
+  });
+
   it("breaks down the same snapshot without exposing task contents", async () => {
     const store = settledSnapshotStore();
     store.projectStatus = () => ({ lifecycleProof: { activeWorkRuns: { count: 2, items: [{ kind: "chat_turn", runId: "private-run" }, { kind: "private-unknown-kind" }] } } });

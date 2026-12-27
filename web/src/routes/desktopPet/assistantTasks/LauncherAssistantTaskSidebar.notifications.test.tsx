@@ -41,6 +41,13 @@ describe("task sidebar notifications",()=>{
   }
   expect(notices).toEqual([]);
  });
+ it("does not turn a missing task list into zero tasks",async()=>{
+  await render(model({unavailable:true}));
+  expect(host.textContent).toContain("进行中 —");
+  expect(host.textContent).not.toContain("进行中 0");
+  await render(model());
+  expect(host.textContent).toContain("进行中 0");
+ });
  it("publishes partial and failed reads to the titlebar and withdraws after recovery",async()=>{
   const refresh=vi.fn(async()=>{});
   await render(model({partial:true,historyIncomplete:true,legacyUnrecoverable:2,refresh}));

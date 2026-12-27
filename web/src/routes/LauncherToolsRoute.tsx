@@ -2061,6 +2061,8 @@ export function LauncherToolsRoute() {
   const controlDetail = launcherControlLimited ? copy.controlLimitedDetail : copy.controlReadyDetail;
   const activeWorkCount = status?.lifecycleProof.activeWorkRuns.count ?? 0;
   const activeWorkKinds = status?.lifecycleProof.activeWorkRuns.kinds ?? [];
+  const researchUnknown = activeWorkKinds.includes("research_unavailable");
+  const workLabels = activeWorkKinds.map(kind => kind === "research_round" ? (lang === "zh" ? "科研轮次" : "Research rounds") : kind);
   const startupSettings = status?.settings?.startup;
   const developerModeSetting = status?.settings?.developerMode;
   const fallbackWindowSetting = status?.settings?.workbenchWindow;
@@ -2125,8 +2127,10 @@ export function LauncherToolsRoute() {
     : controlMutation.isPending
       ? copy.forceStopDisabledInFlight
       : "";
-  const activeWorkDetail = activeWorkCount > 0
-    ? `${copy.activeTasks}: ${activeWorkCount}${activeWorkKinds.length ? ` · ${activeWorkKinds.join(", ")}` : ""}${restartQueue?.statusLine ? ` · ${restartQueue.statusLine}` : ""}`
+  const activeWorkDetail = researchUnknown
+    ? (lang === "zh" ? "科研状态暂时无法确认，请先核对实验进度。" : "Research status is unavailable. Check experiment progress first.")
+    : activeWorkCount > 0
+    ? `${copy.activeTasks}: ${activeWorkCount}${activeWorkKinds.length ? ` · ${workLabels.join(", ")}` : ""}${restartQueue?.statusLine ? ` · ${restartQueue.statusLine}` : ""}`
     : restartQueue?.statusLine
       ? restartQueue.statusLine
     : copy.noActiveWorkSummary;
