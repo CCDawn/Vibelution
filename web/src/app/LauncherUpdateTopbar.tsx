@@ -7,7 +7,7 @@ import { getLauncherFreshness, hasLauncherIpcBridge, hasLauncherStateRefreshBrid
 import { queryKeys } from "../api/queryKeys";
 import { VButton, VConfirmDialog } from "../components/vui";
 import styles from "./LauncherUpdateTopbar.styles";
-import { isLauncherBuildCurrent, isLauncherUpdateAvailable, LAUNCHER_UPDATE_MUTATION_KEY } from "./updateBanner";
+import { isLauncherBuildCurrent, isLauncherIdentityMissing, isLauncherUpdateAvailable, LAUNCHER_UPDATE_MUTATION_KEY } from "./updateBanner";
 import { refreshUpdateFreshness, UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useRetireLauncherUpdates, useUpdateFreshnessFocus } from "./updateFreshness";
 
 export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "en"; onDefer?: () => void; onBack?: () => void }) {
@@ -22,6 +22,7 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
   }, []);
   const [validating, setValidating] = useState(false);
   const [reviewUnavailable, setReviewUnavailable] = useState(false);
+  const [tasksRechecked, setTasksRechecked] = useState(false);
   const [reviewChanged, setReviewChanged] = useState(false);
   const queryClient = useQueryClient();
   const updateAttempts = useMutationState({ filters: { mutationKey: LAUNCHER_UPDATE_MUTATION_KEY }, select: (mutation) => mutation.state });
@@ -86,7 +87,7 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
       : unknown ? (zh ? "无法确认版本" : "Desktop version unavailable")
         : failure ? (zh ? "更新失败" : "Desktop update failed")
           : hasUpdate ? (freshness?.availableBuildState === "not_built"
-            ? (zh ? "有更新，待构建" : "Desktop update requires a build") : (zh ? "发现更新" : "Desktop update available"))
+            ? (zh ? "需要构建桌面应用" : "Desktop update requires a build") : (zh ? "发现更新" : "Desktop update available"))
             : (zh ? "已是最新版本" : "Desktop app is up to date");
   const showRestart = canRestart && !unknown && hasUpdate;
   const [showAllChanges, setShowAllChanges] = useState(false);
@@ -104,9 +105,10 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
   const fullChangesTruncated = showAllChanges && totalChangeCount > fullChanges.length;
   // A version snapshot can be reused for a minute. An explicit task check
   // must first reconcile the native workbench state, including research.
-  async function checkUpdate(action: "refresh" | "review" | "submit") {
+  async function checkUpdate(action: "refresh" | "review" | "recheck" | "submit") {
     if (action === "refresh" && busy) return refreshUpdateFreshness(queryClient);
     if (updateLock.current || (action !== "refresh" && (busy || !showRestart))) return;
+    if (action === "review" || action === "recheck") setTasksRechecked(false);
     if (action === "review" && !hasLauncherStateRefreshBridge()) {
       setReviewChanged(false);
       setConfirming(true);
@@ -131,6 +133,17 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
       }
       const check = await freshnessQuery.refetch();
       if (!mounted.current) return;
+      if (action === "recheck") {
+        if (!check.isSuccess) throw new Error("Task status unavailable");
+        if (check.data.updateInProgress || !isLauncherUpdateAvailable(check.data)) {
+          setConfirming(false);
+          setReviewChanged(true);
+          return;
+        }
+        setReviewUnavailable(false);
+        setTasksRechecked(true);
+        return;
+      }
       setReviewUnavailable(false);
       if (action === "review" && check.isSuccess && !check.data.updateInProgress && isLauncherUpdateAvailable(check.data)) {
         setReviewChanged(false);
@@ -156,6 +169,8 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
   }
   const hint = !canRestart
     ? (zh ? "请从系统托盘打开启动器，选择「设置 → 版本更新」检查并更新桌面应用。" : "Open Launcher from the system tray and choose Settings → Updates to check and update the desktop app.")
+    : unknown && isLauncherIdentityMissing(freshness)
+      ? (zh ? "缺少桌面构建信息，无法判断是否有更新。请在完成桌面构建后重新检测。" : "Desktop build details are missing. Check again after building the desktop app.")
     : unknown
       ? (zh ? "请重新检测，确认桌面版本后再更新。" : "Some desktop build details are missing. Check again before updating.")
       : freshness?.availableBuildState === "not_built"
@@ -240,18 +255,23 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
         : freshness?.availableBuildState === "not_built" ? (zh ? "待构建" : "Not built yet") : (zh ? "未知" : "Unknown")}</dd>
       </dl>
     </details> : null}
-    <VConfirmDialog open={confirming} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={range + (zh ? "。 " : ". ") + notice} confirmLabel={workUnknown ? (zh ? "仍要重启" : "Restart anyway") : caution ? (zh ? "中断任务并重启" : "Interrupt tasks and restart") : (zh ? "确认更新" : "Confirm update")}
+    <VConfirmDialog open={confirming} confirmDisabled={validating || reviewUnavailable} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={range + (zh ? "。 " : ". ") + notice} confirmLabel={workUnknown ? (zh ? "仍要重启" : "Restart anyway") : caution ? (zh ? "中断任务并重启" : "Interrupt tasks and restart") : (zh ? "确认更新" : "Confirm update")}
       tone={caution ? "danger" : undefined} cancelLabel={zh ? "取消" : "Cancel"} onConfirm={() => {
       setConfirming(false);
       void checkUpdate("submit");
     }}>
       {caution || workUnknown ? <div className={styles.confirmBody}>
         {caution && !workUnknown ? <p role="alert" className={styles.warning}>{zh ? "如需保持任务运行，请取消并等任务结束后再更新。" : "To keep tasks running, cancel and update after they finish."}</p> : null}
-        {workUnknown ? <VButton variant="secondary" onPress={() => {
-          setConfirming(false);
-          setReviewChanged(false);
-          void checkUpdate("refresh");
-        }}>{zh ? "重新检测任务" : "Check tasks again"}</VButton> : null}
+        {workUnknown ? <>
+          {reviewUnavailable || tasksRechecked ? <p role="status" className={styles.warning}>
+            {reviewUnavailable ? (zh ? "检测失败，请重试或取消更新。" : "Check failed. Try again or cancel the update.")
+              : (zh ? "已重新检测，仍有任务状态无法确认。" : "Checked again. Some task states are still unknown.")}
+          </p> : null}
+          <VButton variant="secondary" isPending={validating} onPress={() => {
+            setReviewChanged(false);
+            void checkUpdate("recheck");
+          }}>{zh ? "重新检测任务" : "Check tasks again"}</VButton>
+        </> : null}
       </div> : null}
     </VConfirmDialog>
   </div>;

@@ -136,11 +136,9 @@ def test_unpackaged_rejects_incomplete_staging_and_uses_complete_live(tmp_path):
 
 
 @pytest.mark.parametrize("missing", ["main.js", "preload.cjs"])
-def test_unpackaged_requires_complete_platform_bundles(tmp_path, monkeypatch, missing):
+def test_unpackaged_requires_complete_platform_bundles(tmp_path, missing):
     dist = unpackaged(tmp_path)
     (dist / missing).unlink()
-    # Windows native completeness remains owned by the existing helper.
-    monkeypatch.setattr(desktop_shell.os, "name", "nt")
     assert build_identity.inspect_available_launcher_build(tmp_path, shell_kind="unpackaged")["availableBuildState"] == "not_built"
 
 

@@ -496,8 +496,8 @@ describe("desktop shell freshness", () => {
       formatTrayLauncherFreshness({
         stale: true,
         reason: "missing_package"
-      }).label
-    ).toBe("Launcher 壳未就绪 · missing_package");
+      })
+    ).toEqual({ current: null, label: "无法确认桌面版本" });
   });
 
   it("passes the frontend BuildKey and release facts through the status parser", () => {

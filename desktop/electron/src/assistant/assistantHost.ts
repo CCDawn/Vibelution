@@ -1666,6 +1666,7 @@ export class AssistantHost {
     this.view = { state: "starting", errorCode: null };
     let generation: Generation | undefined;
     try {
+      if (!this.options.native && process.platform !== "win32") throw new HostError("ASSISTANT_PLATFORM_UNSUPPORTED");
       const native = this.options.native ?? loadWorkbenchJobNative();
       const python = resolveNoConsolePython(this.options.pythonPath);
       if (!python.toLowerCase().endsWith("pythonw.exe") || !existsSync(python)) throw new HostError("ASSISTANT_PYTHONW_REQUIRED");

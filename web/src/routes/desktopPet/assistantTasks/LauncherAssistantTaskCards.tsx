@@ -7,7 +7,7 @@ import { assistantTaskErrorProbeInterval, ASSISTANT_TASK_KEEPALIVE_INTERVAL_MS }
 import { taskCleanupTargets, taskGroup, taskTime, useAssistantTaskCleanup, type AssistantCleanupCollection, type AssistantCleanupSourceError } from "./assistantTaskCleanup";
 import { LauncherTaskCleanupDialog } from "./LauncherTaskCleanupDialog";
 import { LauncherAssistantTaskDetail } from "./LauncherAssistantTaskDetail";
-import { launcherAssistantBridgeUnavailable } from "../launcherAssistantModel";
+import { launcherAssistantBridgeUnavailable, launcherAssistantHostRequirement } from "../launcherAssistantModel";
 import { LauncherTaskContext, usePublishLauncherTaskNotices, type TaskReviewRequest } from "./LauncherTaskContext";
 import { LauncherAssistantTaskSidebar } from "./LauncherAssistantTaskSidebar";
 import { readLauncherAssistantTaskSource } from "../launcherAssistantTaskReads";
@@ -294,7 +294,8 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
 // so record the first failure of each feed once per identity and failure count.
 // Recovery needs no event because the bounded probe resumes reads on its own.
 const reportedReadFailures = useRef(new Map<string, number>());
-const missingDesktop = !status.data && launcherAssistantBridgeUnavailable(status.error);
+const missingDesktop = !status.data && (launcherAssistantBridgeUnavailable(status.error)
+  || launcherAssistantHostRequirement(status.error) !== null);
 useEffect(() => {
 if (missingDesktop) return;
 const recordReadFailure = (operation: string, query: { isError: boolean; failureCount: number; data: unknown; error: unknown }) => {

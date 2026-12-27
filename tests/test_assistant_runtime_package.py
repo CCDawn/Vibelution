@@ -6,9 +6,11 @@ import base64
 import csv
 import hashlib
 import json
+import platform
 import sys
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,7 +46,13 @@ def _distribution(site, name, *, version="1.0", requires=(), files=None, records
 
 
 @pytest.fixture
-def package_fixture(tmp_path):
+def package_fixture(tmp_path, monkeypatch):
+    if sys.platform != "win32":
+        # Only the offline builder targets Windows. Leave Python's host paths intact.
+        from scripts import build_assistant_runtime as builder
+
+        monkeypatch.setattr(builder, "sys", SimpleNamespace(platform="win32", base_prefix=sys.base_prefix))
+
     project, python, site = (tmp_path / name for name in ("project", "base-python", "site"))
     for name in ("agent.py", "vibelution_storage.py", "VERSION", "AGENTS.md",
                  "scripts/assistant_host.py", "scripts/windowless_subprocess.py",
@@ -54,8 +62,12 @@ def package_fixture(tmp_path):
                  "config/__init__.py", "tools/__init__.py", "schemas/example.json",
                  "assets/theme_backgrounds/default.png", "assets/agent-avatars/default.png"):
         _write(project, name)
-    _write(project, "requirements.txt", b'root[feature]>=1; platform_system == "Windows"\n'
-           b'absent; platform_system == "Linux"\n# \xe5\xbc\x80\xe5\x8f\x91/\xe6\xb5\x8b\xe8\xaf\x95\xe4\xbe\x9d\xe8\xb5\x96\npytest>=7\n')
+    # The verifier also runs in a fresh subprocess with the real host's markers.
+    system = platform.system()
+    _write(project, "requirements.txt", (
+        f'root[feature]>=1; platform_system == "{system}"\n'
+        f'absent; platform_system != "{system}"\n'
+    ).encode() + b'# \xe5\xbc\x80\xe5\x8f\x91/\xe6\xb5\x8b\xe8\xaf\x95\xe4\xbe\x9d\xe8\xb5\x96\npytest>=7\n')
     for name in ("python.exe", "pythonw.exe", "python3.dll", "python312.dll",
                  "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt", "DLLs/_ssl.pyd",
                  "Lib/encodings/__init__.py", "Lib/site.py", "tcl/tcl8.6/init.tcl"):

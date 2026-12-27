@@ -229,6 +229,7 @@ import {
   shouldProbePeriodicDesktopShell,
   inspectDesktopShell,
   inspectDesktopShellLaunchReadiness,
+  missingDesktopIdentity,
   inspectUnpackagedShell,
   scheduleDesktopShellRefresh,
   ensureLatestLauncher,
@@ -6203,7 +6204,7 @@ async function orchestrateLauncherLifecycleImpl(
             pythonPath,
             signal: lifecycleSignal
           });
-          shellStale = shell.stale && shell.reason !== "missing_binary";
+          shellStale = shell.stale && !missingDesktopIdentity(shell.reason);
         } catch (error: unknown) {
           console.warn(error instanceof Error ? error.message : String(error));
         }

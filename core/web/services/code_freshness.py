@@ -959,6 +959,11 @@ def _desktop_shell_observation(project_root: Path) -> str:
     return "|".join(stamps)
 
 
+# The build gate may need to regenerate missing files. This alone cannot
+# establish a version difference for a running desktop.
+_MISSING_SHELL_IDENTITY = {"missing_binary", "missing_bundle", "missing_package", "missing_provenance"}
+
+
 def _inspect_unpackaged_shell_with_owner_gate(project_root: Path) -> dict[str, Any]:
     """Unpackaged Electron staleness under the historical launcher owner gate."""
     from core.launcher.desktop_shell import (
@@ -979,7 +984,7 @@ def _inspect_unpackaged_shell_with_owner_gate(project_root: Path) -> dict[str, A
         except OSError:
             owner_matches = False
     gated_stale = bool(
-        reason != "missing_binary"
+        reason not in _MISSING_SHELL_IDENTITY
         and status.get("stale")
         and owner_matches
     )
@@ -1097,7 +1102,7 @@ def _compute_desktop_shell_freshness(project_root: Path) -> dict[str, Any]:
             packaged_panel = {
                 "installed": True,
                 "inspected": True,
-                "stale": bool(packaged_raw.get("stale")),
+                "stale": bool(packaged_raw.get("stale") and packaged_raw.get("reason") not in _MISSING_SHELL_IDENTITY),
                 "reason": str(packaged_raw.get("reason") or ""),
             }
             stale = bool(packaged_panel["stale"])
@@ -1143,7 +1148,7 @@ def _compute_desktop_shell_freshness(project_root: Path) -> dict[str, Any]:
         "available": available,
         "shellKind": kind,
         "stale": stale,
-        "current": bool(available and not stale),
+        "current": bool(available and not stale and reason not in _MISSING_SHELL_IDENTITY),
         "reason": reason,
         "action": REQUIRED_ACTION_REPLACE_SHELL if (available and stale) else REQUIRED_ACTION_NONE,
         "unpackaged": unpackaged_panel,

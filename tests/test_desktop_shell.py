@@ -121,9 +121,15 @@ def test_lightweight_shell_import_does_not_require_assistant_build_dependencies(
     assert result.returncode == 0, result.stderr[-1000:]
 
 
+@pytest.fixture
+def windows_package_host(monkeypatch):
+    """Exercise the mocked package owner without changing the test runner's platform."""
+    monkeypatch.setattr(desktop_shell, "sys", types.SimpleNamespace(platform="win32", executable=sys.executable))
+
+
+@pytest.mark.usefixtures("windows_package_host")
 def test_package_build_logs_assistant_and_node_phase_durations(tmp_path, monkeypatch):
     events = []
-    monkeypatch.setattr(desktop_shell, "sys", types.SimpleNamespace(platform="win32"))
     monkeypatch.setattr(desktop_shell, "_node_command", lambda: "node")
     monkeypatch.setattr(desktop_shell, "_build_assistant_payload", lambda *_args, **_kwargs: "a" * 64)
     monkeypatch.setattr(desktop_shell, "_run_owned_process", lambda *_args, **_kwargs: None)
@@ -260,6 +266,7 @@ def test_source_change_during_build_is_rejected_before_publication(tmp_path, mon
     assert excinfo.value.build_stage == "publish"
 
 
+@pytest.mark.usefixtures("windows_package_host")
 def test_build_step_failures_keep_their_own_stage_through_the_package_owner(tmp_path, monkeypatch):
     def build(root, **kwargs):
         raise desktop_shell._tag_build_failure(
@@ -1436,6 +1443,7 @@ def test_launch_packaged_desktop_shell_does_not_hide_gui(tmp_path, monkeypatch):
     assert result["pid"] == 77
 
 
+@pytest.mark.usefixtures("windows_package_host")
 def test_desktop_shell_package_build_uses_direct_owned_builder_entry(tmp_path, monkeypatch):
     ran: dict[str, object] = {}
 
@@ -1492,6 +1500,7 @@ def test_shell_refresh_pins_the_prepared_frontend_release(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("first_stage", ["assistant", "electron"])
+@pytest.mark.usefixtures("windows_package_host")
 def test_package_build_retirement_failure_keeps_lock_and_stage_until_retry(tmp_path, monkeypatch, first_stage):
     class FakeProcess:
         returncode = 0
@@ -1859,6 +1868,9 @@ def test_ensure_unpackaged_electron_rebuilds_stale_bundle(tmp_path, monkeypatch)
     # esbuild CLI rejects space-separated values for value flags (e.g. "--outfile x"),
     # so the launcher must pass them joined, matching the npm build:preload script.
     esbuild_call = next(command for command in calls if any(part.startswith("--outfile") for part in command))
+    assert esbuild_call[0] == (r"C:\nodejs\node.exe" if os.name == "nt" else str(
+        tmp_path / "desktop" / "electron" / "node_modules" / "esbuild" / "bin" / "esbuild"
+    ))
     assert any(part.startswith("--outfile=") for part in esbuild_call)
     assert "--platform=node" in esbuild_call and "--format=cjs" in esbuild_call
     assert not list((tmp_path / "desktop" / "electron").glob(".build-stage-*"))

@@ -55,7 +55,7 @@ def get_launcher_freshness(*, shell_kind: str | None = None) -> dict[str, Any]:
     else:
         label = f"Launcher 落后本地 main · {running_short} → {head_short}"
     shell_stale, shell_reason = _unpackaged_shell_update()
-    update_available = (current is False) or shell_stale
+    update_available = (known and not current) or shell_stale
     payload = {
         "schemaVersion": 1,
         "current": current if known else None,
