@@ -1119,7 +1119,7 @@ def test_python_launcher_operator_restart_waits_for_saved_work(monkeypatch, stat
     state = {"host": "127.0.0.1", "backendPid": 111, "backendPort": 8123}
     events = []
     replies = iter([
-        (200, {"pid": 111, "workspaceRoot": str(launcher.PROJECT_ROOT)}),
+        (200, {"pid": 111, "workspaceRoot": str(launcher.PROJECT_ROOT), "servingRelease": "release-old"}),
         (200, {"controlToken": "fixture"}),
         (status, {"accepted": status == 202, "mode": "local_retire"}),
     ])
@@ -1155,7 +1155,7 @@ def test_python_launcher_operator_restart_waits_for_saved_work(monkeypatch, stat
         with pytest.raises(RuntimeError, match=str(status)):
             launcher._stop_backend(operator_restart=True)
     else:
-        launcher._stop_backend(operator_restart=True)
+        assert launcher._stop_backend(operator_restart=True)["restartFromRelease"] == "release-old"
     assert events == [
         ("GET", "/api/health"), ("GET", "/api/control-token"), ("POST", "/api/runtime/shutdown"),
     ] + (["closed"] if status == 202 else [])
@@ -1196,12 +1196,16 @@ def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch, act
         "_assert_runtime_source_identity",
         lambda identity: calls.append(("assert", identity)),
     )
-    monkeypatch.setattr(launcher, "_stop_backend", lambda *, operator_restart: calls.append(("stop", operator_restart)) or {})
+    def stop(*, operator_restart):
+        calls.append(("stop", operator_restart))
+        return {"restartFromRelease": "release-old"} if operator_restart else {}
+
+    monkeypatch.setattr(launcher, "_stop_backend", stop)
     monkeypatch.setattr(
         launcher,
         "_start_backend",
-        lambda port, host, *, no_browser: calls.append(
-            ("start", {"port": port, "host": host, "noBrowser": no_browser})
+        lambda port, host, *, no_browser, restart_from_release: calls.append(
+            ("start", {"port": port, "host": host, "noBrowser": no_browser, "old": restart_from_release})
         )
         or {"instanceGeneration": 2, "previousInstanceHandles": [111]},
     )
@@ -1213,7 +1217,7 @@ def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch, act
         ("build", source_identity),
         ("assert", source_identity),
         ("stop", operator),
-        ("start", {"port": 8123, "host": "127.0.0.1", "noBrowser": True}),
+        ("start", {"port": 8123, "host": "127.0.0.1", "noBrowser": True, "old": "release-old" if operator else ""}),
     ]
 
 

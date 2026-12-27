@@ -174,3 +174,43 @@ def test_index_head_preserves_frontend_unavailable_status(tmp_path):
     assert probe.content == b""
     assert "etag" not in probe.headers
     assert probe.headers["content-length"] == document.headers["content-length"]
+
+
+def test_legacy_probe_reports_only_a_ready_explicit_upgrade_on_the_same_page(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBELUTION_RESTART_FROM_RELEASE", "release-before")
+    app = FastAPI()
+    register_spa_routes(app, web_dist=_seed_dist(tmp_path, "release-after"))
+    client = TestClient(app)
+    headers = {"Referer": "http://testserver/chat?session=example", "Sec-Fetch-Site": "same-origin"}
+    warming = client.head("/", headers=headers)
+    assert "etag" not in warming.headers and "set-cookie" not in warming.headers
+
+    app.state.web_routes_registered = True
+    app.state.web_shell_ready = True
+    document = client.get("/", headers=headers)
+    assert "set-cookie" not in document.headers
+    assert "set-cookie" not in client.head("/").headers
+    assert "set-cookie" not in client.head("/", headers={**headers, "Sec-Fetch-Site": "cross-site"}).headers
+    assert "set-cookie" not in client.head("/", headers={**headers, "Referer": "http://testserver/"}).headers
+    probe = client.head("/", headers=headers)
+    assert probe.headers["etag"] == document.headers["etag"]
+    marker = probe.headers["set-cookie"]
+    assert "vibelution_lifecycle_operation=restart%3A" in marker
+    assert "Max-Age=2" in marker and "Path=/chat;" in marker and "session" not in marker
+    client.cookies.set("vibelution_lifecycle_operation", "restart", path="/")
+    assert "set-cookie" not in client.head("/", headers=headers).headers
+    client.cookies.clear()
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("core.web.route_bootstrap.time", SimpleNamespace(monotonic=lambda: float("inf")))
+    assert "set-cookie" not in client.head("/", headers=headers).headers
+
+
+@pytest.mark.parametrize("source", ["", "release-after"])
+def test_legacy_probe_leaves_normal_start_and_same_build_alone(tmp_path, monkeypatch, source):
+    monkeypatch.setenv("VIBELUTION_RESTART_FROM_RELEASE", source)
+    app = FastAPI()
+    register_spa_routes(app, web_dist=_seed_dist(tmp_path, "release-after"))
+    client = TestClient(app)
+    probe = client.head("/", headers={"Referer": "http://testserver/chat", "Sec-Fetch-Site": "same-origin"})
+    assert "etag" in probe.headers and "set-cookie" not in probe.headers

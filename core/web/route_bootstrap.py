@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -147,6 +149,19 @@ def _web_dist() -> Path:
     return resolve_active_frontend_dist(Path(__file__).resolve().parents[2])
 
 
+def _legacy_restart_probe_path(request: Request) -> str:
+    """Identify an older open tab's same-origin HEAD probe, never a general health check."""
+    if request.headers.get("sec-fetch-site") != "same-origin":
+        return ""
+    origin = f"{request.url.scheme}://{request.url.netloc}/"
+    referrer = request.headers.get("referer", "")
+    if not referrer.startswith(origin):
+        return ""
+    path = referrer[len(origin) - 1:].split("?", 1)[0]
+    # Never set a host-wide marker or reflect arbitrary text into a cookie path.
+    return path if re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", path) else ""
+
+
 def register_spa_routes(app: FastAPI, web_dist: Path | None = None) -> None:
     """Publish the pinned shell, keeping its catch-all behind later API routes."""
 
@@ -190,6 +205,9 @@ def register_spa_routes(app: FastAPI, web_dist: Path | None = None) -> None:
         else {}
     )
     index_release_id = resolve_index_release_id(dist, serving_frontend)
+    previous_release = os.environ.get("VIBELUTION_RESTART_FROM_RELEASE", "")
+    upgraded = previous_release.startswith("release-") and previous_release != index_release_id
+    restart_until = time.monotonic() + 120 if upgraded else 0
 
     @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
     def index(request: Request):
@@ -200,7 +218,23 @@ def register_spa_routes(app: FastAPI, web_dist: Path | None = None) -> None:
         if request.method == "HEAD" and not isinstance(response, FileResponse):
             # Preserve GET's representation headers without sending its body.
             # FileResponse already handles HEAD, including its stat validators.
-            return Response(status_code=response.status_code, headers=response.headers)
+            probe = Response(status_code=response.status_code, headers=response.headers)
+            if probe.status_code == 200 and time.monotonic() < restart_until:
+                path = _legacy_restart_probe_path(request)
+                if path and not (
+                    getattr(app.state, "web_routes_registered", False)
+                    and getattr(app.state, "web_shell_ready", False)
+                ):
+                    # Old probes consume the new ETag even if loading fails.
+                    return Response(status_code=503, headers={"Cache-Control": "no-store"})
+                if path and "vibelution_lifecycle_operation" not in request.cookies:
+                    # Legacy tabs use the launcher's existing restart notice to
+                    # distinguish a reload from a request to stop active work.
+                    probe.set_cookie(
+                        "vibelution_lifecycle_operation", f"restart%3A{int(time.time() * 1000)}",
+                        max_age=2, path=path, samesite="lax",
+                    )
+            return probe
         return response
 
     @app.get("/{full_path:path}", include_in_schema=False)
