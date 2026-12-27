@@ -67,7 +67,12 @@ def review_handoff(root, team, child):
     if not policy_path.exists():
         return None
     policy = read(policy_path)
-    if policy.get("firstDraft", {}).get("child") != child:
+    scope = policy.get("firstDraft", {})
+    if "proposalDigest" in scope:
+        handoff = read(team / "automation.json")
+        if scope.get("parent") != handoff["roundId"] or handoff["nextRoundId"] != child:
+            return None
+    elif scope.get("child") != child:
         return None
     # A crash after final.json but before publishing the status is recoverable.
     marker = read(path) if path.exists() else {}
@@ -458,6 +463,10 @@ def baseline(batch, release, policy, *, parent=None):
 
 def _claimed(root, child):
     # A pending owner may still be preparing a release and have no hold.json.
+    for marker in root.glob("r*/draft.json"):
+        require(marker.resolve() == marker, "indirect team draft")
+        if read(marker).get("child") == child:
+            return True
     for owner in root.glob("r*/owner.json"):
         require(owner.resolve() == owner, "indirect batch owner")
         if read(owner).get("round") == child:
@@ -488,6 +497,11 @@ def first_draft(root, team, handoff, state, policy, target):
         and target["objective"] == c.draft_objective(proposal),
         "not the signed successor draft",
     )
+    if "proposalDigest" in scope:
+        require(
+            "child" not in scope and scope["proposalDigest"] == sha(proposal),
+            "different signed successor",
+        )
     operation = scope["operation"]
     rules = policy["protocols"][operation]
     plan = {
@@ -544,7 +558,8 @@ def inspect(root, team, ledger, handoff, state, policy):
         if not (
             held
             and scope["parent"] == handoff["roundId"]
-            and scope["child"] == handoff["nextRoundId"]
+            and (scope.get("child") == handoff["nextRoundId"]
+                 or "proposalDigest" in scope and "child" not in scope)
             and type(scope["revision"]) is int
             and scope["revision"] == state["revision"]
         ):

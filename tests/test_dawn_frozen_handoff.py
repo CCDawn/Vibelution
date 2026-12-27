@@ -244,3 +244,68 @@ def test_policy_training_requires_bound_evidence(tmp_path, frozen, bad):
     put(batch / bad, wrong=True)
     assert director.run(tmp_path, team, execute=True)["state"] == "review_conflict"
     assert len(ledger.list_rounds(team_id="dawn", project_id=project)) == 1
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "signed", "control", "receipt", "retry", "missing", "failed"]
+)
+def test_slot_repair_binds_the_only_reused_lane(tmp_path, bad):
+    old = tmp_path / "r920-20261227"
+    batch = tmp_path / "r921-20261227"
+    files = {"weights.json": "1" * 64, "questions.json": "2" * 64}
+    release = put(
+        old / "release.json",
+        round="parent",
+        operation="dawn-idle-slot-policy",
+        source="src",
+        files=files,
+    )
+    reused = "3" * 64
+    ack = {"name": "eval1", "sha": "program"}
+    lanes = [
+        {"exit": 1 if bad != "failed" else 0},
+        {"ack": ack, "sha": reused, "exit": 0},
+    ]
+    failed = put(old / "failed-slots.json", release=release, snapshot={"lanes": lanes})
+    prior = {
+        "spec": read(old / "release.json") | {"release": release},
+        "experimentId": "old",
+        "reviewSummary": "closed " + (failed if bad != "signed" else "unknown"),
+    }
+    control = put(
+        batch / "control.json",
+        release=release,
+        failed=failed,
+        receipt=ack,
+        experiment="old",
+        reused=reused,
+    )
+    evidence = put(batch / "evidence.json", sources={"control.json": control})
+    launch = put(
+        batch / "launch.json",
+        release="new",
+        reused=[1],
+        receipts=[{"name": "eval0"}, ack if bad != "receipt" else {}],
+    )
+    result = {
+        "round": "parent",
+        "release": "new",
+        "sources": {"launch.json": launch, "eval1-raw.json": reused},
+    }
+    protocol = {"reuseControl": reused, "runLanes": [0, 1] if bad == "retry" else [0]}
+    remote = {"reused": [1], "lanes": [{"ack": {"name": "eval0"}}, lanes[1]]}
+    if bad == "control":
+        remote["lanes"][1] = dict(lanes[1], sha="4" * 64)
+    if bad == "missing":
+        (old / "failed-slots.json").unlink()
+
+    def check():
+        returned._verify_slot_repair(
+            batch, {**files, "evidence.json": evidence}, result, prior, remote, protocol
+        )
+
+    if bad:
+        with pytest.raises(ValueError):
+            check()
+    else:
+        check()

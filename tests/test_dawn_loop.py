@@ -784,3 +784,34 @@ def test_first_draft_cannot_take_a_claimed_batch(tmp_path, monkeypatch):
     )
     assert go()["state"] == "review_conflict"
     assert not provider.calls
+
+
+@pytest.mark.parametrize("change", ["valid", "claimed", "digest", "parent", "missing"])
+def test_director_first_review_after_handoff(tmp_path, monkeypatch, change):
+    from tests.test_dawn_recorded import snapshot
+
+    _, case, policy, provider = initial_draft(tmp_path, monkeypatch)
+    before = snapshot(case)
+    scope = policy["firstDraft"]
+    child = scope.pop("child")
+    scope["proposalDigest"] = loop.sha(case["proposal"])
+    if change == "claimed":
+        put(tmp_path / "r900-20261227/draft.json", {"child": child})
+    if change == "digest":
+        scope["proposalDigest"] = "0" * 64
+    if change == "parent":
+        scope["parent"] = "rnd_" + "8" * 32
+    if change == "missing":
+        policy.pop("firstDraft")
+    pin = put(tmp_path / "dispatch/loop-policy.json", policy)
+    put(tmp_path / "dawn-p0/package-locations" / (scope["parent"] + ".json"), {})
+    result = c.run(tmp_path, case["team"], first_review_pin=pin, execute=True)
+    if change == "valid":
+        assert result["state"] == "plan_reviewed" and result["attempt"] == 2
+        assert result["child"] == child
+        assert provider.calls == ["author", "lead", "review"] * 2
+        assert c.read(tmp_path / "dispatch/loop-status.json") == result
+        assert result["execution"] is False
+    else:
+        assert not provider.calls and result["state"] != "plan_reviewed"
+    assert before == snapshot(case)
