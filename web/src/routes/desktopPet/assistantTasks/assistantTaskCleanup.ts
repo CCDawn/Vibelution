@@ -145,7 +145,11 @@ export function useAssistantTaskCleanup(options: {
       if (generation.current !== token || session.current !== sessionToken || !valid(initial.identity)) return;
       retryInput.current = resolved.sourceErrors?.length ? sourceInput.current : exactRetry;
       if (pendingTargets.current.length && !preview.items.some(item => item.status === "ready")) {
-        retryInput.current = async () => ({ scope: { ...cleanScope, targets: pendingTargets.current }, titles: resolved.titles });
+        retryInput.current = async () => ({
+          scope: { ...cleanScope, targets: pendingTargets.current },
+          titles: resolved.titles,
+          sourceErrors: resolved.sourceErrors,
+        });
       }
       setState({ ...prepared, phase: "review", preview });
     } catch (error) {

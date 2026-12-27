@@ -271,6 +271,27 @@ describe("assistant task cleanup preview confirmation", () => {
     expect(executeLauncherTaskCleanup.mock.calls[1][0].targets).toEqual([firstTargets[1]]);
   });
 
+  it("keeps a failed source retryable across a fully blocked batch and a successful final batch", async () => {
+    const hook = mount();
+    const tasks = Array.from({ length: 33 }, (_, index) => dispatchTask("failed", index));
+    const source = vi.fn(async () => ({ tasks, sourceErrors: [{ source: "team_run" as const, message: "offline" }] }));
+    previewLauncherTaskCleanup.mockImplementationOnce(async (scope: LauncherTaskCleanupScope) => previewFor(scope, true));
+
+    await act(async () => { await hook.open(source, true); });
+    expect(api!.state?.remainingCount).toBe(1);
+    await act(async () => { await api!.retry(); });
+    expect(source).toHaveBeenCalledTimes(1);
+    expect(api!.state?.sourceErrors).toEqual([{ source: "team_run", message: "offline" }]);
+    expect(api!.state?.scope.targets).toEqual([{ kind: "dispatch", projectId: "project-1", dispatchId: "dispatch-32" }]);
+    expect(executeLauncherTaskCleanup).not.toHaveBeenCalled();
+    await act(async () => { await api!.confirm(); });
+    await act(async () => { await api!.retry(); });
+    expect(source).toHaveBeenCalledTimes(2);
+    expect(api!.state?.scope.targets).toHaveLength(32);
+    expect(api!.state?.remainingCount).toBe(0);
+    expect(executeLauncherTaskCleanup).toHaveBeenCalledTimes(1);
+  });
+
   it("recollects a failed source on retry without repeating already deleted targets", async () => {
     const hook = mount();
     let reads = 0;
