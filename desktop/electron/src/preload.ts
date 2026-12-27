@@ -37,6 +37,7 @@ if (isLauncherControlWindow) {
 if (isLauncherAssistantWindow || isWorkbenchMainWindow || isLauncherControlWindow) {
   contextBridge.exposeInMainWorld("vibelutionLauncherTheme", createAssistantThemePreload(ipcRenderer));
   contextBridge.exposeInMainWorld("vibelutionLauncherAssistant", {
+    hostSupported: process.platform === "win32",
     invoke: (payload: unknown) => ipcRenderer.invoke(IPC_CHANNELS.assistantInvoke, payload),
     onSessionEvent: (listener: (envelope: unknown) => void) => {
       const wrapped = (_event: unknown, envelope: unknown) => listener(envelope);

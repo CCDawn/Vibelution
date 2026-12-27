@@ -174,6 +174,24 @@ describe("shared Launcher update topbar", () => {
     expect(api.restartLatestLauncher).not.toHaveBeenCalled();
   });
 
+  it("explains a platform limitation without inferring idle or weakening confirmation", async () => {
+    vi.stubGlobal("vibelutionLauncherAssistant", { hostSupported: false });
+    try {
+      api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "unknown",
+        activeWorkScopes: { workbench: 0, branches: 0, assistant: null } });
+      await mount();
+      await click("更新并重启");
+      const message = document.querySelector('[role="dialog"]')?.textContent;
+      expect(message).toContain("个人助理 仅支持 Windows");
+      expect(message).toContain("仍要重启");
+      expect(message).not.toContain("当前空闲");
+      await click("取消");
+      expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("distinguishes a busy assistant from exact task counts", async () => {
     api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkCount: 2,
       activeWorkState: "active", activeWorkScopes: { workbench: 1, branches: 0, assistant: 1 } });

@@ -1,3 +1,4 @@
+import { assistantHostUnsupported } from "./assistantPlatform";
 import { fetchJson } from "./client";
 import { launcherConversationApi } from "./launcherAssistant";
 import type {
@@ -272,7 +273,7 @@ export type AssistantHostRestartOutcome = {
  * launcher-owned host to restart there. */
 export function hasAssistantHostRestartBridge(): boolean {
   const bridge = (globalThis as { vibelutionLauncherAssistant?: { invoke?: unknown } }).vibelutionLauncherAssistant;
-  return typeof bridge?.invoke === "function";
+  return !assistantHostUnsupported() && typeof bridge?.invoke === "function";
 }
 
 /** Best-effort restart of the resident personal-assistant host. This is how a
@@ -289,6 +290,7 @@ export async function restartAssistantHost(
   reason: "config_apply" | "user_request" | "code_reload",
 ): Promise<AssistantHostRestartOutcome | null> {
   const bridge = (globalThis as { vibelutionLauncherAssistant?: { invoke?: (payload: unknown) => Promise<unknown> } }).vibelutionLauncherAssistant;
+  if (assistantHostUnsupported()) return null;
   if (typeof bridge?.invoke !== "function") return null;
   try {
     const result = await bridge.invoke({ operation: "restartHost", reason });

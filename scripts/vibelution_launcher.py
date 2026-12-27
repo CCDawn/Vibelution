@@ -49,6 +49,7 @@ if str(SUPERVISOR_ROOT) not in sys.path:
     sys.path.insert(0, str(SUPERVISOR_ROOT))
 
 from vibelution_storage import resolve_active_project_storage_paths
+from core.launcher.workbench_preflight import WorkbenchPreflightError, preflight_workbench
 
 try:
     from scripts.windowless_subprocess import (
@@ -2181,7 +2182,16 @@ def _print_workbench_window_outcome(state: dict) -> None:
     )
 
 
-def _start_backend(port: int, host: str, *, no_browser: bool, restart_from_release: str = "") -> dict:
+def _prepare_backend_python() -> dict[str, object]:
+    runtime = _select_background_python(_ensure_project_python_runtime())
+    preflight_workbench(PROJECT_ROOT, str(runtime["pythonExecutable"]))
+    return runtime
+
+
+def _start_backend(
+    port: int, host: str, *, no_browser: bool, restart_from_release: str = "",
+    prepared_python: dict[str, object] | None = None,
+) -> dict:
     """Always start a **fresh** workbench instance for this project.
 
     Previous project-owned process handles (backend + managed browser) are retired
@@ -2205,6 +2215,9 @@ def _start_backend(port: int, host: str, *, no_browser: bool, restart_from_relea
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     previous_state = _read_state()
     preferred_port = int(port or DEFAULT_PORT)
+    python_started = time.monotonic()
+    python_runtime = prepared_python or _prepare_backend_python()
+    python_ms = round((time.monotonic() - python_started) * 1000.0, 1)
     # 1) Retire previous instance by handle — never take over old PIDs.
     retired_handles = _retire_project_workbench_instance(previous_state, preferred_port)
     # 2) Bind port (foreign occupancy may auto-relocate; project occupancy is an error).
@@ -2212,7 +2225,7 @@ def _start_backend(port: int, host: str, *, no_browser: bool, restart_from_relea
     port = int(resolved_port)
     # Foreign occupancy is resolved by auto-binding another free port (multi-checkout safe).
     open_started = time.monotonic()
-    open_timings_ms: dict[str, float] = {}
+    open_timings_ms: dict[str, float] = {"pythonRuntimeEnsureMs": python_ms}
     identity_started = time.monotonic()
     source_identity = _runtime_source_identity()
     open_timings_ms["sourceIdentityMs"] = round((time.monotonic() - identity_started) * 1000.0, 1)
@@ -2228,9 +2241,6 @@ def _start_backend(port: int, host: str, *, no_browser: bool, restart_from_relea
     _sync_launcher_logs_to_scene_raw(Path(str(runtime_scene.get("runtimeSceneDir") or "")))
     stdout = BACKEND_STDOUT_PATH.open("ab")
     stderr = BACKEND_STDERR_PATH.open("ab")
-    python_started = time.monotonic()
-    python_runtime = _select_background_python(_ensure_project_python_runtime())
-    open_timings_ms["pythonRuntimeEnsureMs"] = round((time.monotonic() - python_started) * 1000.0, 1)
     python_command = str(python_runtime["pythonExecutable"])
     args = [
         python_command,
@@ -2727,12 +2737,13 @@ def main(argv: list[str] | None = None) -> int:
         if action == "restart":
             # restart == stop + fresh start (start itself also retires handles).
             restart_source_identity = _runtime_source_identity()
+            prepared_python = _prepare_backend_python()
             _ensure_frontend_build(restart_source_identity)
             _assert_runtime_source_identity(restart_source_identity)
             stopped = _stop_backend(operator_restart=not _is_internal_action(args.action))
             state = _start_backend(
                 args.port, args.host, no_browser=bool(args.no_browser),
-                restart_from_release=stopped.get("restartFromRelease", ""),
+                restart_from_release=stopped.get("restartFromRelease", ""), prepared_python=prepared_python,
             )
             print(
                 "Workbench restarted (fresh instance"
@@ -2746,6 +2757,10 @@ def main(argv: list[str] | None = None) -> int:
             "status belongs to the PS1 adapter scripts/vibelution_launcher.ps1"
             " / python -m core.runtime_manager.cli status)"
         )
+    except WorkbenchPreflightError as exc:
+        # No takeover occurred. Preserve the live instance's state and handles.
+        print(f"Launcher failed: {exc}", file=sys.stderr)
+        return 1
     except Exception as exc:
         state = _read_state()
         _write_state(

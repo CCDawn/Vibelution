@@ -210,6 +210,7 @@ import {
   providerWizardReducer,
   type ProviderWizardState,
 } from "./configProviderLogic";
+import { assistantHostUnsupported } from "../api/assistantPlatform";
 import styles from "./ConfigRoute.styles";
 
 const CONFIG_SETTINGS_LAYOUT_ID = WORKBENCH_LAYOUT_IDS.configSettings;
@@ -450,7 +451,8 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     ? copy.addingChatGPTModels
     : "");
   const modelConnectionTitle = copy.connectionTitle;
-  const modelConnectionSavedNotice = copy.connectionSavedNotice;
+  const unsupportedHost = assistantHostUnsupported();
+  const modelConnectionSavedNotice = unsupportedHost ? copy.providerSettingsSaved : copy.connectionSavedNotice;
   const requestedSectionId = String(searchParams.get("section") || "").trim();
   const requestedPageId = String(searchParams.get("page") || "").trim();
   const requestedFocusSectionId = String(searchParams.get("focus") || "").trim();
@@ -1976,6 +1978,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     <div
       className={`${styles.page} ${isSectionVisible("models") ? styles.modelPage : ""}`}
       data-vui-recipe="config-settings-workbench"
+      data-launcher-model-connection={modelConnectionOnly || undefined}
       data-vui-layout-id={modelConnectionOnly ? undefined : CONFIG_SETTINGS_LAYOUT_ID}
       data-vui-domain-recipe="config-settings"
       data-vui-page="workspace"
@@ -2134,10 +2137,12 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
         main={(
       <VSettingsFormPage
         ariaLabel={modelConnectionOnly ? modelConnectionTitle : activePage?.title ?? copy.pageTitle}
-        className={`${styles.content} ${isSectionVisible("models") ? styles.modelContent : ""}`}
+        className={`${styles.content} ${isSectionVisible("models") && !modelConnectionOnly ? styles.modelContent : ""}`}
         data-vui-region="config-settings-main"
         headerClassName={`${styles.configHeader} ${isSectionVisible("models") ? styles.modelHeader : ""}`}
-        bodyClassName="!gap-0 !overflow-hidden !content-stretch"
+        bodyClassName={modelConnectionOnly
+          ? "!gap-0 !content-stretch overflow-x-hidden max-[720px]:auto-rows-max max-[720px]:!content-start"
+          : "!gap-0 !overflow-hidden !content-stretch"}
         title={modelConnectionOnly ? modelConnectionTitle : isSectionVisible("models") ? MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].title : showingSettingsIndex ? (currentLanguage === "zh" ? "功能分类" : "Categories") : activePage?.title ?? copy.pageTitle}
         meta={showingSettingsIndex || isSectionVisible("models") ? undefined : configSettingsPageDescription(activePage, currentLanguage)}
         actions={
@@ -2194,7 +2199,18 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
           sections={workspaceSections} language={currentLanguage} onNavigate={handleNavigateSettings}
         /> : null}
 
-        {modelConnectionOnly ? <AssistantModelConnectionGuide
+        {modelConnectionOnly && unsupportedHost ? (
+          <VSurface as="section" className={styles.setupGuide} padding="none">
+            <div className={styles.setupStepDetail}>
+              <span>{copy.assistantPlatformNotice}</span>
+              {!assistantProviderReady && !providerConnecting ? (
+                <VButton variant="primary" isDisabled={Boolean(busyAction)} onPress={startAssistantProviderSetup}>
+                  {copy.assistantGuideStartSetup}
+                </VButton>
+              ) : null}
+            </div>
+          </VSurface>
+        ) : modelConnectionOnly ? <AssistantModelConnectionGuide
           copy={copy}
           providerReady={assistantProviderReady}
           saveConfirmed={assistantSaveConfirmed}

@@ -4618,7 +4618,8 @@ function localQuitActiveWorkStatus(): ActiveWorkStatus {
 
 async function confirmDesktopShellExit(
   decision: Extract<ShutdownDecision, { allowed: false }>,
-  activeWork: ActiveWorkStatus | null
+  activeWork: ActiveWorkStatus | null,
+  unavailableScopes: string[]
 ): Promise<boolean> {
   const count = activeWork?.count ?? activeWork?.items?.length ?? 0;
   const options = {
@@ -4626,7 +4627,9 @@ async function confirmDesktopShellExit(
     title: "退出 Vibelution",
     message: decision.reason === "active_work_running"
       ? `${count > 0 ? `还有 ${count} 项任务正在进行` : "有任务正在进行"}，是否保存进度并退出？`
-      : "暂时无法读取完整任务状态，是否保存记录并退出？",
+      : unavailableScopes.length
+        ? `${unavailableScopes.join("；")}。是否保存记录并退出？`
+        : "无法核实工作台任务状态，是否保存记录并退出？",
     detail: "退出会停止正在运行的任务，已有记录会保留。",
     buttons: ["取消", "保存并退出"],
     defaultId: 0,
@@ -4649,6 +4652,19 @@ async function requestDesktopShellExit(
     const quitStartedAt = Date.now();
     let confirmationMs = 0;
     let observedActiveWork: ActiveWorkStatus | null = null;
+    const unavailableScopes: string[] = [];
+    const observeQuitWork = async (workspace: ActiveWorkStatus) => {
+      const assistant = await residentAssistantActiveWork();
+      unavailableScopes.length = 0;
+      if (workspace.state === "unknown" || workspace.state === "unobservable") {
+        unavailableScopes.push("无法核实工作台任务状态");
+      }
+      if (assistant.state === "unknown" || assistant.state === "unobservable") {
+        unavailableScopes.push(process.platform === "win32" ? "无法核实个人助理状态" : "个人助理仅支持 Windows，无法核实其状态");
+      }
+      observedActiveWork = combineAssistantActiveWork(workspace, assistant);
+      return observedActiveWork;
+    };
     return await executeShutdownAuthorizationBoundary({
       authorize: async () => {
         const probeDeadline = createDesktopShellExitDeadline(DESKTOP_QUIT_TOTAL_BUDGET_MS);
@@ -4679,12 +4695,10 @@ async function requestDesktopShellExit(
                 probe: () => probeQuitActiveWork(false),
                 recoverAndRetry: () => probeQuitActiveWork(true)
               });
-              observedActiveWork = combineAssistantActiveWork(workspace, await residentAssistantActiveWork());
-              return observedActiveWork;
+              return observeQuitWork(workspace);
             },
             localActiveWorkStatus: async () => {
-              observedActiveWork = combineAssistantActiveWork(localQuitActiveWorkStatus(), await residentAssistantActiveWork());
-              return observedActiveWork;
+              return observeQuitWork(localQuitActiveWorkStatus());
             },
             onDegradedObservationAllow: (detail) => {
               void recordDesktopExitEvent(probeDeadline, {
@@ -4703,7 +4717,7 @@ async function requestDesktopShellExit(
       },
       confirmStopActiveWork: operatorRequested ? async (decision) => {
         const startedAt = Date.now();
-        try { return await confirmDesktopShellExit(decision, observedActiveWork); }
+        try { return await confirmDesktopShellExit(decision, observedActiveWork, unavailableScopes); }
         finally { confirmationMs = Math.max(0, Date.now() - startedAt); }
       } : undefined,
       onDenied: (decision) => {
