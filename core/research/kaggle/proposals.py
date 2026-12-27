@@ -6,6 +6,9 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import TypeVar
+
+from pydantic import BaseModel
 
 from core.research.autonomy.decisions import Decision
 from scripts.windowless_subprocess import no_window_subprocess_kwargs
@@ -23,12 +26,22 @@ class ModelUnavailable(RuntimeError):
     """No model result can be safely applied."""
 
 
+T = TypeVar("T", bound=BaseModel)
+
+
 def propose(evidence: dict) -> tuple[Decision, dict]:
-    prompt = _INSTRUCTIONS + json.dumps(evidence, ensure_ascii=False, allow_nan=False)
+    return structured(_INSTRUCTIONS, evidence, Decision)
+
+
+def structured(
+    instructions: str, evidence: dict, schema_type: type[T]
+) -> tuple[T, dict]:
+    """Use a fixed application schema, with tools disabled and no project context."""
+    prompt = instructions + json.dumps(evidence, ensure_ascii=False, allow_nan=False)
     with tempfile.TemporaryDirectory(prefix="kg-decision-") as tmp:
         path = Path(tmp)
         schema = path / "schema.json"
-        schema.write_text(json.dumps(Decision.model_json_schema()), encoding="utf-8")
+        schema.write_text(json.dumps(schema_type.model_json_schema()), encoding="utf-8")
         args = [
             "codex",
             "exec",
@@ -84,7 +97,7 @@ def propose(evidence: dict) -> tuple[Decision, dict]:
             answer = (path / "answer.json").read_bytes()
             if not usage or len(answer) > 128 * 1024:
                 raise ModelUnavailable("模型回执缺失或超限")
-            return Decision.model_validate_json(answer), {
+            return schema_type.model_validate_json(answer), {
                 k: int(usage[k]) for k in ("input_tokens", "output_tokens")
             }
         except (

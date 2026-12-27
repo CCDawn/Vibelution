@@ -49,3 +49,41 @@
 [评分程序 v20](https://www.kaggle.com/code/metric/squares-in-squares) 对应的题集为 1 至 1000。唯一数据文件是格式示例，快照保存文件清单和全部题号。评测用分离轴检查重叠，接近接触时用原始十进制复核，仍有歧义则拒绝。局部严格检查还要求行号集合连续、文件非空、表头顺序固定、数值指数绝对值不超过 300。整题省略时按网格计分，已填题非法时整份候选拒绝。结果的 `sides[n-1]` 为空表示第 n 题按网格补分。
 
 在工作树运行 `python -m pytest tests/test_kaggle_campaigns.py tests/test_kaggle_squares.py -q` 可离线复验。真实候选另以同一份 CSV 的摘要、v20 代码摘要、逐题边长和有效状态进行核对，总分绝对误差上限为 1e-8。正式参赛需独立核对最新规则和账户授权。
+
+## P5 离线策略对照
+
+这是独立的科研命令行入口，运行在 Linux 的独立前台进程，需要当前平台的 NumPy 与结构化 Codex CLI。命令不会代为接受赛规或向比赛提交。工作台上的模拟回分逻辑保持原样。
+
+### 从比赛链接启动
+
+已报名的账号由只读端确认，选择本机或既有笔记本账号。使用与现有研究项目隔离的私有目录。每个输出目录对应一次明确的预算，重复使用同一目录只恢复原研究。
+
+```bash
+umask 077
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+export VIBELUTION_KAGGLE_READER=laptop
+python -m core.research.kaggle.study_link \
+  https://www.kaggle.com/competitions/playground-series-s6e12 --output "$RUN"
+python -m core.research.kaggle.study_watch "$RUN/official"
+```
+
+运行前将 `RUN` 设为新的绝对路径，选择允许的单个 CPU。只读端二次核验该账号的报名状态，仅请求官方 train.csv。程序核对压缩包清单与字节数，保存原始快照和训练集摘要。再次执行使用已冻结的输入。未报名、数据版本异常或评测依据缺失时停止。账号信息、训练样本和原始页面不发给决策模型。运行目录包含受限数据、逐行预测和赛规文本，应限制访问，不放进版本库。
+
+### 公开原始数据对照
+
+[数据说明](https://www.kaggle.com/competitions/playground-series-s6e12/data) 指向 [公开原始数据 v3](https://www.kaggle.com/datasets/uditjain13/employee-attrition-and-hr-analytics-2026)。该表与正式训练集的分布有差异。reference 只接受冻结的原始 CSV 摘要。下例中的 snapshot 是读取端输出的 Snapshot JSON，必须保留完整的评分与规则页面。官方路径和公开数据路径分别使用独立的目录，不共用结论。
+
+```bash
+python -m core.research.kaggle.study --source reference \
+  --snapshot "$RUN/inputs/reference.json" --train "$RUN/inputs/reference.csv" \
+  --output "$RUN/reference"
+python -m core.research.kaggle.study_watch "$RUN/reference"
+```
+
+### 实验和成本口径
+
+- 每个种子按相同特征行分组，分层留出约 20% 做最终复核，余下分为固定三折。ID 不入模，填补、尺度、类别和分箱仅拟合当折训练子集。确认集只在九组选择全部锁定后评分。标签用于分层、拟合和本地评价。决策只收到本组的开发集统计和允许的选项。
+- 同一数值逻辑回归基线，第一轮都加类别独热编码。单路线限于线性正则化，固定组再依次测试二次项和分箱，自适应组由模型选择剩余未测方案。三组统一枚举已测模型的等权两两组合，开发集折外 AUC 最大者进入复核，同分保留先到者。ROC AUC 用平均秩与正负样本对计数交叉核验。确认分按冻结选择如实报告，低于基线也保留。线上指标及提交决策不受影响。
+- 每组每次最多三轮候选和两次模型推理，共九次试验。每次作业累计限 900 秒、420 CPU 秒，外部推理单次超时 180 秒。主进程计时器限制 CPU，结束时计入已完成子进程 CPU。模型按 CLI 回执记录输入和输出 token，不推断计费。报告中的达标耗时指折外 AUC 首次超过基线至少 0.001 的累计操作耗时，未达标为 null。CPU 与墙钟不含共享读表、等待其他组复核和独立审计开销。跨组轮换运行顺序，三次配对仅供初筛。
+- `protocol.json` 固定输入、程序、模型入口、验证和预算。`report.json` 中的 results 包含候选、理由、成本和证据。pairedAdaptiveMinus 是自适应组减对应组的最终复核分。不得用一次最优值代替三次配对。评测版本变更须另开目录，旧版结果仍绑定原协议。
+- 每步先保存 request，再单次写入 receipt，最后以 settled 确认。存在回执可恢复结算，无回执的在途记录保留原进程号与作业编号并停止，禁止按超时自动重做。中途失败保留 failure，不能据此追加预算。离线观察每五分钟检查休眠状态、提交计数、预算、作业归属和预测摘要，在同级的 `*-observation.json` 保存时间戳。间隔超过十分钟记中断，累计未满 24 小时不得记通过。这仅覆盖运行完成后的休眠可靠性，不能证明全天持续推理或真实对外提交安全。
