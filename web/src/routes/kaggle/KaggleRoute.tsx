@@ -10,11 +10,7 @@ import { listTeamResearchProjects } from "../../api/researchProjectAgentTasks";
 import { listTeams } from "../../api/teams";
 import { VButton, VDenseOpsPage, VInput, VMetricChip, VPanel, VStatusChip, VStringSelect } from "../../components/vui";
 import { useShellI18n } from "../../i18n/useShellI18n";
-
-const panel = "grid min-w-0 content-start gap-3 p-4 text-vui-sm text-vui-fg-primary";
-const note = "text-vui-fg-secondary leading-relaxed [overflow-wrap:anywhere]";
-const row = "flex min-w-0 flex-wrap items-center gap-2";
-const title = "m-0 text-vui-sm font-semibold";
+import styles from "./KaggleRoute.styles";
 
 const reasons: Record<string, [string, string]> = {
   budget_exhausted: ["已达到本次授权上限。", "Run budget reached."],
@@ -31,22 +27,22 @@ function TrialRow({ trial, zh }: { trial: Trial; zh: boolean }) {
   const labels = zh ? {gain:"改善",flat:"持平",loss:"退步",failed:"作业失败"} :
     {gain:"Improved",flat:"Unchanged",loss:"Worse",failed:"Failed"};
   return (
-    <VPanel ariaLabel={d.question} className={panel}>
-      <div className={row}>
+    <VPanel ariaLabel={d.question} className={styles.panel}>
+      <div className={styles.row}>
         <VStatusChip tone={trial.outcome === "gain" ? "success" : trial.failure ? "warning" : "neutral"}>
           {zh ? "第 " + trial.round + " 轮" : "Round " + trial.round}
           {" · "}{trial.outcome ? labels[trial.outcome] : trial.jobId ? (zh ? "计算中" : "Solving") : (zh ? "已计划" : "Planned")}
         </VStatusChip>
-        {trial.score != null && <strong className="tabular-nums">{trial.score.toFixed(12)}</strong>}
-        {trial.delta != null && <span className={note}>Δ {trial.delta.toPrecision(5)}</span>}
+        {trial.score != null && <strong className={styles.score}>{trial.score.toFixed(12)}</strong>}
+        {trial.delta != null && <span className={styles.note}>Δ {trial.delta.toPrecision(5)}</span>}
         {trial.failure && <span role="status">{trial.failure}</span>}
       </div>
-      <h3 className={title}>{d.question}</h3>
-      <p className={note}>{d.observation}</p>
-      <p className={note}>{d.mechanism}</p>
-      <details className={note}>
-        <summary className="cursor-pointer font-medium">{zh ? "比较依据与后续行动" : "Evidence and next actions"}</summary>
-        <div className="mt-2 grid gap-2">
+      <h3 className={styles.title}>{d.question}</h3>
+      <p className={styles.note}>{d.observation}</p>
+      <p className={styles.note}>{d.mechanism}</p>
+      <details className={styles.note}>
+        <summary className={styles.summary}>{zh ? "比较依据与后续行动" : "Evidence and next actions"}</summary>
+        <div className={styles.evidence}>
           <p>{d.alternatives.join(" / ")}</p><p>{d.reason}</p><p>{d.change}</p>
           <p>{d.prediction} · {d.falsifier}</p>
           {trial.changedCount != null && <p>{zh ? "边长变化题数" : "Changed puzzles"} · {trial.changedCount}</p>}
@@ -91,26 +87,26 @@ function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) {
   const budget = s?.budget;
   const rows = s ? [...s.history, ...(s.pending ? [s.pending] : [])].reverse() : [];
   return <>
-    <VPanel ariaLabel={item.snapshot.slug} className={panel}>
-      <div className={row}>
-        <h2 className={title}>{item.snapshot.slug}</h2>
+    <VPanel ariaLabel={item.snapshot.slug} className={styles.panel}>
+      <div className={styles.row}>
+        <h2 className={styles.title}>{item.snapshot.slug}</h2>
         {s && <VStatusChip tone={s.status==="blocked"?"warning":"neutral"}>{labels[s.status]}</VStatusChip>}
         {s?.thinking && s.status === "running" && <span role="status">{zh ? "AI 正在分析实验依据" : "Reviewing the evidence"}</span>}
       </div>
-      <div className={row}>
+      <div className={styles.row}>
         <VMetricChip label={zh ? "起始分数" : "Baseline"} value={(s?.baseline?.score ?? item.latest?.score)?.toFixed(12) ?? "—"} />
         <VMetricChip label={zh ? "本地最低分" : "Local best"} value={s?.best?.score.toFixed(12) ?? "—"} />
         <VMetricChip label={zh ? "已评测" : "Evaluated"} value={(s?.history.length ?? 0) + " / " + (budget?.rounds ?? 3)} />
         <VMetricChip label={zh ? "模型调用" : "Model calls"} value={(budget?.calls ?? 0) + " / " + (budget?.maxCalls ?? 4)} />
         {budget && <VMetricChip label={zh ? "已记录 CPU" : "Measured CPU"} value={(budget.cpuNs/1e9).toFixed(2)+" s"} />}
       </div>
-      <p className={note}>{zh ? "分数越低越好。每次授权 3 轮，最多 4 次 Codex 调用，每轮最多 30 秒求解。只运行本地实验，不向 Kaggle 提交。" :
+      <p className={styles.note}>{zh ? "分数越低越好。每次授权 3 轮，最多 4 次 Codex 调用，每轮最多 30 秒求解。只运行本地实验，不向 Kaggle 提交。" :
         "Lower is better. Each run allows 3 trials, up to 4 Codex calls and 30 solver seconds per trial. Local only. No submissions."}</p>
-      {!item.latest && !s?.baseline && <p className={note}>{zh ? "暂无候选，将从网格基线起步。" : "A grid baseline will be used."}</p>}
+      {!item.latest && !s?.baseline && <p className={styles.note}>{zh ? "暂无候选，将从网格基线起步。" : "A grid baseline will be used."}</p>}
       {!item.localScoring && <p role="alert">{zh ? "当前比赛或评分版本不支持本地实验。" : "Unsupported competition or scoring version."}</p>}
-      {s?.reason && <p className={note}>{s.stopDecision?.reason ?? reasons[s.reason]?.[zh ? 0 : 1] ?? s.reason}</p>}
+      {s?.reason && <p className={styles.note}>{s.stopDecision?.reason ?? reasons[s.reason]?.[zh ? 0 : 1] ?? s.reason}</p>}
       {(mutation.isError || query.isError) && <p role="alert">{zh ? "无法更新课题，请核对权限或刷新状态。" : "Check permissions or refresh."}</p>}
-      <div className={row}>
+      <div className={styles.row}>
         {s && ["idle","completed","stopped"].includes(s.status) && <VButton variant="primary" icon={<Play size={15}/>} isDisabled={!item.localScoring || busy}
           onPress={()=>mutation.mutate("start")}>{zh ? "开始 3 轮实验" : "Start 3 trials"}</VButton>}
         {s?.status==="running" && <VButton icon={<Pause size={15}/>} isDisabled={busy} onPress={()=>mutation.mutate("pause")}>{zh ? "暂停" : "Pause"}</VButton>}
@@ -144,10 +140,10 @@ export function KaggleRoute() {
     },
   });
   return <VDenseOpsPage ariaLabel="Kaggle" eyebrow="Kaggle" title={zh ? "自主科研" : "Autonomous research"}
-      meta={project?.name ?? (zh ? "选择科研团队" : "Select a research team")} bodyClassName="min-h-0 overflow-y-auto">
-    <div className="mx-auto grid w-full max-w-5xl min-w-0 content-start gap-3 p-3">
-      <VPanel ariaLabel={zh ? "比赛入口" : "Competition"} className={panel}>
-        <div className="grid min-w-0 gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,2.6fr)_auto]">
+      meta={project?.name ?? (zh ? "选择科研团队" : "Select a research team")} bodyClassName={styles.body}>
+    <div className={styles.content}>
+      <VPanel ariaLabel={zh ? "比赛入口" : "Competition"} className={styles.panel}>
+        <div className={styles.entry}>
           <VStringSelect ariaLabel={zh ? "团队" : "Team"} value={teamId} isDisabled={open.isPending}
             options={(teams.data?.teams ?? []).map(t=>({value:t.teamId,label:t.name}))} onValueChange={value=>setParams({teamId:value})}/>
           <VInput aria-label={zh ? "比赛链接" : "Competition URL"} placeholder={campaign.data?.snapshot.url || "https://www.kaggle.com/competitions/…"}
@@ -155,7 +151,7 @@ export function KaggleRoute() {
           <VButton onPress={()=>open.mutate()} isDisabled={!project || !url.trim() || open.isPending}>{zh ? "打开课题" : "Open competition"}</VButton>
         </div>
         {(open.isError || campaign.isError || projects.isError || teams.isError) && <p role="alert">{zh ? "请检查比赛链接、团队和项目权限。" : "Check the URL and project access."}</p>}
-        {teams.data && !project && !projects.isLoading && <p className={note}>{zh ? "请先在团队中选择科研项目。" : "Select a research project in Teams first."}</p>}
+        {teams.data && !project && !projects.isLoading && <p className={styles.note}>{zh ? "请先在团队中选择科研项目。" : "Select a research project in Teams first."}</p>}
         {(open.isPending || campaign.isFetching) && <p role="status">{zh ? "正在读取比赛资料…" : "Reading competition…"}</p>}
       </VPanel>
       {campaign.data && <CampaignPanel key={campaign.data.campaignId} item={campaign.data} zh={zh} />}
