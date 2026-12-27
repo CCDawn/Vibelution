@@ -207,7 +207,13 @@ def refresh(team: str, project: str, campaign: str, snapshot_id: str) -> Campaig
 
 
 def score_candidate(
-    team: str, project: str, campaign: str, snapshot_id: str, data: bytes
+    team: str,
+    project: str,
+    campaign: str,
+    snapshot_id: str,
+    data: bytes,
+    *,
+    only_if_empty: bool = False,
 ) -> Report:
     root = _root(team, project, campaign)
     with inter_process_lock(root / "update", timeout_s=65):
@@ -215,6 +221,8 @@ def score_candidate(
         _expect(view, snapshot_id)
         if not view.localScoring:
             raise CampaignConflict("当前比赛或评分版本尚未支持本地评分")
+        if only_if_empty and view.latest:
+            return view.latest
         if (
             view.latest
             and view.latest.evaluator == squares.EVALUATOR

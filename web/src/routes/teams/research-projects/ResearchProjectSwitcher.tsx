@@ -249,6 +249,8 @@ export function ResearchProjectSwitcher({
         >
           {lang === "zh" ? "新建项目" : "New project"}
         </VButton>
+        {activeProject && <VRouteLinkButton variant="secondary" density="compact"
+          to={"/kaggle?teamId=" + encodeURIComponent(teamId)}>Kaggle</VRouteLinkButton>}
         {variant === "hero" && primaryActionHref && primaryActionLabel ? (
           <VRouteLinkButton
             className={styles.primaryAction}

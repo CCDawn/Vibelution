@@ -1,8 +1,9 @@
-"""Kaggle campaign API. Only local CSV evaluation is supported."""
+"""Local Kaggle experiments. Account writes and uploaded code are not supported."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
+from typing import Literal
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -10,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from core.research.kaggle.squares import MAX_BYTES
 from core.web.services.team_service import TeamNotFoundError
-from core.web.services.team_workflow.kaggle import campaigns
+from core.web.services.team_workflow.kaggle import campaigns, control
 from core.web.services.team_workflow.research_projects import (
     ResearchProjectNotFoundError,
 )
@@ -116,4 +117,36 @@ async def kaggle_score_candidate(
             campaign_id,
             snapshotId,
             bytes(data),
+        )
+
+
+class KaggleResearchCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    teamId: str = Field(min_length=1, max_length=160)
+    researchProjectId: str = Field(min_length=1, max_length=160)
+    snapshotId: str = Field(pattern="^[a-f0-9]{64}$")
+    action: Literal["start", "pause", "resume", "stop"]
+    expectedRevision: int = Field(ge=0)
+    key: str = Field(min_length=1, max_length=128)
+
+
+@router.get(_PATH + "/{campaign_id}/research")
+def kaggle_research(
+    request: Request, campaign_id: str, teamId: str, researchProjectId: str
+):
+    with _authorized(request):
+        return control.get(teamId, researchProjectId, campaign_id)
+
+
+@router.post(_PATH + "/{campaign_id}/commands")
+def kaggle_command(request: Request, campaign_id: str, payload: KaggleResearchCommand):
+    with _authorized(request):
+        return control.command(
+            payload.teamId,
+            payload.researchProjectId,
+            campaign_id,
+            payload.action,
+            payload.expectedRevision,
+            payload.key,
+            payload.snapshotId,
         )

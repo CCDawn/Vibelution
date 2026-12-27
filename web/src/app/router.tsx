@@ -14,6 +14,7 @@ import { postBrowserTelemetry } from "./browserTelemetry";
 import { createReloadGracePromise, recoverFromDynamicImportFetchError } from "./routeChunkRecovery";
 
 const AgentsRoute = lazyRoute(loadAgentsRouteChunk);
+const KaggleRoute = lazyRoute(() => import("../routes/kaggle/KaggleRoute").then((module) => ({ default: module.KaggleRoute })));
 // The folder must not be named `aux` — AUX is a reserved device name on
 // Windows and git cannot index files under it.
 const AuxConversationsRoute = lazyRoute(() => import("../routes/auxConversations/AuxConversationsRoute").then((module) => ({ default: module.AuxConversationsRoute })));
@@ -288,6 +289,7 @@ export const router = createBrowserRouter([
       { path: "memory/cleanup", ...guardedLazyElement(<MemoryRoute forcedView="cleanup" />, "workbench", "memory-ops") },
       { path: "memory/graph", ...guardedLazyElement(<MemoryRoute forcedView="graph" />, "workbench", "memory-graph") },
       { path: "teams", ...guardedLazyElement(<TeamsRoute />, "workbench", "teams") },
+      { path: "kaggle", ...guardedLazyElement(<KaggleRoute />) },
       { path: "kernel", ...guardedLazyElement(<KernelTaskCenterRoute />, "workbench", "kernel") },
       { path: "aux", ...guardedLazyElement(<AuxConversationsRoute />, "workbench", "aux") },
       { path: "git", ...guardedLazyElement(<GitRoute />, "workbench", "git") },

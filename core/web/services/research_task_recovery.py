@@ -555,8 +555,18 @@ def reconcile_registered_research_tasks_once(
 async def run_research_task_recovery(
     *, startup_jobs: Any, session_recovery: Any, interval_seconds: float = 30.0,
 ) -> None:
-    """Lifespan-owned startup repair and periodic compensation; no subprocesses."""
+    """Reattach authorized competition controllers once, then reconcile task records."""
     await asyncio.shield(session_recovery)
+    if not startup_jobs.should_stop():
+        try:
+            from .team_workflow.kaggle.control import recover_active
+
+            await startup_jobs.run_sync(
+                "kaggle-controller-recovery", recover_active,
+                teams_root=_research_task_store_scan_root(), should_stop=startup_jobs.should_stop,
+            )
+        except (OSError, RuntimeError, ValueError, ImportError) as exc:
+            logger.warning("Kaggle recovery unavailable (%s).", type(exc).__name__)
     iteration = 0
     while not startup_jobs.should_stop():
         try:

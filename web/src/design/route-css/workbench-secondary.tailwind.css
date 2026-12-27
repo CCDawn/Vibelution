@@ -36,6 +36,7 @@
 @source "../../routes/PetRoute.styles.ts";
 @source "../../routes/ResetRoute.tsx";
 @source "../../routes/ResetRoute.styles.ts";
+@source "../../routes/kaggle/KaggleRoute.tsx";
 @source "../../routes/SupervisedReviewRoute.tsx";
 @source "../../routes/SupervisedReviewRoute.styles.ts";
 @source "../../routes/Supervised*.tsx";
