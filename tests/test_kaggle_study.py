@@ -331,3 +331,57 @@ def test_reader_checks_account_again_and_only_fetches_training(tmp_path):
     entry.user_has_entered = True
     assert study_download.training_file(api) == path.read_bytes()
     assert calls == [(snap.slug, "train.csv")]
+
+
+def test_audit_pair_counts_include_ties_without_dense_matrix():
+    from core.research.kaggle import study_audit
+
+    y = np.array([0, 1, 0, 1])
+    assert study_audit.concordance(y, np.array([0.0, 0.5, 0.5, 1.0])) == 0.875
+    assert (
+        study_audit.concordance(np.tile(y, 40000), np.tile([0.0, 0.5, 0.5, 1.0], 40000))
+        == 0.875
+    )
+    with pytest.raises(ValueError):
+        study_audit.concordance(y, np.array([0.0, 1.0, np.nan, 0.0]))
+
+
+def test_audit_is_read_only_and_rejects_drift(tmp_path, monkeypatch):
+    from core.research.kaggle import study_audit
+
+    path, snap = fixture(tmp_path)
+    frame = data.load(path, snap, "official")
+    folder = tmp_path / "result"
+    report = study.run(frame, snap, "official", folder, choose=choose, model="test")
+    frozen = study_watch.inspect(folder)
+    original = data.predict
+    monkeypatch.setattr(
+        study, "run", lambda *_: pytest.fail("must not launch another study")
+    )
+    result = study_audit.audit(folder, frame, snap, workers=2)
+    assert len(result["rows"]) == 9 and result["frozen"] == frozen
+    assert {(r["seed"], r["arm"], r["final"]) for r in result["rows"]} == {
+        (r["seed"], r["arm"], r["final"]) for r in report["results"]
+    }
+    assert study_watch.inspect(folder) == frozen
+    with pytest.raises(ValueError, match="协议"):
+        study_audit.audit(folder, frame, snap.model_copy(update={"numAllowedNow": 2}))
+    monkeypatch.setattr(data, "predict", lambda *a, **kw: original(*a, **kw) * 0)
+    with pytest.raises(ValueError, match="预测"):
+        study_audit.audit(folder, frame, snap)
+    monkeypatch.setattr(data, "predict", original)
+    row = report["results"][0]
+    row["cost"]["input_tokens"] += 1
+    study_store.write(folder / "report.json", report)
+    with pytest.raises(ValueError, match="成本"):
+        study_audit.audit(folder, frame, snap)
+    row["cost"]["input_tokens"] -= 1
+    row["decisions"][0]["choice"]["route"] = "unknown"
+    study_store.write(folder / "report.json", report)
+    with pytest.raises(ValueError, match="决策"):
+        study_audit.audit(folder, frame, snap)
+    row["decisions"][0]["choice"]["route"] = row["history"][2]["route"]
+    report["results"][0]["history"][0]["auc"] = 1.0
+    study_store.write(folder / "report.json", report)
+    with pytest.raises(ValueError, match="得分"):
+        study_audit.audit(folder, frame, snap)
