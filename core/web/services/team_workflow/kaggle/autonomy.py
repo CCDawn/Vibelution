@@ -16,7 +16,7 @@ from core.web.services.research_ledger_service import ResearchLedgerError
 
 from ..research_runtime.operator_authorization import require_server_operator
 from ..storage_durability import inter_process_lock
-from . import campaigns, trials
+from . import campaigns, submission_store, trials
 
 _TERMINAL = {"completed", "stopped"}
 
@@ -270,6 +270,9 @@ class Research:
             "declined": s["declined"],
             "validation": s["validation"],
         }
+        receipt = submission_store.feedback(self.q, s["scoringKey"])
+        if receipt:
+            data["officialFeedback"] = receipt
         data = json.loads(json.dumps(data))
         return {"id": sha256_hex({"run": s["runId"], "evidence": data}), **data}
 
@@ -286,6 +289,11 @@ class Research:
         ):
             return self._halt(s, "plateau")
         evidence = self._evidence(s)
+        if (
+            evidence.get("officialFeedback", {}).get("comparison")
+            == "outside_tolerance"
+        ):
+            return self._halt(s, "score_discrepancy", blocked=True)
         b["calls"] += 1
         s["reservation"] = evidence
         self._save(s, "model_reserved")
@@ -364,7 +372,10 @@ class Research:
         b["reservedSeconds"] = 0
         b["cpuNs"] += assessment["cpuNs"] or 0
         b["unknownCpuJobs"] += int(assessment["cpuNs"] is None)
-        if assessment["outcome"] == "gain":
+        feedback = submission_store.feedback(self.q, s["scoringKey"])
+        if feedback and feedback["comparison"] == "outside_tolerance":
+            trial["promotionBlocked"] = True
+        elif assessment["outcome"] == "gain":
             s["best"] = {k: trial[k] for k in ("jobId", "score", "csvSha256")}
         if assessment["outcome"] != "failed":
             s["validation"] = trial["decision"]["validation"]

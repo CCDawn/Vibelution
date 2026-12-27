@@ -12,7 +12,7 @@ import httpx
 
 from scripts.windowless_subprocess import no_window_subprocess_kwargs
 
-from .competition import Snapshot, parse_snapshot
+from .competition import SUPPORTED, Snapshot, parse_snapshot
 from .squares import SLUG
 
 # Use the named competition option. The positional slug in "pages list" is
@@ -26,10 +26,14 @@ _READS = {
 _METRIC_API = "https://www.kaggle.com/api/v1/kernels/pull/metric/" + SLUG
 
 
-def read_cli(profile: str, operation: str) -> dict | list | None:
-    if operation not in _READS:
+def read_cli(profile: str, operation: str, slug: str = SLUG) -> dict | list | None:
+    if operation not in _READS or slug not in SUPPORTED:
         raise ValueError("未支持的读取操作")
-    command = ["kaggle", "competitions", *_READS[operation]]
+    command = [
+        "kaggle",
+        "competitions",
+        *(slug if item == SLUG else item for item in _READS[operation]),
+    ]
     if profile == "laptop":
         # This profile is selected by the operator, never by the API caller.
         command = [
@@ -92,10 +96,11 @@ def read_metric() -> dict | None:
 
 
 def fetch_snapshot(slug: str) -> Snapshot:
-    if slug != SLUG:
+    if slug not in SUPPORTED:
         return parse_snapshot(slug, {})
     profile = os.environ.get("VIBELUTION_KAGGLE_READER", "local")
     with ThreadPoolExecutor(max_workers=5) as pool:
-        jobs = {op: pool.submit(read_cli, profile, op) for op in _READS}
-        jobs["metric"] = pool.submit(read_metric)
+        jobs = {op: pool.submit(read_cli, profile, op, slug) for op in _READS}
+        if slug == SLUG:
+            jobs["metric"] = pool.submit(read_metric)
         return parse_snapshot(slug, {name: job.result() for name, job in jobs.items()})

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchJson } from "./client";
-import { openCompetition, readResearch, researchCommand, type Competition } from "./kaggle";
+import { filingCommand, openCompetition, readResearch, researchCommand, type Competition, type Filing } from "./kaggle";
 
 vi.mock("./client", () => ({ fetchJson: vi.fn() }));
 
@@ -16,6 +16,16 @@ const item: Competition = {
 
 describe("Kaggle campaign client", () => {
   beforeEach(() => { vi.mocked(fetchJson).mockReset(); });
+
+  it("keeps a simulation separate and sends only pinned fields on reconciliation", () => {
+    void filingCommand(item,{action:"simulate"});
+    const record = {intentId:"1".repeat(32),csvSha256:"b".repeat(64),snapshotId:"d".repeat(64),ref:716,publicScore:"0.8"} as Filing;
+    void filingCommand(item,{action:"reconcile",record});
+    const [simulation, check]=vi.mocked(fetchJson).mock.calls;
+    expect(simulation[0]).toBe("/api/kaggle/campaigns/kg-1/submissions/simulate");
+    expect(check[0]).toBe("/api/kaggle/campaigns/kg-1/submissions/reconcile");
+    expect(JSON.parse(String(check[1]?.body))).toEqual({...scope,snapshotId:record.snapshotId,intentId:record.intentId,csvSha256:record.csvSha256});
+  });
 
   it("uses the existing workspace and never starts a run on open or read", () => {
     void openCompetition(scope, item.snapshot.url);

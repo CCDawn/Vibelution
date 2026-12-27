@@ -13,6 +13,8 @@ from core.infrastructure.canonical_json import sha256_hex
 from . import squares
 
 _ORIGIN = "https://www.kaggle.com/competitions/"
+ATTRITION = "playground-series-s6e12"
+SUPPORTED = {squares.SLUG, ATTRITION}
 METRIC_URL = "https://www.kaggle.com/code/metric/" + squares.SLUG
 _PAGE_NAMES = {"rules", "description", "timeline", "evaluation", "data-description"}
 
@@ -87,7 +89,7 @@ class Snapshot(BaseModel):
         )
 
     def blockers(self, now: datetime | None = None) -> list[str]:
-        if self.slug != squares.SLUG:
+        if self.slug not in SUPPORTED:
             return ["unsupported"]
         issues = []
         if self.deadline is None:
@@ -102,7 +104,10 @@ class Snapshot(BaseModel):
             issues.append("files_unavailable")
         if "rules" not in self.pages:
             issues.append("rules_unavailable")
-        if _PAGE_NAMES - self.pages.keys():
+        required = (
+            _PAGE_NAMES if self.slug == squares.SLUG else _PAGE_NAMES - {"description"}
+        )
+        if required - self.pages.keys():
             issues.append("pages_incomplete")
         if (
             self.numAllowedNow is None
@@ -112,7 +117,9 @@ class Snapshot(BaseModel):
             issues.append("limits_unknown")
         elif self.numAllowedNow == 0:
             issues.append("quota_exhausted")
-        if not self.localScoring:
+        if self.slug == ATTRITION:
+            issues.append("hidden_labels")
+        elif not self.localScoring:
             issues.append(
                 "metric_unavailable" if self.metricVersion is None else "metric_changed"
             )
@@ -143,7 +150,7 @@ def _limit(rules: str, pattern: str) -> int | None:
 def parse_snapshot(slug: str, source: dict) -> Snapshot:
     """Only retain fields used by the competition. Never render page content as HTML."""
     url = _ORIGIN + slug
-    if slug != squares.SLUG:
+    if slug not in SUPPORTED:
         source = {}
 
     def records(key: str) -> list[dict]:
@@ -170,7 +177,10 @@ def parse_snapshot(slug: str, source: dict) -> Snapshot:
     files = tuple(
         DataFile.model_validate(item)
         for item in records("files")
-        if item.get("name") == "sample_submission.csv"
+        if (
+            item.get("name") == "sample_submission.csv"
+            or (slug == ATTRITION and item.get("name") in ("train.csv", "test.csv"))
+        )
         and _count(item.get("size")) is not None
         and isinstance(item.get("creationDate"), (str, type(None)))
     )

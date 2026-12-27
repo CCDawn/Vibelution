@@ -3,13 +3,15 @@ import { fetchJson } from "./client";
 export type CompetitionScope = { teamId: string; researchProjectId: string };
 export type Competition = CompetitionScope & {
   campaignId: string; snapshotId: string; localScoring: boolean;
-  snapshot: { slug: string; url: string };
+  snapshot: { slug: string; url: string; deadline?: string | null; numAllowedNow?: number | null; userHasEntered?: boolean | null; observedAt?: string };
   latest: { score: number; accepted: number; missing: number } | null;
 };
 export type ResearchAction = "start" | "pause" | "resume" | "stop";
 export type Trial = {
   round: number; jobId: string | null; codeSha256: string; score?: number | null;
   before: number; delta?: number; targetDelta?: number; changedCount?: number; failure?: string;
+  officialFeedback?: { ref: number; publicScore: string; guidance: string };
+  promotionBlocked?: boolean;
   outcome?: "gain" | "flat" | "loss" | "failed"; cpuNs?: number | null;
   decision: {
     question: string; observation: string; alternatives: string[]; mechanism: string;
@@ -21,7 +23,7 @@ export type ResearchState = {
   runId?: string;
   status: "idle" | "running" | "paused" | "completed" | "blocked" | "stopped";
   revision: number; reason?: string; thinking: boolean;
-  history: Trial[]; pending: Trial | null; best?: {score: number};
+  history: Trial[]; pending: Trial | null; best?: {score: number; csvSha256: string; jobId: string | null};
   baseline?: {score: number}; stopDecision?: Trial["decision"];
   budget?: { rounds: number; calls: number; maxCalls: number; cpuNs: number; unknownCpuJobs: number;
     inputTokens: number; outputTokens: number; reservedSeconds: number; maxSolverSeconds: number; spentSeconds: number };
@@ -45,4 +47,31 @@ export function researchCommand(competition: Competition, action: ResearchAction
   const {teamId, researchProjectId, campaignId, snapshotId} = competition;
   return post<ResearchState>(root + "/" + encodeURIComponent(campaignId) + "/commands",
     {teamId, researchProjectId, snapshotId, action, expectedRevision, key});
+}
+
+export type Filing = {
+  intentId: string; snapshotId: string; csvSha256: string; localScore: number;
+  status: "prepared" | "sending" | "revoked" | "unknown" | "pending" | "failed" | "rejected" | "scored" | "mismatch";
+  source: "official"; publicScore?: string; ref: number | null; remainingBefore: number; expiresAt: number;
+  comparison?: string; absoluteDifference?: string;
+};
+export type Simulation = {
+  source: "simulation"; metric: string; publicScore: string; rows: number; next: string; csvSha256: string;
+};
+export function readSubmissions({teamId, researchProjectId, campaignId}: Competition) {
+  const path = root + "/" + encodeURIComponent(campaignId) + "/submissions";
+  return fetchJson<{configured:boolean; records:Filing[]}>(path + "?" + new URLSearchParams({teamId,researchProjectId}));
+}
+export type FilingAction =
+  | { action: "simulate"; csvSha256?: string }
+  | { action: "prepare"; csvSha256: string; intentId: string }
+  | { action: "confirm" | "revoke" | "reconcile"; record: Filing };
+export function filingCommand(item: Competition, intent: FilingAction) {
+  const {teamId, researchProjectId, campaignId} = item;
+  const target = "record" in intent ? intent.record : intent;
+  const path = root + "/" + encodeURIComponent(campaignId) + "/submissions/" + intent.action;
+  return post<Filing | Simulation>(path, {
+    teamId, researchProjectId, snapshotId: "record" in intent ? intent.record.snapshotId : item.snapshotId,
+    csvSha256: target.csvSha256, intentId: "intentId" in target ? target.intentId : undefined,
+  });
 }

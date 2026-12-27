@@ -16,7 +16,7 @@ from ..research_runtime.operator_authorization import (
     server_operator_scope,
 )
 from ..research_runtime.operator_permissions import operator_has_privileged_role
-from . import campaigns
+from . import campaigns, submissions
 from .autonomy import Research
 from .jobs import KaggleJobs
 
@@ -44,6 +44,12 @@ def recover_active(teams_root: Path, should_stop):
     )
     resumed = 0
     with server_operator_scope(actor.operator_id, roles=actor.roles):
+        try:
+            submissions.recover(teams_root, should_stop)
+        except (OSError, ValueError, KeyError, campaigns.CampaignConflict) as exc:
+            logging.getLogger(__name__).warning(
+                "Skipped submission recovery (%s)", type(exc).__name__
+            )
         for path in paths:
             if should_stop():
                 break
@@ -120,9 +126,13 @@ def _project(s):
             "targetDelta",
             "codeSha256",
             "diagnostic",
+            "promotionBlocked",
             "validationChange",
         )
-        return {k: trial[k] for k in keys if k in trial}
+        data = {k: trial[k] for k in keys if k in trial}
+        if feedback := trial["evidence"].get("officialFeedback"):
+            data["officialFeedback"] = feedback
+        return data
 
     summary["history"] = [row(r) for r in s.get("history", [])]
     summary["pending"] = row(s["pending"]) if s.get("pending") else None

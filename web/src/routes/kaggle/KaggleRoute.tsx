@@ -5,7 +5,7 @@ import { Pause, Play, Square } from "lucide-react";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { openCompetition, readCompetition, readResearch, researchCommand, type Competition, type ResearchAction, type Trial } from "../../api/kaggle";
+import { filingCommand, openCompetition, readCompetition, readResearch, readSubmissions, researchCommand, type Competition, type Filing, type FilingAction, type ResearchAction, type Trial } from "../../api/kaggle";
 import { listTeamResearchProjects } from "../../api/researchProjectAgentTasks";
 import { listTeams } from "../../api/teams";
 import { VButton, VDenseOpsPage, VInput, VMetricChip, VPanel, VStatusChip, VStringSelect } from "../../components/vui";
@@ -19,6 +19,7 @@ const reasons: Record<string, [string, string]> = {
   model_unavailable: ["模型不可用或返回格式无效，请检查 Codex 登录和服务。", "Check Codex sign-in and response format."],
   unknown_model_result: ["重启前的模型调用结果未知，已计入额度。", "Interrupted model call counted against budget."],
   verification_required: ["请核对比赛版本、审批记录与候选文件。", "Check version, approval and candidate integrity."],
+  score_discrepancy: ["公开分超出本地显示误差，已暂停。请先核对文件和评分版本。", "Public score mismatch. Check the file and scoring version."],
   unbound_decision: ["模型返回的证据编号或题号不符。", "Model returned inconsistent evidence or targets."],
 };
 
@@ -40,6 +41,10 @@ function TrialRow({ trial, zh }: { trial: Trial; zh: boolean }) {
       <h3 className={styles.title}>{d.question}</h3>
       <p className={styles.note}>{d.observation}</p>
       <p className={styles.note}>{d.mechanism}</p>
+      {trial.officialFeedback && <p className={styles.note}>
+        {zh ? "参考回分" : "Score used"} #{trial.officialFeedback.ref} · {trial.officialFeedback.publicScore}
+      </p>}
+      {trial.promotionBlocked && <p role="alert">{zh ? "回分异常，保留此前候选。" : "Score mismatch. Previous candidate retained."}</p>}
       <details className={styles.note}>
         <summary className={styles.summary}>{zh ? "比较依据与后续行动" : "Evidence and next actions"}</summary>
         <div className={styles.evidence}>
@@ -54,6 +59,81 @@ function TrialRow({ trial, zh }: { trial: Trial; zh: boolean }) {
       </details>
     </VPanel>
   );
+}
+
+const filingLabels: Record<Filing["status"], [string, string]> = {
+  prepared: ["待确认", "Awaiting confirmation"], sending: ["正在上传", "Sending"],
+  revoked: ["已撤回", "Revoked"], unknown: ["待对账，禁止重传", "Unresolved, do not resend"],
+  pending: ["等待评分", "Awaiting score"], failed: ["评分失败", "Scoring failed"],
+  rejected: ["提交被拒", "Rejected"], scored: ["评分一致", "Scores agree"], mismatch: ["分数不一致", "Score mismatch"],
+};
+
+function SubmissionPanel({item, zh, candidate}: {item: Competition; zh: boolean; candidate?: string}) {
+  const {snapshot} = item;
+  const hidden = snapshot.slug === "playground-series-s6e12";
+  const query = useQuery({
+    queryKey: ["kaggle-submissions", item.teamId, item.researchProjectId, item.campaignId],
+    queryFn: () => readSubmissions(item),
+    refetchInterval: q => q.state.data?.records.some(r => ["sending","pending","unknown"].includes(r.status)) ? 6000 : false,
+  });
+  const mutation = useMutation({
+    mutationFn: (intent: FilingAction) => filingCommand(item,intent), retry: false,
+    onSettled: () => { void query.refetch(); },
+  });
+  const records = query.data?.records ?? [];
+  const busy = mutation.isPending;
+  const simulated = mutation.data?.source === "simulation" ? mutation.data : undefined;
+  const enabled = query.data?.configured && !hidden;
+  const blocked = records.some(r => ["unknown","sending","pending","mismatch"].includes(r.status)
+    || (r.status === "prepared" ? r.expiresAt * 1000 > Date.now() : r.csvSha256 === candidate && r.status !== "revoked"));
+  const title = hidden ? "Predicting Employee Attrition" : (zh ? "提交与回分" : "Submissions and scores");
+  return <VPanel ariaLabel={title} className={styles.panel}>
+    <div className={styles.row}>
+      <h2 className={styles.title}>{title}</h2>
+      <VStatusChip tone="neutral">{enabled ? (zh ? "逐次确认" : "Confirm each upload") : (zh ? "仅模拟" : "Simulation only")}</VStatusChip>
+    </div>
+    <div className={styles.row}>
+      {hidden && <VMetricChip label={zh ? "评分指标" : "Metric"} value="ROC AUC" />}
+      <VMetricChip label={zh ? "参赛状态" : "Entry"} value={snapshot.userHasEntered == null ? "—" : snapshot.userHasEntered ? (zh ? "已报名" : "Entered") : (zh ? "未报名" : "Not entered")} />
+      <VMetricChip label={zh ? "快照剩余额度" : "Quota at capture"} value={String(snapshot.numAllowedNow ?? "—")} />
+      {snapshot.deadline && <VMetricChip label={zh ? "截止时间（北京）" : "Deadline (UTC)"} value={new Date(snapshot.deadline).toLocaleString(zh ? "zh-CN" : "en-GB", {timeZone:zh ? "Asia/Shanghai" : "UTC",hour12:false})} />}
+    </div>
+    <p className={styles.note}>{hidden
+      ? (zh ? "预测员工流失概率，分数越高越好。使用比赛页面的 3 行示例和模拟标签演练回分，未读取训练集或隐藏标签。" : "Higher is better. Uses three sample rows with synthetic labels. No training data or hidden labels.")
+      : (zh ? "预检会复算已验收的最佳候选。确认只提交一次，结果未知时只能查分。保留最后一次额度与截止前 15 分钟。" : "Preflight verifies the reviewed best CSV. Confirm once. Uncertain results are read-only. The last slot and final 15 minutes are reserved.")}</p>
+    <div className={styles.row}>
+      <VButton variant="secondary" isDisabled={busy || (!hidden && !candidate)}
+        onPress={() => mutation.mutate({action:"simulate",csvSha256:candidate})}>{zh ? "模拟回分" : "Simulate scoring"}</VButton>
+      {enabled && candidate && !blocked && <VButton isDisabled={busy} onPress={() => mutation.mutate({action:"prepare",csvSha256:candidate,intentId:crypto.randomUUID().replaceAll("-","")})}>
+        {zh ? "预检最佳候选" : "Check best candidate"}</VButton>}
+    </div>
+    {simulated && (hidden || simulated.csvSha256 === candidate) && <div className={styles.message} role="status">
+      <strong>{zh ? "模拟分数" : "Simulated score"} · {simulated.publicScore}</strong>
+      <p>{zh ? simulated.next : "Local simulation only. Excluded from the leaderboard and research history."}</p>
+      <p>{zh ? "未提交，不占额度，不进入正式研究记录。" : "No upload or quota used."}</p>
+    </div>}
+    {(mutation.isError || query.isError) && <p role="alert">{zh ? "请核对参赛资格、额度、候选版本及最新回执，勿重复提交。" : "Check entry, quota, version and receipt before proceeding."}</p>}
+    {records.map(record => <div key={record.intentId} className={styles.message}>
+      <div className={styles.row}>
+        <VStatusChip tone={record.status === "scored" ? "success" : "neutral"}>{filingLabels[record.status][zh?0:1]}</VStatusChip>
+        {record.ref && <strong>#{record.ref}</strong>}
+        {record.publicScore && <span>{zh ? "公开分" : "Public"} {record.publicScore}</span>}
+        <span>{zh ? "本地分" : "Local"} {record.localScore.toFixed(12)}</span>
+      </div>
+      <p className={styles.note}>SHA-256 · {record.csvSha256}</p>
+      {record.status==="mismatch" && <p role="alert">{zh ? "差异超出显示精度，已暂停后续提交。" : "Outside display precision. Further submissions paused."}</p>}
+      {record.status==="prepared" && <>
+        <p>{zh ? "确认将占用一次正式提交额度。预检 5 分钟有效。" : "Uses one real submission. Preflight expires in five minutes."}</p>
+        <div className={styles.row}>
+          <VButton variant="primary" isDisabled={busy || !enabled || candidate!==record.csvSha256 || Date.now()>=record.expiresAt*1000}
+            onPress={()=>mutation.mutate({action:"confirm",record})}>{zh ? "确认正式提交一次" : "Confirm one live submission"}</VButton>
+          <VButton variant="secondary" isDisabled={busy} onPress={()=>mutation.mutate({action:"revoke",record})}>{zh ? "撤回预检" : "Revoke"}</VButton>
+        </div>
+      </>}
+      {["unknown","pending"].includes(record.status) && <VButton isDisabled={!enabled || busy}
+        onPress={()=>mutation.mutate({action:"reconcile",record})}>{zh ? "核对原提交" : "Check original submission"}</VButton>}
+    </div>)}
+  </VPanel>;
 }
 
 function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) {
@@ -115,6 +195,8 @@ function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) {
         <VButton variant="secondary" onPress={()=>void query.refetch()} isDisabled={busy}>{zh ? "刷新状态" : "Refresh"}</VButton>
       </div>
     </VPanel>
+    {item.localScoring && <SubmissionPanel item={item} zh={zh}
+      candidate={s?.status === "completed" && s.best?.jobId ? s.best.csvSha256 : undefined}/>}
     {rows.map(trial => <TrialRow key={trial.round} trial={trial} zh={zh}/>)}
   </>;
 }
@@ -154,7 +236,9 @@ export function KaggleRoute() {
         {teams.data && !project && !projects.isLoading && <p className={styles.note}>{zh ? "请先在团队中选择科研项目。" : "Select a research project in Teams first."}</p>}
         {(open.isPending || campaign.isFetching) && <p role="status">{zh ? "正在读取比赛资料…" : "Reading competition…"}</p>}
       </VPanel>
-      {campaign.data && <CampaignPanel key={campaign.data.campaignId} item={campaign.data} zh={zh} />}
+      {campaign.data && (campaign.data.snapshot.slug === "playground-series-s6e12"
+        ? <SubmissionPanel key={campaign.data.snapshotId} item={campaign.data} zh={zh} />
+        : <CampaignPanel key={campaign.data.snapshotId} item={campaign.data} zh={zh} />)}
     </div>
   </VDenseOpsPage>;
 }

@@ -1,4 +1,4 @@
-"""Local Kaggle experiments. Account writes and uploaded code are not supported."""
+"""Local Kaggle experiments and separately authorized submission receipts."""
 
 from __future__ import annotations
 
@@ -10,8 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from core.research.kaggle.squares import MAX_BYTES
+from core.web.services.research_batch_service import ResearchBatchError
+from core.web.services.research_ledger_service import ResearchLedgerError
 from core.web.services.team_service import TeamNotFoundError
-from core.web.services.team_workflow.kaggle import campaigns, control
+from core.web.services.team_workflow.kaggle import campaigns, control, submissions
+from core.web.services.team_workflow.kaggle.jobs import KaggleJobs
 from core.web.services.team_workflow.research_projects import (
     ResearchProjectNotFoundError,
 )
@@ -48,6 +51,8 @@ def _authorized(request: Request):
         raise HTTPException(404, detail="找不到团队、项目或课题") from exc
     except campaigns.CampaignConflict as exc:
         raise HTTPException(409, detail=str(exc)) from exc
+    except (ResearchBatchError, ResearchLedgerError, OSError) as exc:
+        raise HTTPException(409, detail="请先核对实验产物和提交记录") from exc
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from exc
 
@@ -149,4 +154,37 @@ def kaggle_command(request: Request, campaign_id: str, payload: KaggleResearchCo
             payload.expectedRevision,
             payload.key,
             payload.snapshotId,
+        )
+
+
+class KaggleSubmissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    teamId: str = Field(min_length=1, max_length=160)
+    researchProjectId: str = Field(min_length=1, max_length=160)
+    snapshotId: str = Field(pattern="^[a-f0-9]{64}$")
+    intentId: str = Field(default="", pattern="^[a-f0-9]{32}$")
+    csvSha256: str = Field(default="", pattern="^[a-f0-9]{64}$")
+
+
+@router.get(_PATH + "/{campaign_id}/submissions")
+def kaggle_submissions(
+    request: Request, campaign_id: str, teamId: str, researchProjectId: str
+):
+    with _authorized(request):
+        return submissions.list_records(
+            KaggleJobs(teamId, researchProjectId, campaign_id)
+        )
+
+
+@router.post(_PATH + "/{campaign_id}/submissions/{action}")
+def kaggle_submission_action(
+    request: Request,
+    campaign_id: str,
+    action: Literal["simulate", "prepare", "confirm", "revoke", "reconcile"],
+    payload: KaggleSubmissionRequest,
+):
+    with _authorized(request):
+        queue = KaggleJobs(payload.teamId, payload.researchProjectId, campaign_id)
+        return submissions.command(
+            queue, action, payload.snapshotId, payload.intentId, payload.csvSha256
         )

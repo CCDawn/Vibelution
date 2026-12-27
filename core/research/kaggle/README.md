@@ -1,6 +1,9 @@
 # Kaggle 自主科研与本地评测
 
-P1 支持 [Squares in Squares](https://www.kaggle.com/competitions/squares-in-squares)。平台在已有团队和科研项目下保存资料，允许未报名时复算已有候选。所有课题都关闭正式提交。这个入口不会创建科研运行、下载受限数据或接受协议。
+平台在已有团队和科研项目下保存资料，默认关闭正式提交。打开链接不会创建科研运行、下载受限数据或接受协议。
+
+- [Squares in Squares](https://www.kaggle.com/competitions/squares-in-squares) 支持离线评测、三轮实验、回分演练和独立授权的单次 CSV 提交。
+- [Predicting Employee Attrition](https://www.kaggle.com/competitions/playground-series-s6e12) 支持读取公开赛题、文件清单、参赛状态、额度与截止时间。使用评分页的前三行样例和合成标签演示 ROC AUC。暂未接入训练数据、隐藏标签或真实提交。
 
 ## 使用
 
@@ -16,6 +19,16 @@ P1 支持 [Squares in Squares](https://www.kaggle.com/competitions/squares-in-sq
 | POST `/api/kaggle/campaigns/{campaign_id}/evaluations` | 查询参数同刷新。请求体为原始 UTF-8 CSV 字节，类型 `text/csv`。只接收文件内容，最大 64 MiB。 |
 | GET `/api/kaggle/campaigns/{campaign_id}/research` | 使用团队和科研项目查询参数读取预算、计划、研究过程、当前版本和本地最优结果。 |
 | POST `/api/kaggle/campaigns/{campaign_id}/commands` | 请求体为 `teamId`、`researchProjectId`、`snapshotId`、`expectedRevision`、`key` 和 `action`。动作限定为 `start`、`pause`、`resume`、`stop`。同一命令重放沿用原键。 |
+| GET `/api/kaggle/campaigns/{campaign_id}/submissions` | 按团队和项目查看当前课题的独立提交记录。configured 只表示连接配置，旧课题响应的 submissionEligible 仍为 false。刷新页面不会发起外部请求。 |
+| POST `/api/kaggle/campaigns/{campaign_id}/submissions/{action}` | 仅接受 teamId、researchProjectId、snapshotId、intentId、csvSha256。simulate 不需要 intentId，隐藏集示例也不需要 csvSha256。其余动作绑定同一份候选摘要和 32 位小写十六进制请求编号。拒绝客户端提供的文件路径、账号、官方编号或成绩。 |
+
+### 提交与对账
+
+1. **模拟**。simulate 使用独立复算的最佳 CSV，或近期赛事页面的示例。编号、分数均标记 simulation，只在当前页面展示，不写入提交记录、不进入研究证据、不调用账号连接。
+2. **预检**。真实通道需要部署者单独设置 VIBELUTION_KAGGLE_WRITER，取值须与只读端 local 或 laptop 一致。在 local 模式下，Kaggle 命令所在目录须有对应 Python。laptop 模式使用 Windows 上已有的 uv 工具环境。SDK 身份摘要仅保存在服务端。prepare 核对当前操作人、团队项目、已结束轮次、账本验收、最佳文件、独立复算和本地净收益。重新读取规则、版本、参赛与配额。预检五分钟有效，revoke 可撤回。默认保留最后一次额度和最后 15 分钟。
+3. **确认**。仅 confirm 可以发送。每次确认重验上述条件，先落盘发送意图再调用已有 Kaggle SDK。按当前安装目录、比赛和账号跨轮次、跨项目阻止重复候选。服务没有代报名或选择最终成绩的权限。外部工具或另一台独立部署不共享本地记录。
+4. **对账**。收到编号后只按编号查分。超时或断线时，按描述标记找到唯一记录，并下载该次提交文件核对摘要。历史多达 200 条而无法证明唯一、文件无法核实等情况保持 unknown，禁止重传。reconcile 只读外部记录。服务启动仅接回当前操作人的未决项。后台有限轮询结束后仍可手动核对。记录位于工作区 teams 同级的 kaggle-submissions/v1.json。
+5. **反馈**。Squares 允许半个显示单位加 1e-8 的数值误差。超出时保留本地评分，暂停后续晋级与提交，须人工核查。已核验的同版本回执进入下一次授权研究的 officialFeedback。记录公开分与本地分各自的来源，回分不会自行增加模型预算。
 
 无权限返回 403。跨项目找不到课题返回 404。版本过期、记录损坏、评测不兼容返回 409。超限、媒体类型错误和不合法的候选分别返回 413、415 和 422。页面原文属于外部数据，消费方只应将它作为纯文本资料使用。按 `observedAt` 判断快照时效。接口缺失时相应账号状态为未知，不能从可用次数推断报名资格。
 

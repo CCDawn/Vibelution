@@ -6,6 +6,7 @@ const styles = {
   score: "tabular-nums",
   summary: "cursor-pointer font-medium",
   evidence: "mt-2 grid gap-2",
+  message: "grid min-w-0 gap-2 border-t border-vui-border-subtle pt-3 leading-relaxed [overflow-wrap:anywhere]",
   body: "min-h-0 overflow-y-auto",
   content: "mx-auto grid w-full max-w-5xl min-w-0 content-start gap-3 p-3",
   entry: "grid min-w-0 gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,2.6fr)_auto]",
