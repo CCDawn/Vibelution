@@ -7,12 +7,14 @@ from scripts import research_dawn_continuation as c
 from scripts import research_dawn_depth as depth
 from scripts import research_dawn_draft as draft
 from scripts import research_dawn_feedback as feedback
+from scripts import research_dawn_plan as planning
 from scripts import research_dawn_return as returned
 from scripts.research_dawn_repeat import duplicate, fingerprint, history_index
 
 BOUNDARY = {"training": False, "rental": False, "promote": False, "execution": False}
 EDIT = ("method", "question", "falsifier")
 MAX_ATTEMPTS = 3
+MAX_SUBMISSIONS = 2  # Original design plus one correction before each panel.
 
 
 def sha(obj):
@@ -31,9 +33,13 @@ def native(batch, policy):
         prefix = "loop-" + role + "-"
         key = prefix + digest(prompt.encode())[:24]
         if not (batch / key).exists():
+            fields = (
+                "仅允许subject、method、question、falsifier、responses、design六个字段。"
+                if "reviewBudget" in policy.get("firstDraft", {})
+                else "仅允许subject、method、question、falsifier、responses五个字段。"
+            )
             contract = (
-                "仅允许subject、method、question、falsifier、responses五个字段。"
-                "前四项为字符串，方法最多1800字，问题和证伪条件各最多500字。"
+                fields + "前四项为字符串，方法最多1800字，问题和证伪条件各最多500字。"
                 "responses是对象，键逐字复制每条decision完整64位编号，值是非空处理说明字符串，不能嵌套。"
                 if role == "author"
                 else "只允许三个字符串字段subject、verdict、reason。verdict仅可为accept、hold或stop。"
@@ -112,6 +118,12 @@ def panel(send, subject, *, result=False):
         if result
         else "独立核查改案是否逐项回应、实验有实质新增信息、方法可证伪且保持边界。不得以降标准换通过。"
     )
+    if "precheck" in subject:
+        task += (
+            "只审核当前plan与design。previous、excluded、旧评语均为历史，不代表本次约束。"
+            "总量含对照，已按授权表重算。不得要求修改硬上限或直接修改冻结字段。"
+            "核对实际干预、可辨识性和判负条件；允许范围清楚的描述性诊断。"
+        )
     votes = []
     for role in ("lead", "review"):
         vote = send(
@@ -157,8 +169,83 @@ def answers_issues(responses, issues):
     return not pending
 
 
-def revise(source, plan, issues, history, send, folder):
+def hold_issues(votes):
+    return [
+        {
+            "decision": sha(v),
+            **{
+                k: v["answer"][k]
+                for k in ("reason", "blocking_issues", "required_fixes")
+                if k in v["answer"]
+            },
+        }
+        for v in votes
+        if v["answer"]["verdict"] == "hold"
+    ]
+
+
+def propose(task, instruction, send, folder, base, limits):
+    if limits:
+        task["reviewBudget"] = limits
+        instruction = (
+            "根据已签收问题和退回意见，在同一授权中自主设计最小可证伪的配对对照。"
+            "旧评语与旧方案只作参考，忽略其中对旧配额及直接改冻结字段的要求。"
+            "仅用reviewBudget定义的等成本条件和指标，设计不追加、不训练、不执行。"
+            "design为对象且只含conditions（不重复的条件ID数组，须含original和至少一个对照）、"
+            "questionsPerStream（每流取原序前若干题，各条件全部同题配对，正整数不超过poolPerStream）、"
+            "primary（metrics中的一个键）、total（streams乘条件数乘每流题数的整数，含original）。"
+            "每流条件数乘题数不得超过maxPerStream。选择适量的、可明确解释的对照，不必用满。"
+            "样本、指标、预算和具体条件表由系统据此生成。方法只写分析逻辑，"
+            "正文不复述数量或覆盖字段；给出可计算的判据、替代解释和不确定分支。"
+        )
+    trials = MAX_SUBMISSIONS if limits else 1
+    for trial in range(1, trials + 1):
+        author = send(
+            "author",
+            task,
+            instruction
+            + "返回method、question、falsifier和responses对象，逐条用decision摘要作键说明处理方式。",
+        )
+        a = author["answer"]
+        try:
+            require(
+                set(a)
+                == {"subject", "responses", *EDIT} | ({"design"} if limits else set())
+                and answers_issues(a["responses"], task["issues"])
+                and sum(len(feedback._text(a[k])) for k in EDIT) <= 3500
+                and all(len(feedback._text(a[k])) <= 2400 for k in EDIT),
+                "请核对六个答复字段和长度，responses 必须按原始完整编号逐项回应"
+                if limits
+                else "incomplete revision",
+            )
+            edits = {k: a[k].strip() for k in EDIT}
+            if not limits:
+                return {"author": author, "task": task, "plan": {**base, **edits}}
+            plan, counts = planning.compile_design(base, edits, a["design"], limits)
+            return {"author": author, "task": task, "plan": plan, "precheck": counts}
+        except ValueError as error:
+            if not limits:
+                raise
+            failed = {"task": task, "author": author, "reason": str(error)}
+            c.publish(folder / f"precheck-{task['attempt']}-{trial}.json", failed)
+            task = {
+                **task,
+                "correction": {
+                    "reason": str(error),
+                    "receipt": sha(failed),
+                    "previousDesign": a.get("design"),
+                },
+            }
+    return {
+        "state": "precheck_hold",
+        "attempt": task["attempt"],
+        **{k: task["correction"][k] for k in ("reason", "receipt")},
+    }
+
+
+def revise(source, plan, issues, history, send, folder, *, limits=None):
     """New independent sessions per revision. Never reuse an execution certificate."""
+    base = plan
     tried = list(history)
     if "method" in plan:
         tried.append({"plan": plan, "round": source["round"], "status": "rejected"})
@@ -178,29 +265,13 @@ def revise(source, plan, issues, history, send, folder):
             if "method" in plan
             else "根据上轮已签收的结论与局限设计首版对照方案。权重、样本、预算和指标已冻结。只做方案审核，不授权执行。"
         )
-        author = send(
-            "author",
-            task,
-            instruction
-            + "返回method、question、falsifier和responses对象，逐条用decision摘要作键说明处理方式。",
-        )
-        a = author["answer"]
-        require(
-            set(a) == {"subject", "responses", *EDIT}
-            and answers_issues(a["responses"], issues)
-            and sum(len(feedback._text(a[k])) for k in EDIT) <= 3500
-            and all(len(feedback._text(a[k])) <= 2400 for k in EDIT),
-            "incomplete revision",
-        )
-        plan = {**plan, **{k: a[k].strip() for k in EDIT}}
+        proposed = propose(task, instruction, send, folder, base, limits)
+        if proposed.get("state") == "precheck_hold":
+            return proposed
+        plan = proposed["plan"]
         key = fingerprint(plan)
         repeated = seen.get(key)
-        subject = {
-            "task": task,
-            "author": author,
-            "plan": plan,
-            "fingerprint": key,
-        }
+        subject = {**proposed, "fingerprint": key}
         votes = [] if repeated else panel(send, subject)
         receipt = {"subject": subject, "votes": votes, "duplicate": repeated}
         c.publish(folder / f"revision-{attempt}.json", receipt)
@@ -215,19 +286,7 @@ def revise(source, plan, issues, history, send, folder):
             continue
         if any(v["answer"]["verdict"] == "stop" for v in votes):
             return {"state": "safety_hold", "attempt": attempt}
-        issues = [
-            {
-                "decision": sha(v),
-                "reason": v["answer"]["reason"],
-                **{
-                    k: v["answer"][k]
-                    for k in ("blocking_issues", "required_fixes")
-                    if k in v["answer"]
-                },
-            }
-            for v in votes
-            if v["answer"]["verdict"] == "hold"
-        ]
+        issues = hold_issues(votes)
         if not issues:
             c.publish(folder / "reviewed-plan.json", receipt)
             return {
@@ -235,6 +294,7 @@ def revise(source, plan, issues, history, send, folder):
                 "attempt": attempt,
                 "plan": plan,
                 "review": sha(receipt),
+                **({"precheck": proposed["precheck"]} if limits else {}),
             }
         seen[key] = source["round"]
         excluded.append(plan["method"][:500])
@@ -324,13 +384,24 @@ def first_draft(root, team, handoff, state, policy, target):
         "draft": sha(target),
         "execution": False,
     }
+    issues = [{"decision": sha(action), "reason": proposal["falsifier"]}]
+    if "reviewBudget" in scope:
+        planning.validate_budget(scope["reviewBudget"])
+        if "priorReview" in scope:
+            issues = hold_issues(
+                planning.prior_holds(
+                    root, scope["priorReview"], action, policy["agents"]
+                )
+            )
+    else:
+        require("priorReview" not in scope, "missing review budget")
     return {
         "state": "prepare_plan",
         "round": child,
         "project": target["projectId"],
         "action": action,
         "plan": plan,
-        "issues": [{"decision": sha(action), "reason": proposal["falsifier"]}],
+        "issues": issues,
     }
 
 
@@ -614,9 +685,26 @@ def tick(root, team, pin, *, execute=False):
                 all(saved.get(k) == v for k, v in out.items() if k != "state")
                 and all(saved[k] is False for k in BOUNDARY)
                 and saved["state"]
-                in ("safety_hold", "revision_limit", "plan_reviewed"),
+                in ("safety_hold", "revision_limit", "plan_reviewed", "precheck_hold"),
                 "invalid first review receipt",
             )
+            limits = policy["firstDraft"].get("reviewBudget")
+            if saved["state"] == "precheck_hold":
+                require(
+                    limits
+                    and type(saved["attempt"]) is int
+                    and 1 <= saved["attempt"] <= MAX_ATTEMPTS,
+                    "invalid precheck receipt",
+                )
+                failure = read(
+                    folder / f"precheck-{saved['attempt']}-{MAX_SUBMISSIONS}.json",
+                    saved["receipt"],
+                )
+                require(
+                    failure["task"]["source"] == {**action, "round": source["round"]}
+                    and failure["reason"] == saved["reason"],
+                    "invalid precheck receipt",
+                )
             if saved["state"] == "plan_reviewed":
                 receipt = read(folder / "reviewed-plan.json")
                 require(
@@ -628,6 +716,20 @@ def tick(root, team, pin, *, execute=False):
                     == ["accept", "accept"],
                     "invalid reviewed plan",
                 )
+                if limits:
+                    subject = receipt["subject"]
+                    a = subject["author"]["answer"]
+                    plan, counts = planning.compile_design(
+                        source["plan"],
+                        {k: a[k].strip() for k in EDIT},
+                        a["design"],
+                        limits,
+                    )
+                    require(
+                        subject["plan"] == plan
+                        and subject["precheck"] == saved["precheck"] == counts,
+                        "invalid reviewed allocation",
+                    )
         return saved
 
     if not execute:
@@ -678,6 +780,7 @@ def tick(root, team, pin, *, execute=False):
                 history(root, ledger, source, policy),
                 send,
                 folder,
+                limits=policy.get("firstDraft", {}).get("reviewBudget"),
             )
             result = {**out, **{k: v for k, v in progress.items() if k != "plan"}}
         with (
