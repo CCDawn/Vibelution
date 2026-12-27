@@ -1227,6 +1227,29 @@ def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch, act
     ]
 
 
+def test_workbench_preflight_uses_candidate_with_disposable_state(monkeypatch, tmp_path):
+    from core.launcher import workbench_preflight
+
+    monkeypatch.setenv("VIBELUTION_CONFIG_PATH", str(tmp_path / "live.toml"))
+    monkeypatch.setenv("PYTHONPATH", "service-import-path")
+    roots = []
+
+    def simulate(command, *, env, cwd, **kwargs):
+        assert command[0] == "candidate-python"
+        assert cwd == tmp_path and env["PYTHONPATH"] == "service-import-path"
+        config = Path(env["VIBELUTION_CONFIG_PATH"])
+        assert config.is_file() and config.read_bytes() == b""
+        roots.append(config.parent.parent)
+        assert roots[0] != tmp_path and Path(env["VIBELUTION_DATA_HOME"]).is_relative_to(roots[0])
+        # A clean process exit without both successful responses is insufficient.
+        return subprocess.CompletedProcess(command, 0, stdout=b"")
+
+    monkeypatch.setattr(workbench_preflight.subprocess, "run", simulate)
+    with pytest.raises(workbench_preflight.WorkbenchPreflightError):
+        workbench_preflight.preflight_workbench(tmp_path, "candidate-python")
+    assert not roots[0].exists()
+
+
 @pytest.mark.parametrize("action", ["start", "restart"])
 def test_candidate_http_failure_preserves_running_backend(monkeypatch, tmp_path, action):
     launcher = _load_python_launcher()

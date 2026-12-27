@@ -19,6 +19,7 @@ def _check_requests() -> None:
     import asyncio
 
     import httpx
+
     from core.web.app import app
     from core.web.control import CONTROL_TOKEN_HEADER, get_control_token
     from core.web.routes.config import router
@@ -31,8 +32,10 @@ def _check_requests() -> None:
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1", trust_env=False) as client:
             for path, key in (("/api/health", "status"), ("/api/config/bootstrap", "language")):
                 response = await client.get(path, headers={CONTROL_TOKEN_HEADER: get_control_token()})
-                if response.status_code != 200 or not response.json().get(key) or (key == "status" and response.json()[key] != "ok"):
-                    raise RuntimeError(f"{path} HTTP {response.status_code}")
+                response.raise_for_status()
+                value = response.json().get(key)
+                if not value or (key == "status" and value != "ok"):
+                    raise RuntimeError(f"Invalid response from {path}")
 
     asyncio.run(check())
     print("workbench-http-ok")
