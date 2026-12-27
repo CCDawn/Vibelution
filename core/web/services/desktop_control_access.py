@@ -73,9 +73,9 @@ def approval_preview(args):
     if action in OBSERVATION_ACTIONS:
         runtime = directory.current_agent_runtime(bound_only=True)
         result["window"] = observed_app(_owner(runtime), args.get("observation_id", ""))
-    elif action in {"observe", "hotkey"}:
+    elif action in {"observe", "browser", "hotkey"}:
         result["window"] = str(args.get("window", ""))[:200]
-    if action == "observe":
+    if action in {"observe", "browser"}:
         result["screenshot"] = args.get("screenshot") is True
     if action == "launch":
         result["target"] = str(args.get("target", ""))[:500]
@@ -84,7 +84,7 @@ def approval_preview(args):
         name = item.get("action")
         row = {"action": name}
         if name in {"set_value", "type_text", "click"}:
-            row["element"] = item.get("element_id", "")
+            row["element"] = item.get("label" if action == "browser" else "element_id", "")
         if name in {"set_value", "type_text"}:
             row["chars"] = len(item.get("text", ""))
         if name in {"scroll", "hotkey"}:
@@ -94,5 +94,5 @@ def approval_preview(args):
                 row[key] = item[key]
         return row
 
-    result["steps"] = [step(item) for item in (args.get("steps") or [])[:6]] if action == "sequence" else [step(args)]
+    result["steps"] = [step(item) for item in (args.get("steps") or [])[:6]] if action in {"sequence", "browser"} else [step(args)]
     return result

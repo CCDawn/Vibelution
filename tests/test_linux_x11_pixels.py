@@ -139,3 +139,21 @@ def test_scroll_never_infers_partial_or_bad_coordinates(target, direction, x, y)
     with pytest.raises(ValueError):
         target.session.act({**target.args, "action": "scroll", "direction": direction, "x": x, "y": y})
     assert not target.events
+
+
+def test_browser_scroll_uses_only_document_center_and_never_captures(target):
+    target.focused = lambda xid: True
+    target.png = lambda *a: pytest.fail("browser scroll must not take a screenshot")
+    args = dict(target.args, direction="down")
+    viewport = [120, 150, 700, 460]
+    for bad in ([0, 0, 100, 100], [120, 150, 900, 460], [120, 150, 10, 0]):
+        with pytest.raises(ValueError):
+            target.session.scroll_document(args, bad)
+    target.focused = lambda xid: False
+    with pytest.raises(ValueError):
+        target.session.scroll_document(args, viewport)
+    assert not target.events
+    target.focused = lambda xid: True
+    target.session.scroll_document(args, viewport)
+    assert [e[4] for e in target.events if e[2] == pixels._PRESS] == [5, 5, 5]
+    assert all(e[3] == (370, 330) for e in target.events)

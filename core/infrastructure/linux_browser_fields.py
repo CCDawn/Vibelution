@@ -95,6 +95,7 @@ def web_snapshot(window, root, atspi):
     uri = _uri(doc)
     controls = {}
     rows = []
+    viewport = doc.get_extents(atspi.CoordType.SCREEN)
     for node, group in _walk(doc):
         role = node.get_role().value_nick
         if role not in ("entry", "text", "push-button", "link", "check-box", "radio-button", "heading"):
@@ -130,7 +131,12 @@ def web_snapshot(window, root, atspi):
                     press = index
                     row.update(actions=["click"], checked=state.contains(states.CHECKED))
                     break
-        row["label"] = (node.get_name() or attrs.get("placeholder") or attrs.get("html-input-name") or "")[:240]
+        name = node.get_name() or attrs.get("placeholder") or attrs.get("html-input-name") or ""
+        row.update(label=name[:240], group=group, name=name[:240])
+        if len(rows) < 80:
+            rect = node.get_extents(atspi.CoordType.SCREEN)
+            if rect.width > 0 and rect.height > 0:
+                row["y"] = rect.y
         if group:
             row["label"] = f"[{group}] {row['label']}"
         rows.append(row)
@@ -143,12 +149,16 @@ def web_snapshot(window, root, atspi):
         return 1 if row["label"].startswith("[heading]") else 2
 
     rows.sort(key=priority)
-    key = json.dumps([window, doc.path, uri, rows], sort_keys=True).encode()
+    bounds = [viewport.x, viewport.y, viewport.width, viewport.height]
+    document = hashlib.sha256(json.dumps([doc.app.bus_name, doc.path, uri]).encode()).hexdigest()
+    key = json.dumps([window, document, bounds, rows], sort_keys=True).encode()
     return {
         "elements": rows,
         "incomplete": False,
         "images": [],
         "modality": "chromium_document",
+        "document": document,
+        "viewport": bounds,
         "fingerprint": hashlib.sha256(key).hexdigest(),
     }, controls
 
