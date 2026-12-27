@@ -244,6 +244,19 @@ describe("useChatToolApprovalBridge always-tier mapping (A2b/b3)", () => {
     expect(recorded.sessionDecisions).toEqual([{ requestId: "req-1", decision: "accept" }]);
   });
 
+  it("keeps every desktop step visible without requesting an external preview", async () => {
+    const request = approvalRequest({
+      toolName: "desktop_control_tool",
+      argumentSummary: { desktop: { action: "browser", window: "Page",
+        steps: [{ action: "set_value", element: "Search", chars: 7 }, { action: "click", element: "GO" }] } },
+    });
+    const { getBridge } = mountBridge(request);
+    await flush();
+    expect(getBridge().toolApproval!.fullActionPreview).toBe(true);
+    expect(getBridge().toolApproval!.actionPreview).toContain("GO");
+    expect(fetchExternalPreviewMock).not.toHaveBeenCalled();
+  });
+
   it("leaves ordinary approvals unchanged and never loads a bound external preview", async () => {
     const request = approvalRequest({ toolName: "exec_command" });
     const { getBridge, recorded } = mountBridge(request);

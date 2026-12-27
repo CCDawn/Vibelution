@@ -245,7 +245,7 @@ def test_browser_document_excludes_browser_ui_password_and_embedded_fields():
     from core.infrastructure.linux_browser_fields import web_snapshot
 
     states = NS(**{s: s for s in ["VISIBLE", "SHOWING", "DEFUNCT", "EDITABLE", "ENABLED", "SENSITIVE", "READ_ONLY", "CHECKED"]})
-    atspi = NS(StateType=states, Text=NS(get_character_count=lambda node: 0, get_text=lambda *args: ""))
+    atspi = NS(StateType=states, CoordType=NS(SCREEN=0), Text=NS(get_character_count=lambda node: 0, get_text=lambda *args: ""))
 
     def node(role, path, *children, tag="", kind="text", name=""):
         return NS(
@@ -258,6 +258,7 @@ def test_browser_document_excludes_browser_ui_password_and_embedded_fields():
                 contains=lambda s: s in {"VISIBLE", "SHOWING", "EDITABLE", "ENABLED", "SENSITIVE"}
             ),
             get_document_attributes=lambda: {"URI": "https://example.org/"},
+            get_extents=lambda screen: NS(x=12, y=44, width=840, height=600),
             get_attributes=lambda: {"tag": tag, "text-input-type": kind},
             get_name=lambda: name,
             get_text_iface=lambda: True,
@@ -294,6 +295,8 @@ def test_browser_document_excludes_browser_ui_password_and_embedded_fields():
         "[form 2] Search",
         "[form 2] Go",
     ]
+    assert snapshot["viewport"] == [12, 44, 840, 600]
+    assert snapshot["elements"][0]["y"] == 44
     assert len(controls) == 4
     doc.get_document_attributes = lambda: {"URI": "chrome://settings/"}
     with pytest.raises(ValueError):

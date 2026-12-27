@@ -51,7 +51,7 @@ _PRIVATE_APPS = frozenset(
 
 
 def check_action(action, screenshot, steps):
-    if action == "observe" or (action in _PIXELS and not screenshot):
+    if action in {"observe", "browser"} or (action in _PIXELS and not screenshot):
         return
     names = (
         [s.get("action") if isinstance(s, dict) else None for s in steps or []]
@@ -174,6 +174,9 @@ class LinuxConnection(Connection):
             to_y=to_y,
             direction=direction,
         )
+
+    def browser_scroll(self, window, direction):
+        self._request("browser_scroll", **self._target(window), direction=direction)
 
     def act(self, window, action, element, text):
         if (

@@ -285,17 +285,32 @@ class PixelSession:
         if start == end:
             raise ValueError
 
+        ticks = 3 if wheel else (2 if action == "double_click" else 1)
+        self._deliver(args, rect, start, end, wheel or (3 if action == "right_click" else 1), ticks)
+
+    def _deliver(self, args, rect, start, end, button, ticks):
         def stop(*_):
             raise SystemExit
 
         previous = signal.signal(signal.SIGTERM, stop)
         try:
-            ticks = 3 if wheel else (2 if action == "double_click" else 1)
             for _ in range(ticks):
-                self._stroke(args, rect, start, end, wheel or (3 if action == "right_click" else 1))
+                self._stroke(args, rect, start, end, button)
                 time.sleep(0.035)
         finally:
             signal.signal(signal.SIGTERM, previous)
+
+    def scroll_document(self, args, viewport):
+        """Only a wheel gesture inside a freshly matched web document. No model coordinates."""
+        _, rect = self._target(args)
+        x, y, width, height = viewport
+        direction = args["direction"]
+        if (direction not in ("up", "down") or min(width, height) <= 0
+                or x < rect[0] or y < rect[1] or x + width > rect[0] + rect[2]
+                or y + height > rect[1] + rect[3] or not self.x11.focused(args["xid"])):
+            raise ValueError
+        point = x + width // 2 - rect[0], y + height // 2 - rect[1]
+        self._deliver(args, rect, point, None, _WHEEL[direction], 3)
 
     def _stroke(self, args, rect, start, end, button):
         def guard():

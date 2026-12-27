@@ -9,22 +9,32 @@ force for every dispatched input.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
 import os
-from pathlib import Path
 import secrets
 import shutil
 import sys
 import threading
 import time
+from collections import OrderedDict
+from pathlib import Path
 
-from core.infrastructure.cua_driver_client import CuaDriverCancelledError, CuaDriverError
+from core.infrastructure.cua_driver_client import (
+    CuaDriverCancelledError,
+    CuaDriverError,
+)
 from core.llm.client import LLMCancelledError
-from . import personal_assistant_computer_driver as adapter
-from . import linux_desktop, open_skydive
-from .desktop_control_actions import OBSERVATION_ACTIONS, frame_digest, parse_steps, pixel_step, run_steps
-from . import personal_assistant_service as assistant
+
 from . import agent_directory_service as directory
+from . import desktop_browser, linux_desktop, open_skydive
+from . import personal_assistant_computer_driver as adapter
+from . import personal_assistant_service as assistant
+from .desktop_control_actions import (
+    OBSERVATION_ACTIONS,
+    frame_digest,
+    parse_steps,
+    pixel_step,
+    run_steps,
+)
 from .i18n import get_web_language, text_for
 
 _lock = threading.RLock()
@@ -44,7 +54,7 @@ GRANT_SECONDS = 1200
 # fingerprint, so a longer window covers slow model thinking without allowing
 # stale input.
 OBSERVATION_SECONDS = 600
-ACTIONS = OBSERVATION_ACTIONS | open_skydive.ACTIONS | {"observe", "hotkey", "launch"}
+ACTIONS = OBSERVATION_ACTIONS | open_skydive.ACTIONS | {"observe", "browser", "hotkey", "launch"}
 _LAUNCH_SUFFIXES = {".exe", ".lnk"}
 _HOTKEY_MODIFIERS = ("ctrl", "shift", "alt", "win")
 _HOTKEY_KEYS = frozenset({"return", "tab", "escape", "up", "down", "left", "right", "space", "delete",
@@ -484,8 +494,8 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
             raise adapter.ComputerBlocked("target 须为 500 字以内的应用名或绝对路径。", "The target must be an app name or absolute path of up to 500 characters.")
         if not isinstance(observation_id, str) or not isinstance(element_id, str):
             raise adapter.ComputerBlocked("凭据参数无效。", "The credential parameters are invalid.")
-        if steps is not None and action != "sequence":
-            raise adapter.ComputerBlocked("仅 sequence 支持 steps。", "Only sequence accepts steps.")
+        if steps is not None and action not in {"sequence", "browser"}:
+            raise adapter.ComputerBlocked("仅 sequence 和 browser 支持 steps。", "Only sequence and browser accept steps.")
         with _lock:
             if _quarantine is not None:
                 raise adapter.ComputerBlocked("输入执行器未确认退出，已拒绝继续输入；请结束授权重试清理。",
@@ -496,6 +506,10 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                 raise adapter.ComputerBlocked("操作者已暂停输入，请等待交回控制。", "Input paused by the operator.")
         linux = _use_linux_desktop(access) and action not in open_skydive.ACTIONS
         scope = "skydive" if action in open_skydive.ACTIONS else ("linux" if linux else "windows")
+        browser = action == "browser"
+        if browser and (not linux or not window.strip() or (access.vision and steps is not None)):
+            raise adapter.ComputerBlocked("网页通道仅限 Linux 普通 Agent。请明确指定窗口并将看图与操作分开。",
+                                          "Browser actions require an ordinary Linux agent, a window and separate image approval.")
         if linux:
             linux_desktop.check_action(action, access.vision, steps)
         # Linux watches physical activity in the X11 worker, never via global key injection.
@@ -590,7 +604,7 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
         else:
             _require(check)
             if linux:
-                connection = linux_desktop.LinuxConnection(check, pixels=access.vision)
+                connection = linux_desktop.LinuxConnection(check, pixels=access.vision and not browser)
             else:
                 connection = adapter.Connection(check, allow_installed=True) if access else adapter.Connection(check)
             connection.__enter__()
@@ -608,13 +622,33 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
             with_image = action == "observe" and (access is None or access.vision)
             before = connection.snapshot(window_record, images=with_image)
             _require(check)
-            if action == "observe" and not with_image:
+            if browser:
+                desktop_browser.check_document(before)
+                if not steps and access.vision and not desktop_browser.usable(before):
+                    # Same PID/XID/title, never switch windows or replay a failed action.
+                    before = connection.snapshot(window_record, images=True)
+                    _require(check)
+                    with_image = True
+            if browser and steps:
+                after, verified = desktop_browser.run_browser(
+                    connection, window_record, before, steps, lambda: _require(check), progress)
+                with _lock:
+                    _require(check)
+                    result = _observe(owner, after, window_record, access) if after is not None else {"ok": True}
+                    _status, _message = "ready", ("网页操作已结束。", "Browser actions finished.")
+                result.update(modality="chromium_document", executed=progress["executed"], verified=verified,
+                              status="completed" if verified else "unverified", needsObservation=not verified,
+                              message=_text("请根据读回内容核对业务结果，勿重复操作。",
+                                            "Check the page readback for the business result. Do not repeat the action."))
+            elif (action == "observe" or browser) and not with_image:
                 with _lock:
                     _require(check)
                     result = _observe(owner, before, window_record, access)
                     _status, _message = "ready", ("已读取窗口控件。", "Window controls were read.")
                 result.update(modality="atspi" if linux else "uia")
-            elif action == "observe":
+                if browser:
+                    result.update(modality="chromium_document", visualFallbackNeeded=not desktop_browser.usable(before))
+            elif with_image:
                 images = before["images"]
                 if not images:
                     raise adapter.ComputerBlocked("窗口画面未能安全读取，没有向模型提供其他窗口。", "The window image could not be read safely. No other window was provided to the model.")

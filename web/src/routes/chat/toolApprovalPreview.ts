@@ -585,6 +585,7 @@ function teamRunPreviewLines(plan: Record<string, unknown>, lang: "zh" | "en"): 
 }
 
 const desktopActionLabels: Record<string, [string, string]> = {
+  browser: ["浏览器网页操作", "Browser page"],
   observe: ["查看窗口", "Inspect window"], click: ["点击控件", "Click control"],
   click_at: ["按坐标点击", "Click point"], right_click: ["右键点击", "Right-click"],
   double_click: ["双击", "Double-click"], drag: ["拖拽", "Drag"],
@@ -607,16 +608,20 @@ function desktopApprovalPreview(raw: unknown, lang: "zh" | "en"): string {
   const action = String(raw.action);
   const steps = Array.isArray(raw.steps) ? raw.steps.slice(0, 6).filter(previewRecord) : [];
   const lines = [label(action)];
-  if (action === "sequence") lines[0] += zh ? "（" + steps.length + " 步）" : " (" + steps.length + " steps)";
+  const batch = action === "sequence" || action === "browser";
+  if (batch && steps.length) lines[0] += zh ? "（" + steps.length + " 步）" : " (" + steps.length + " steps)";
   if (clean(raw.window)) lines.push((zh ? "窗口名称或匹配条件  " : "Window or match  ") + clean(raw.window));
   else if (action === "observe" || action === "hotkey") lines.push(zh ? "自动匹配唯一可用窗口" : "Select the only available window");
   if (action === "launch") lines.push(clean(raw.target));
+  if (action === "browser") lines.push(raw.screenshot
+    ? (zh ? "先读网页控件，仅在没有可用控件时将窗口截图发送给当前模型。" : "Read page controls first. Send a window image to the current model only if controls are unavailable.")
+    : (zh ? "读取网页控件和执行结果，不截图。" : "Read page controls and results without screenshots."));
   if (action === "observe") lines.push(raw.screenshot
     ? (zh ? "将窗口截图发送给当前模型，并读取控件文字。" : "Send the window image to the current model and read controls.")
     : (zh ? "只读取控件文字，不截取窗口画面。" : "Read controls only, without capturing an image."));
   if (action === "skydive_observe") lines.push(zh ? "将共享画面发送给当前模型。" : "Send the shared image to the current model.");
   for (const [i, step] of steps.entries()) {
-    const parts = action === "sequence" ? [String(i + 1) + ". " + label(String(step.action))] : [];
+    const parts = batch ? [String(i + 1) + ". " + label(String(step.action))] : [];
     if (step.element != null) parts.push((zh ? "控件 " : "Control ") + clean(step.element));
     if (step.chars != null) parts.push(clean(step.chars) + (zh ? " 个字符" : " characters"));
     if (step.keys) parts.push(clean(step.keys));

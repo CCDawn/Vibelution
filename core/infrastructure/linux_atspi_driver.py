@@ -248,12 +248,24 @@ class Driver:
             snap, _ = snapshot(args)
             self.expected = snap["fingerprint"]
             return {"status": "ok", "snapshot": snap}
-        if name != "act" or not self.expected:
+        if name not in ("act", "browser_scroll") or not self.expected:
             raise ValueError
         expected, self.expected = self.expected, None
         fresh, controls = snapshot(args)
+        if fresh["fingerprint"] != expected:
+            raise ValueError
+        if name == "browser_scroll":
+            from linux_x11_pixels import ManualTakeover, PixelSession
+
+            if fresh.get("modality") != "chromium_document":
+                raise ValueError
+            try:
+                PixelSession(self.activity, clients).scroll_document(args, fresh["viewport"])
+                return {"status": "ok"}
+            except ManualTakeover:
+                return {"status": "manual"}
         row, node, press = controls[args["control"]]
-        if fresh["fingerprint"] != expected or args["action"] not in row["actions"]:
+        if args["action"] not in row["actions"]:
             raise ValueError
         if self.activity.changed():
             return {"status": "manual"}
