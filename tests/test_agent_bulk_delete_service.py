@@ -156,7 +156,8 @@ def test_bulk_archive_skips_system_fixed_role_agent(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     protected = agent_directory_service.create_agent_instance(
         display_name="System Fixed Role",
-        metadata={"fixedRole": True, "supervisedRole": "baseline"},
+        # supervisedRole marks a retired legacy Agent. Exercise the active fixed role.
+        metadata={"fixedRole": True},
         primary_mode="supervised_evolution",
         role_key="baseline",
     )

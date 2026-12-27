@@ -189,9 +189,11 @@ def test_agent_bulk_config_skips_protected_system_agent_identity_updates(tmp_pat
         prompt_template_id="prompt-chat-default",
         primary_mode="supervised_evolution",
         role_key="judge",
-        metadata={"fixedRole": True, "supervisedRole": "judge"},
+        # supervisedRole marks a retired legacy Agent. Exercise the active fixed role.
+        metadata={"fixedRole": True},
     )
     peer = agent_directory_service.create_agent_instance(display_name="Editable Bulk Identity")
+    assert agent_directory_service.get_agent(protected["agentId"])["status"] == "active"
 
     response = client.post(
         "/api/agents/bulk-config",
