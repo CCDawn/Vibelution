@@ -1,0 +1,261 @@
+"""Single-window X11 frames and addressed mouse events. No global input or focus changes."""
+
+from __future__ import annotations
+
+import base64
+import ctypes as c
+import hashlib
+import json
+import signal
+import time
+
+_Window = c.c_ulong
+_Display = c.c_void_p
+_WindowList = c.POINTER(_Window)
+_PRESS, _RELEASE, _MOTION = 4, 5, 6
+_BUTTON_PRESS, _BUTTON_RELEASE, _POINTER_MOTION = 1 << 2, 1 << 3, 1 << 6
+_BUTTON1_MOTION, _BUTTON_MOTION = 1 << 8, 1 << 13
+
+
+class _MouseEvent(c.Structure):
+    # XButtonEvent and XMotionEvent have identical layouts through state.
+    # The motion hint and its padding are zero, and XEvent is 24 longs.
+    _fields_ = [
+        ("type", c.c_int),
+        ("serial", c.c_ulong),
+        ("send_event", c.c_int),
+        ("display", _Display),
+        ("window", _Window),
+        ("root", _Window),
+        ("subwindow", _Window),
+        ("time", c.c_ulong),
+        ("x", c.c_int),
+        ("y", c.c_int),
+        ("x_root", c.c_int),
+        ("y_root", c.c_int),
+        ("state", c.c_uint),
+        ("button", c.c_uint),
+        ("same_screen", c.c_int),
+    ]
+
+
+class _Event(c.Union):
+    _fields_ = [("mouse", _MouseEvent), ("pad", c.c_long * 24)]
+
+
+class X11:
+    def __init__(self, activity):
+        import gi
+
+        gi.require_version("GdkX11", "3.0")
+        from gi.repository import Gdk, GdkX11
+
+        self.gdk = Gdk
+        self.lookup = GdkX11.X11Window.foreign_new_for_display
+        self.display, self.root = activity.display, activity.root
+        self.lib = c.CDLL("libX11.so.6")
+        self.lib.XQueryTree.argtypes = [
+            _Display,
+            _Window,
+            _WindowList,
+            _WindowList,
+            c.POINTER(_WindowList),
+            c.POINTER(c.c_uint),
+        ]
+        self.lib.XFree.argtypes = [c.c_void_p]
+        self.lib.XSendEvent.argtypes = [_Display, _Window, c.c_int, c.c_long, c.POINTER(_Event)]
+        self.lib.XSync.argtypes = [_Display, c.c_int]
+
+    def _above(self, xid):
+        # Include window-manager frames and override-redirect popups. XQueryTree
+        # orders siblings bottom to top. Never read another window's pixels.
+        child = xid
+        for _ in range(12):
+            parent, _ = self._tree(child)
+            if not parent:
+                raise ValueError
+            _, siblings = self._tree(parent)
+            yield from siblings[siblings.index(child) + 1 :]
+            if parent == self.root:
+                return
+            child = parent
+        raise ValueError
+
+    def _tree(self, xid):
+        root, parent, children, count = _Window(), _Window(), _WindowList(), c.c_uint()
+        if not self.lib.XQueryTree(
+            self.display, xid, c.byref(root), c.byref(parent), c.byref(children), c.byref(count)
+        ):
+            raise ValueError
+        try:
+            if root.value != self.root or count.value > 4096:
+                raise ValueError
+            return parent.value, children[: count.value] if count.value else []
+        finally:
+            if children:
+                self.lib.XFree(children)
+
+    def _window(self, xid):
+        if not xid or xid == self.root:
+            raise ValueError
+        window = self.lookup(self.gdk.Display.get_default(), xid)
+        if not window or window.get_scale_factor() != 1:
+            raise ValueError
+        ok, x, y = window.get_origin()
+        if not ok:
+            raise ValueError
+        return window, (x, y, window.get_width(), window.get_height())
+
+    def target(self, xid):
+        window, rect = self._window(xid)
+        x, y, width, height = rect
+        screen = self.gdk.get_default_root_window()
+        if (
+            not window.is_visible()
+            or min(x, y) < 0
+            or min(width, height) < 1
+            or width * height > 12_000_000
+            or x + width > screen.get_width()
+            or y + height > screen.get_height()
+        ):
+            raise ValueError
+        for sibling in self._above(xid):
+            other, (left, top, w, h) = self._window(sibling)
+            if other.is_visible() and left < x + width and top < y + height and left + w > x and top + h > y:
+                raise ValueError
+        return window, rect
+
+    def png(self, window, rect):
+        pixbuf = self.gdk.pixbuf_get_from_window(window, 0, 0, *rect[2:])
+        if not pixbuf or (pixbuf.get_width(), pixbuf.get_height()) != rect[2:]:
+            raise ValueError
+        ok, data = pixbuf.save_to_bufferv("png", [], [])
+        if not ok or not data or len(data) > 4 * 1024 * 1024:
+            raise ValueError
+        return data
+
+    def send(self, xid, rect, kind, point, button, state):
+        mask = {_PRESS: _BUTTON_PRESS, _RELEASE: _BUTTON_RELEASE, _MOTION: _POINTER_MOTION}[kind]
+        if kind == _MOTION and state:
+            mask |= _BUTTON1_MOTION | _BUTTON_MOTION
+        x, y = point
+        event = _Event(
+            mouse=_MouseEvent(
+                kind,
+                0,
+                1,
+                self.display,
+                xid,
+                self.root,
+                0,
+                int(time.monotonic() * 1000) & 0xFFFFFFFF,
+                x,
+                y,
+                rect[0] + x,
+                rect[1] + y,
+                state,
+                button,
+                1,
+            )
+        )
+        if not self.lib.XSendEvent(self.display, xid, False, mask, c.byref(event)):
+            raise ValueError
+        self.lib.XSync(self.display, False)
+
+
+class ManualTakeover(Exception):
+    pass
+
+
+class PixelSession:
+    def __init__(self, activity, clients):
+        self.activity = activity
+        self.clients = clients
+        self.x11 = X11(activity)
+        self.expected = None
+
+    def _target(self, args):
+        key = args["pid"], args["xid"], args["title"]
+        if sum((w["pid"], w["window_id"], w["title"]) == key for w in self.clients()) != 1:
+            raise ValueError
+        return self.x11.target(args["xid"])
+
+    def _frame(self, args):
+        window, rect = self._target(args)
+        data = self.x11.png(window, rect)
+        if self._target(args)[1] != rect:
+            raise ValueError
+        identity = json.dumps([args["pid"], args["xid"], args["title"], rect]).encode()
+        return rect, data, hashlib.sha256(identity + data).hexdigest()
+
+    def snapshot(self, args):
+        self.expected = None
+        rect, data, digest = self._frame(args)
+        self.expected = digest
+        return {
+            "fingerprint": digest,
+            "capture_id": digest,
+            "size": list(rect[2:]),
+            "incomplete": False,
+            "modality": "x11_window_screenshot",
+            "elements": [],
+            "images": [{"type": "image", "mimeType": "image/png", "data": base64.b64encode(data).decode("ascii")}],
+        }
+
+    def act(self, args):
+        expected, self.expected = self.expected, None
+        action = args["action"]
+        if (
+            not expected
+            or args["capture"] != expected
+            or action not in ("click_at", "right_click", "double_click", "drag")
+        ):
+            raise ValueError
+        rect, _, digest = self._frame(args)
+        if digest != expected:
+            raise ValueError
+        start = args["x"], args["y"]
+        end = (args["to_x"], args["to_y"]) if action == "drag" else None
+        for point in (start, end):
+            if point and any(type(v) is not int or not 0 <= v < limit for v, limit in zip(point, rect[2:])):
+                raise ValueError
+        if start == end:
+            raise ValueError
+
+        def stop(*_):
+            raise SystemExit
+
+        previous = signal.signal(signal.SIGTERM, stop)
+        try:
+            for _ in range(2 if action == "double_click" else 1):
+                self._stroke(args, rect, start, end, 3 if action == "right_click" else 1)
+                time.sleep(0.035)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+    def _stroke(self, args, rect, start, end, button):
+        def guard():
+            if self._target(args)[1] != rect:
+                raise ValueError
+            if self.activity.changed():
+                raise ManualTakeover
+
+        xid = args["xid"]
+        guard()
+        self.x11.send(xid, rect, _MOTION, start, 0, 0)
+        guard()
+        point = start
+        state = 1 << (7 + button)
+        try:
+            self.x11.send(xid, rect, _PRESS, start, button, 0)
+            time.sleep(0.02)
+            if end:
+                for i in range(1, 21):
+                    guard()
+                    point = tuple(round(a + (b - a) * i / 20) for a, b in zip(start, end))
+                    self.x11.send(xid, rect, _MOTION, point, 0, state)
+                    time.sleep(0.016)
+            guard()
+        finally:
+            # Also on cancellation or takeover. Never finish at a new endpoint.
+            self.x11.send(xid, rect, _RELEASE, point, button, state)
