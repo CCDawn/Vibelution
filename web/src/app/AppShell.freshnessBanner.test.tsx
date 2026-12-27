@@ -85,7 +85,7 @@ async function mountShell(options: { health: Record<string, unknown>; freshness:
     if (path === "/api/runtime/frontend/switch" && (init?.method ?? "GET") === "POST") {
       return json(switchResponses.shift() ?? { status: "unavailable", reason: "exhausted" });
     }
-    if (path === "/api/health") return json({ status: "ok", routesReady: true, ...options.health });
+    if (path === "/api/health") return json({ status: "ok", routesReady: true, runningVersion: "3.6.0", ...options.health });
     if (path === "/api/runtime/code-freshness") {
       freshnessFetches += 1;
       return json(options.freshness);
@@ -328,7 +328,8 @@ describe("assistant-host reload banner in the workbench shell", () => {
       health: { servingRelease: "release-serving", activeRelease: "release-serving" },
       freshness: { ...assistantHostFreshnessPayload(), requiredAction: "none" },
     });
-    expectBanner("v3.6.1");
+    expectBanner("运行 v3.6.0");
+    expect(container!.textContent).not.toContain("v3.6.1");
     expect(container!.textContent).not.toContain("个人助理需要重载");
     expect(container!.textContent).not.toContain("有更新");
   });

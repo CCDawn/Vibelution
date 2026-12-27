@@ -7,6 +7,7 @@ reads over a single authority.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,6 +17,7 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
 from core.platform_version.settler import get_watcher
+from core.web.server_shutdown import server_shutdown_requested, wait_for_server_shutdown
 
 router = APIRouter(prefix="/platform-version", tags=["platform-version"])
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -37,8 +39,27 @@ async def platform_version_stream() -> StreamingResponse:
     watcher = await get_watcher(PROJECT_ROOT)
 
     async def events() -> AsyncIterator[str]:
-        async for event in watcher.subscribe():
-            yield _sse(event)
+        # The watcher belongs to the ledger. Only close this HTTP subscription.
+        stream = watcher.subscribe()
+        shutdown = asyncio.create_task(wait_for_server_shutdown())
+        read = None
+        try:
+            while not server_shutdown_requested():
+                read = asyncio.create_task(anext(stream))
+                await asyncio.wait((read, shutdown), return_when=asyncio.FIRST_COMPLETED)
+                if shutdown.done():
+                    return
+                try:
+                    event = read.result()
+                except StopAsyncIteration:
+                    return
+                yield _sse(event)
+        finally:
+            tasks = [shutdown] if read is None else [shutdown, read]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await stream.aclose()
 
     return StreamingResponse(
         events(),

@@ -79,3 +79,15 @@ export function describeServingBuild(
     title: parts.filter(Boolean).join(" · "),
   };
 }
+
+export function trimVersion(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export function formatVersion(value: string): string {
+  return /^[vV]/.test(value) ? value : `v${value}`;
+}
+
+export function sameVersion(left: string, right: string): boolean {
+  return left.replace(/^[vV]/, "") === right.replace(/^[vV]/, "");
+}

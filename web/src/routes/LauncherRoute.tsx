@@ -310,7 +310,7 @@ export function LauncherRoute() {
       ariaLabel={lang === "zh" ? "项目启动器" : "Project launcher"}
     >
       <div className={styles.workspaceRail} data-vui-region="launcher-primary-rail">
-        <div hidden={!settingsVisible} className={styles.settingsWorkspace} data-vui-region="launcher-settings-rail" aria-label={copy.startupSettings}>
+        <div hidden={!settingsVisible} className={styles.settingsWorkspace} data-reload-blocked={settingsDirty || undefined} data-vui-region="launcher-settings-rail" aria-label={copy.startupSettings}>
           <h1 className={styles.settingsHeading}>{lang === "zh" ? "启动设置" : "Startup settings"}</h1>
           <LauncherStartupSettingsPanel
             key={settingsResetKey}

@@ -23,11 +23,20 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from config.llm_key_env import USER_ENV_FALLBACK_ENV, enable_user_env_fallback  # noqa: E402
 from config.workbench import DEFAULT_WORKBENCH_HOST, configured_backend_port  # noqa: E402
-from core.web.server_shutdown import own_server  # noqa: E402
+from core.web.server_shutdown import own_server, signal_server_shutdown  # noqa: E402
 
 
 DEFER_RUNTIME_SCENE_RETENTION_ENV = "VIBELUTION_DEFER_RUNTIME_SCENE_RETENTION"
 HTTP_GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = 2
+
+
+class WorkbenchServer(uvicorn.Server):
+    """Wake long-lived response streams before Uvicorn begins draining."""
+
+    async def shutdown(self, sockets=None) -> None:
+        signal_server_shutdown()
+        await super().shutdown(sockets)
+
 
 # Runtime scene opened by this backend process (see bootstrap below); the exit
 # seal only touches the pointer while it still references this scene.
@@ -124,7 +133,7 @@ def install_access_log_filters() -> None:
 def create_workbench_server(app: object, *, host: str, port: int) -> uvicorn.Server:
     """Build the product server with a bounded HTTP drain before lifespan cleanup."""
 
-    return uvicorn.Server(
+    return WorkbenchServer(
         uvicorn.Config(
             app,
             host=host,

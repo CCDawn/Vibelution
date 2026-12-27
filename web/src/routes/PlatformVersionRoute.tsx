@@ -10,7 +10,7 @@ import {
   subscribePlatformVersionEvents,
   type PlatformVersionStreamState,
 } from "../api/platformVersion";
-import { describeServingBuild } from "../app/servingBuildLabel";
+import { describeServingBuild, formatVersion, sameVersion, trimVersion } from "../app/servingBuildLabel";
 import {
   VButton,
   VDenseRow,
@@ -40,7 +40,19 @@ const COPY = {
     liveUnavailable: "实时更新不可用，显示最近数据",
     loadFailed: "版本读取失败",
     refresh: "刷新",
-    current: "本地记录版本",
+    overview: "版本概览",
+    running: "运行版本",
+    recorded: "工作台记录版本",
+    versionFile: "版本文件",
+    unknown: "未知",
+    runningUnreported: "旧后端未报告运行版本。",
+    runningUnavailable: "暂时无法读取运行版本。",
+    runningStale: "运行版本为最近一次读取，刷新失败。",
+    fileMatchesRunning: "与运行版本一致",
+    fileDiffersRunning: "与运行版本不一致",
+    fileRunningUnknown: "运行版本未知，无法比较",
+    fileUnreported: "未报告",
+    versionExplainer: "运行版本取自上次启动时的版本文件。工作台记录版本随变更记录更新。",
     build: "记录序号",
     runningBuild: "运行中的前端构建",
     buildUnavailable: "暂时无法读取",
@@ -48,9 +60,8 @@ const COPY = {
     buildRefreshFailed: "最近读取，刷新失败",
     patchProgress: "小版本进度",
     minorProgress: "中版本进度",
-    anchor: "版本文件",
-    anchorLag: "版本文件尚未同步",
-    anchorAligned: "已同步",
+    anchorLag: "与工作台记录版本不同步",
+    anchorAligned: "与工作台记录版本同步",
     pending: "待记录变更",
     pendingHint: "合入 main 后自动升号",
     idle: "暂无待记录的变更",
@@ -74,7 +85,19 @@ const COPY = {
     liveUnavailable: "Live updates unavailable. Showing the last snapshot.",
     loadFailed: "Could not load version",
     refresh: "Refresh",
-    current: "Local version",
+    overview: "Version overview",
+    running: "Running version",
+    recorded: "Workbench recorded version",
+    versionFile: "Version file",
+    unknown: "Unknown",
+    runningUnreported: "This backend did not report its running version.",
+    runningUnavailable: "The running version is unavailable.",
+    runningStale: "Running version is from the last read; refresh failed.",
+    fileMatchesRunning: "matches running version",
+    fileDiffersRunning: "differs from running version",
+    fileRunningUnknown: "running version unknown; comparison unavailable",
+    fileUnreported: "not reported",
+    versionExplainer: "The running version comes from the version file at startup. The workbench record follows the change history.",
     build: "Record number",
     runningBuild: "Running frontend build",
     buildUnavailable: "temporarily unavailable",
@@ -82,9 +105,8 @@ const COPY = {
     buildRefreshFailed: "last read, refresh failed",
     patchProgress: "Small-version progress",
     minorProgress: "Middle-version progress",
-    anchor: "File anchor",
-    anchorLag: "Projection lags the ledger",
-    anchorAligned: "Projection matches the ledger",
+    anchorLag: "differs from workbench record",
+    anchorAligned: "matches workbench record",
     pending: "Unreleased pending",
     pendingHint: "Settles automatically after main advances",
     idle: "Nothing pending",
@@ -122,7 +144,7 @@ export function PlatformVersionRoute() {
   const client = useQueryClient();
   // Read the health snapshot owned by AppShell; route files never open HTTP
   // transport themselves. When the shell has not populated it, we say so
-  // instead of inventing a running build.
+  // instead of inventing a running version or build.
   const healthQuery = useQuery<BackendHealth>({
     queryKey: queryKeys.backendHealth(),
     queryFn: skipToken,
@@ -153,6 +175,56 @@ export function PlatformVersionRoute() {
   const serving = describeServingBuild(healthQuery.data, lang);
   const healthLoading = healthQuery.isFetching && !healthQuery.data;
   const healthFailed = healthQuery.isError || healthQuery.isRefetchError || (!healthQuery.data && !healthLoading);
+  const runningVersion = trimVersion(healthQuery.data?.runningVersion);
+  const hasRunningVersion = Boolean(runningVersion);
+  const runningVersionState = hasRunningVersion
+    ? (healthFailed ? "stale" : "reported")
+    : healthQuery.data
+      ? "unreported"
+      : healthFailed
+        ? "unavailable"
+        : "loading";
+  const runningVersionValue = hasRunningVersion
+    ? formatVersion(runningVersion)
+    : runningVersionState === "loading"
+      ? copy.loading
+      : runningVersionState === "unavailable"
+        ? copy.buildUnavailable
+        : copy.unknown;
+  const runningVersionNote = runningVersionState === "unreported"
+    ? copy.runningUnreported
+    : runningVersionState === "stale"
+      ? copy.runningStale
+      : runningVersionState === "unavailable"
+        ? copy.runningUnavailable
+        : "";
+  const recordedVersion = trimVersion(data?.currentVersion);
+  const recordedVersionValue = recordedVersion ? formatVersion(recordedVersion) : "—";
+  const fileVersion = trimVersion(data?.fileVersion);
+  const fileRelation = fileVersion
+    ? hasRunningVersion
+      ? sameVersion(fileVersion, runningVersion) ? "match" : "differ"
+      : "unknown-running"
+    : data
+      ? "unreported"
+      : query.isLoading
+        ? "loading"
+        : "unavailable";
+  const fileRelationLabel = fileRelation === "match"
+    ? copy.fileMatchesRunning
+    : fileRelation === "differ"
+      ? copy.fileDiffersRunning
+      : fileRelation === "unknown-running"
+        ? copy.fileRunningUnknown
+        : fileRelation === "unreported"
+          ? copy.fileUnreported
+          : fileRelation === "loading"
+            ? copy.loading
+            : copy.buildUnavailable;
+  const fileVersionValue = fileVersion ? formatVersion(fileVersion) : "—";
+  const fileLedgerRelation = fileVersion && data
+    ? (data.fileBehind ? copy.anchorLag : copy.anchorAligned)
+    : "";
   const runningBuildLabel = serving.title
     ? (healthFailed ? serving.title + " · " + copy.buildRefreshFailed : serving.title)
     : healthQuery.data ? copy.buildUnreported : healthFailed ? copy.buildUnavailable : copy.loading;
@@ -204,13 +276,50 @@ export function PlatformVersionRoute() {
         </div>
       </header>
 
-      <VPanel ariaLabel={copy.current} className={styles.panel}>
-        <VDenseToolbar ariaLabel={copy.current}>
-          <VMetricChip label={copy.current} value={data?.currentVersion ?? "—"} />
+      <VPanel ariaLabel={copy.overview} className={styles.panel}>
+        <VDenseToolbar ariaLabel={copy.overview}>
+          <VMetricChip
+            label={copy.running}
+            value={runningVersionValue}
+            data-version-kind="running-version"
+            data-running-state={runningVersionState}
+            data-running-version={runningVersion}
+          />
+          <VMetricChip
+            label={copy.recorded}
+            value={recordedVersionValue}
+            data-version-kind="workbench-record-version"
+            data-record-version={recordedVersion}
+          />
           {runningBuildState === "reported" && !serving.warning ? <VStatusChip tone="neutral">
             {lang === "zh" ? "前端已就绪" : "Frontend ready"}
           </VStatusChip> : null}
         </VDenseToolbar>
+        <p className={styles.cadenceNote} data-version-explainer>{copy.versionExplainer}</p>
+        {runningVersionNote ? (
+          <VDenseRow>
+            <span
+              className={runningVersionState === "unreported" || runningVersionState === "unavailable"
+                ? styles.warningNote
+                : styles.rowMuted}
+              data-version-notice="running-version"
+              data-running-state={runningVersionState}
+            >
+              {runningVersionNote}
+            </span>
+          </VDenseRow>
+        ) : null}
+        <VDenseRow>
+          <span
+            className={fileRelation === "differ" ? styles.warningNote : styles.rowMuted}
+            data-version-kind="version-file"
+            data-version-relation={fileRelation}
+            data-file-version={fileVersion}
+          >
+            {copy.versionFile}: {fileVersionValue} · {fileRelationLabel}
+            {fileLedgerRelation ? ` · ${fileLedgerRelation}` : ""}
+          </span>
+        </VDenseRow>
         <VDenseRow>
           <span className={styles.rowMuted} data-version-kind="running-frontend-build" data-build-state={runningBuildState}>
             {copy.runningBuild}: {runningBuildLabel}
@@ -218,7 +327,7 @@ export function PlatformVersionRoute() {
         </VDenseRow>
         <details data-version-details>
           <summary className={styles.disclosureSummary}>{lang === "zh" ? "版本记录详情" : "Version record details"}</summary>
-          <VDenseToolbar ariaLabel={copy.current}>
+          <VDenseToolbar ariaLabel={copy.recorded}>
             <VMetricChip label={copy.build} value={data ? `#${data.build}` : "—"} />
             <VMetricChip
               label={copy.patchProgress}
@@ -230,16 +339,9 @@ export function PlatformVersionRoute() {
             />
           </VDenseToolbar>
           <VDenseRow>
-            <div className={styles.rowBetween}>
-              <span className={styles.rowMuted}>
-                {copy.anchor}: {data?.fileVersion || "—"}
-                {" · "}
-                {!data ? "—" : data.fileBehind ? copy.anchorLag : copy.anchorAligned}
-              </span>
-              <span className={styles.rowMuted}>
-                {!data ? "—" : data.unreleasedPending ? `${copy.pending}: ${data.unreleasedSummary}` : copy.idle}
-              </span>
-            </div>
+            <span className={styles.rowMuted}>
+              {!data ? "—" : data.unreleasedPending ? `${copy.pending}: ${data.unreleasedSummary}` : copy.idle}
+            </span>
           </VDenseRow>
           {data && cadence ? (
             <p className={styles.cadenceNote}>
@@ -281,7 +383,7 @@ export function PlatformVersionRoute() {
                     <td className={styles.summary}>
                       <span className={styles.summaryCell}>
                         {lang === "zh" && entry.kind === "baseline" && entry.summary?.startsWith("Ledger baseline adopted at ")
-                          ? `从 ${entry.version} 开始记录本地版本。`
+                          ? `从 ${entry.version} 开始记录工作台版本。`
                           : entry.summary || entry.head_subject}
                       </span>
                     </td>

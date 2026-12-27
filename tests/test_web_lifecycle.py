@@ -1422,6 +1422,7 @@ def test_health_adds_first_message_readiness_without_changing_existing_fields():
     assert body["status"] == "ok"
     assert body["routesReady"] is False
     assert body["shellReady"] is False
+    assert body["runningVersion"] == app.version
     assert body["pid"] == os.getpid()
     assert body["firstMessageReady"] is False
     assert body["dependencies"] == {

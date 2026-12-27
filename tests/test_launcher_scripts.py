@@ -889,6 +889,8 @@ def test_python_launcher_selects_venv_pythonw_on_windows(monkeypatch, tmp_path):
     pythonw_exe = venv_scripts / "pythonw.exe"
     python_exe.write_bytes(b"")
     pythonw_exe.write_bytes(b"")
+    # Simulate Windows selection while keeping paths on the host filesystem.
+    monkeypatch.setattr(launcher, "Path", type(tmp_path))
     monkeypatch.setattr(launcher.os, "name", "nt")
 
     result = launcher._select_background_python(str(python_exe))
@@ -1111,7 +1113,67 @@ def test_python_launcher_posix_command_line_fallback_recognizes_this_checkout_wi
     assert launcher._is_project_workbench_pid(4242) is True
 
 
-def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch):
+@pytest.mark.parametrize("status", [202, 409, 503])
+def test_python_launcher_operator_restart_waits_for_saved_work(monkeypatch, status):
+    launcher = _load_python_launcher()
+    state = {"host": "127.0.0.1", "backendPid": 111, "backendPort": 8123}
+    events = []
+    replies = iter([
+        (200, {"pid": 111, "workspaceRoot": str(launcher.PROJECT_ROOT), "servingRelease": "release-old"}),
+        (200, {"controlToken": "fixture"}),
+        (status, {"accepted": status == 202, "mode": "local_retire"}),
+    ])
+
+    class Connection:
+        def __init__(self, host, port, **kwargs):
+            assert (host, port) == ("127.0.0.1", 8123)
+
+        def request(self, method, path, body=None, headers=None):
+            events.append((method, path))
+            if method == "POST":
+                assert headers["X-Vibelution-Control-Token"] == "fixture"
+                assert json.loads(body) == {
+                    "source": "electron_user_restart", "reason": "user_restart", "interruptActiveWork": True,
+                }
+
+        def getresponse(self):
+            code, data = next(replies)
+            return types.SimpleNamespace(status=code, read=lambda *_: json.dumps(data).encode())
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(launcher, "HTTPConnection", Connection)
+    monkeypatch.setattr(launcher, "_read_state", lambda: state)
+    monkeypatch.setattr(launcher, "_listening_pid_for_port", lambda port: 111 if len(events) < 3 else 0)
+    monkeypatch.setattr(launcher, "_is_project_workbench_pid", lambda pid: pid == 111)
+    monkeypatch.setattr(launcher, "_pid_probe", lambda pid: "alive" if len(events) < 3 else "dead")
+    monkeypatch.setattr(launcher, "_terminate_pid", lambda pid: pytest.fail("unexpected forced termination"))
+    monkeypatch.setattr(launcher, "_write_state", lambda state: events.append("closed"))
+    monkeypatch.setattr(launcher, "_seal_active_runtime_scene", lambda *_: None)
+    if status != 202:
+        with pytest.raises(RuntimeError, match=str(status)):
+            launcher._stop_backend(operator_restart=True)
+    else:
+        assert launcher._stop_backend(operator_restart=True)["restartFromRelease"] == "release-old"
+    assert events == [
+        ("GET", "/api/health"), ("GET", "/api/control-token"), ("POST", "/api/runtime/shutdown"),
+    ] + (["closed"] if status == 202 else [])
+
+
+def test_python_launcher_restart_refuses_mismatched_live_listener(monkeypatch):
+    launcher = _load_python_launcher()
+    monkeypatch.setattr(launcher, "_read_state", lambda: {"backendPid": 111, "backendPort": 8123})
+    monkeypatch.setattr(launcher, "_listening_pid_for_port", lambda port: 222)
+    monkeypatch.setattr(launcher, "_pid_probe", lambda pid: "alive")
+    monkeypatch.setattr(launcher, "_terminate_pid", lambda pid: pytest.fail("unexpected termination"))
+    monkeypatch.setattr(launcher, "HTTPConnection", lambda *_a, **_k: pytest.fail("unexpected HTTP request"))
+    with pytest.raises(RuntimeError, match="identity"):
+        launcher._stop_backend(operator_restart=True)
+
+
+@pytest.mark.parametrize("action, operator", [("restart", True), ("internal-restart", False)])
+def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch, action, operator):
     launcher = _load_python_launcher()
     calls: list[tuple[str, object]] = []
     source_identity = {
@@ -1134,24 +1196,28 @@ def test_python_launcher_restart_builds_before_stopping_backend(monkeypatch):
         "_assert_runtime_source_identity",
         lambda identity: calls.append(("assert", identity)),
     )
-    monkeypatch.setattr(launcher, "_stop_backend", lambda: calls.append(("stop", None)) or {})
+    def stop(*, operator_restart):
+        calls.append(("stop", operator_restart))
+        return {"restartFromRelease": "release-old"} if operator_restart else {}
+
+    monkeypatch.setattr(launcher, "_stop_backend", stop)
     monkeypatch.setattr(
         launcher,
         "_start_backend",
-        lambda port, host, *, no_browser: calls.append(
-            ("start", {"port": port, "host": host, "noBrowser": no_browser})
+        lambda port, host, *, no_browser, restart_from_release: calls.append(
+            ("start", {"port": port, "host": host, "noBrowser": no_browser, "old": restart_from_release})
         )
         or {"instanceGeneration": 2, "previousInstanceHandles": [111]},
     )
 
-    result = launcher.main(["--action", "restart", "--host", "127.0.0.1", "--port", "8123", "--no-browser"])
+    result = launcher.main(["--action", action, "--host", "127.0.0.1", "--port", "8123", "--no-browser"])
 
     assert result == 0
     assert calls == [
         ("build", source_identity),
         ("assert", source_identity),
-        ("stop", None),
-        ("start", {"port": 8123, "host": "127.0.0.1", "noBrowser": True}),
+        ("stop", operator),
+        ("start", {"port": 8123, "host": "127.0.0.1", "noBrowser": True, "old": "release-old" if operator else ""}),
     ]
 
 

@@ -182,6 +182,7 @@ import {
   shouldArmBrowserProjectCloseGuard,
   shouldBlockWorkbenchWindowClose,
 } from "./projectCloseGuard";
+import { followServingRelease } from "./frontendBuildProbe";
 import { useStableBeforeUnload } from "./useStableBeforeUnload";
 import { VStatusChip, type VStatusTone } from "../components/vui/aesthetic/VStatusChip";
 import { VButton } from "../components/vui/primitives/VButton";
@@ -1577,6 +1578,11 @@ export function AppShell() {
     const serving = backendHealthQuery.data?.servingRelease?.trim();
     if (serving) setFallbackLoadedRelease((previous) => previous || serving);
   }, [backendHealthQuery.data, metaLoadedRelease]);
+  useEffect(() => {
+    // Explicit restart and switch actions already own their completion reload.
+    if (backendHealthUnavailable || lifecycleControlActive || switchAndReloadState === "pending") return;
+    followServingRelease(backendHealthQuery.data, loadedRelease);
+  }, [backendHealthQuery.data, backendHealthUnavailable, lifecycleControlActive, loadedRelease, switchAndReloadState]);
   const legacyBannerChannelActive = shouldShowUpdateBanner({
     verdict: updateBannerVerdict,
     diskHead: updateBannerDiskHead,
