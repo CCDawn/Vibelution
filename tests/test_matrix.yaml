@@ -410,6 +410,19 @@ rules:
       - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_financial_assistant_service.py tests/test_financial_report_tools.py tests/test_financial_report_registry.py tests/test_financial_knowledge_service.py tests/test_financial_tool_runtime.py tests/test_rag_retrieval_service.py tests/test_rag_vector_index_service.py tests/test_team_knowledge_tools.py tests/test_tool_authorization_execution.py -q"
     notes:
       - "No real model is called. Loopback HTTP fixtures and native governed-store fixtures are not RAGFlow end-to-end verification."
+  - id: kaggle-competition
+    description: "Read-only Kaggle intake, project isolation, Squares scoring and offline workflow compatibility."
+    executionLayers:
+      - "focused"
+    paths:
+      - "core/research/kaggle/**"
+      - "core/research/workflow/kaggle_offline_definition.py"
+      - "core/web/services/team_workflow/kaggle/**"
+      - "core/web/routes/team_workflows/kaggle.py"
+      - "tests/fixtures/kaggle/**"
+      - "tests/test_kaggle_*.py"
+    commands:
+      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_kaggle_campaigns.py tests/test_kaggle_squares.py tests/test_kaggle_workflow_compatibility.py tests/test_kaggle_batch_compatibility.py -q"
   - id: operator-optimization
     description: "Independent operator contracts, CUDA admission, canonical artifacts and workflow bridges."
     executionLayers:

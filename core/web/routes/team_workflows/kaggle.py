@@ -1,0 +1,119 @@
+"""Kaggle campaign API. Only local CSV evaluation is supported."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
+
+from core.research.kaggle.squares import MAX_BYTES
+from core.web.services.team_service import TeamNotFoundError
+from core.web.services.team_workflow.kaggle import campaigns
+from core.web.services.team_workflow.research_projects import (
+    ResearchProjectNotFoundError,
+)
+from core.web.services.team_workflow.research_runtime.operator_authorization import (
+    server_operator_scope_from_http,
+)
+from core.web.services.team_workflow.research_runtime.operator_permissions import (
+    operator_has_privileged_role,
+)
+
+from ._router import router
+
+_PATH = "/kaggle/campaigns"
+
+
+class KaggleCampaignRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    teamId: str = Field(min_length=1, max_length=160)
+    researchProjectId: str = Field(min_length=1, max_length=160)
+    url: str = Field(min_length=1, max_length=2048)
+
+
+@contextmanager
+def _authorized(request: Request):
+    try:
+        with server_operator_scope_from_http(request) as actor:
+            if not operator_has_privileged_role(actor.roles):
+                raise PermissionError("command_forbidden")
+            yield
+    except PermissionError as exc:
+        raise HTTPException(403, detail="command_forbidden") from exc
+    except (TeamNotFoundError, ResearchProjectNotFoundError, FileNotFoundError) as exc:
+        raise HTTPException(404, detail="找不到团队、项目或课题") from exc
+    except campaigns.CampaignConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+
+
+@router.post(_PATH, response_model=campaigns.Campaign)
+def kaggle_campaign_open(request: Request, payload: KaggleCampaignRequest):
+    with _authorized(request):
+        return campaigns.open_campaign(
+            payload.teamId, payload.researchProjectId, payload.url
+        )
+
+
+@router.get(_PATH + "/{campaign_id}", response_model=campaigns.Campaign)
+def kaggle_campaign_get(
+    request: Request, campaign_id: str, teamId: str, researchProjectId: str
+):
+    with _authorized(request):
+        return campaigns.get_campaign(teamId, researchProjectId, campaign_id)
+
+
+@router.post(_PATH + "/{campaign_id}/refresh", response_model=campaigns.Campaign)
+def kaggle_campaign_refresh(
+    request: Request,
+    campaign_id: str,
+    teamId: str,
+    researchProjectId: str,
+    snapshotId: str,
+):
+    with _authorized(request):
+        return campaigns.refresh(teamId, researchProjectId, campaign_id, snapshotId)
+
+
+@router.post(
+    _PATH + "/{campaign_id}/evaluations",
+    response_model=campaigns.Report,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "text/csv": {"schema": {"type": "string", "format": "binary"}},
+            },
+        }
+    },
+)
+async def kaggle_score_candidate(
+    request: Request,
+    campaign_id: str,
+    teamId: str,
+    researchProjectId: str,
+    snapshotId: str,
+):
+    with _authorized(request):
+        if (
+            request.headers.get("content-type", "").partition(";")[0].strip().lower()
+            != "text/csv"
+        ):
+            raise HTTPException(415, detail="请发送 text/csv 文件内容")
+        data = bytearray()
+        async for part in request.stream():
+            if len(data) + len(part) > MAX_BYTES:
+                raise HTTPException(413, detail="候选文件超过本地评分大小限制")
+            data.extend(part)
+        return await run_in_threadpool(
+            campaigns.score_candidate,
+            teamId,
+            researchProjectId,
+            campaign_id,
+            snapshotId,
+            bytes(data),
+        )
