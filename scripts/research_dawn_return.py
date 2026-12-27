@@ -354,7 +354,15 @@ def successor(root, team, handoff, state):
     if target["status"] != "draft" or ledger.list_experiments(**rid):
         return None
     held = feedback.held_action(root, child, state["revision"])
-    return held or {
+    if held:
+        return held
+    if record is None:
+        from scripts.research_dawn_loop import review_handoff
+
+        reviewed = review_handoff(root, team, child)
+        if reviewed:
+            return {"parent": parent, "knowledgeId": handoff["knowledgeId"], **reviewed}
+    return {
         "state": "waiting_review",
         "parent": parent,
         "child": child,

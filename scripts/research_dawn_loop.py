@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from core.research.workflow.dawn_continuation import canonical, digest, read, require
 from scripts import research_dawn_continuation as c
 from scripts import research_dawn_depth as depth
@@ -19,6 +21,129 @@ MAX_SUBMISSIONS = 2  # Original design plus one correction before each panel.
 
 def sha(obj):
     return digest(canonical(obj))
+
+
+def _check_delivery(batch, role, agent, message, material):
+    """Verify a stored answer against the exact submitted material, without a session call."""
+    identity = message["identity"]
+    require(identity["agent"] == agent, "foreign reviewer")
+    for folder in batch.glob(f"loop-{role}-*"):
+        if not (folder / "accepted.json").exists():
+            continue
+        saved = read(folder / "accepted.json")
+        if saved["request"] != identity["request"]:
+            continue
+        req = feedback._bound(folder / "request.json", identity["request"])
+        prompt = req["content"]
+        usage = saved["usage"]
+        answer = (
+            feedback._text(saved["answer"]).removeprefix("```json").removesuffix("```")
+        )
+        require(
+            all(saved[k] == identity[k] for k in ("agent", "session", "turn"))
+            and req["source"] == identity["session"]
+            and req["agent"] == agent
+            and folder.name == f"loop-{role}-" + digest(prompt.encode())[:24]
+            and prompt.endswith(
+                "\nsubject=" + sha(material) + "\n材料=" + canonical(material).decode()
+            )
+            and message["answer"]["subject"] == sha(material)
+            and json.loads(answer) == message["answer"]
+            and usage["source"] == "provider_usage"
+            and type(usage["totalTokens"]) is int
+            and usage["totalTokens"] > 0
+            and feedback._text(usage["llmModelId"]),
+            "unverified review answer",
+        )
+        return
+    raise ValueError("missing review delivery")
+
+
+def review_handoff(root, team, child):
+    """Project a terminal first review. Never use a status file to authorize work."""
+    dispatch = root / "dispatch"
+    path = dispatch / "loop-status.json"
+    policy_path = dispatch / "loop-policy.json"
+    if not policy_path.exists():
+        return None
+    policy = read(policy_path)
+    if policy.get("firstDraft", {}).get("child") != child:
+        return None
+    # A crash after final.json but before publishing the status is recoverable.
+    marker = read(path) if path.exists() else {}
+    actions = {
+        "plan_reviewed": "prepare_execution_package",
+        "revision_limit": "revise_plan",
+        "precheck_hold": "revise_plan",
+        "safety_hold": "resolve_review",
+    }
+    # Recompute the ticket from the live draft, control revision and policy.
+    # This digest only identifies the existing review. Never run in execute mode.
+    pin = digest(policy_path.read_bytes())
+    current = tick(root, team, pin, execute=False)
+    if marker.get("child") == child and marker.get("state") in actions:
+        require(current == marker, "stale review")
+    if current["state"] == "prepare_plan":
+        return None
+    require(
+        current["state"] in actions
+        and current["child"] == child
+        and type(current["attempt"]) is int
+        and 1 <= current["attempt"] <= MAX_ATTEMPTS,
+        "inactive review",
+    )
+    if current["state"] == "plan_reviewed":
+        ticket = current["ticket"]
+        folder = dispatch / "loop" / ticket
+        receipt = read(folder / "reviewed-plan.json", current["review"])
+        require(
+            read(folder / f"revision-{current['attempt']}.json") == receipt
+            and not receipt["duplicate"],
+            "changed review",
+        )
+        subject = receipt["subject"]
+        messages = [subject["author"], *receipt["votes"]]
+        for key in ("session", "turn"):
+            require(
+                len({feedback._text(m["identity"][key]).casefold() for m in messages})
+                == 3,
+                "shared review identity",
+            )
+        for role, message in zip(("author", "lead", "review"), messages, strict=True):
+            _check_delivery(
+                root / current["batch"],
+                role,
+                policy["agents"][role],
+                message,
+                {
+                    "ticket": ticket,
+                    "data": subject["task"] if role == "author" else subject,
+                },
+            )
+    require(
+        (read(path) if path.exists() else {}) == marker
+        and read(policy_path, pin) == policy
+        and read(dispatch / "loop" / current["ticket"] / "final.json") == current
+        and not _claimed(root, child),
+        "review changed",
+    )
+    return {
+        **{
+            key: current[key]
+            for key in (
+                "state",
+                "child",
+                "ticket",
+                "batch",
+                "attempt",
+                "review",
+                "precheck",
+            )
+            if key in current
+        },
+        **BOUNDARY,
+        "nextAction": actions[current["state"]],
+    }
 
 
 def native(batch, policy):
