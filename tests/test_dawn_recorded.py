@@ -219,3 +219,98 @@ def test_evidence_change_after_creation_blocks_pointer_until_reverified(
     assert case["path"].read_bytes() == before
     assert cycle.run(tmp_path, case["team"], execute=True)["state"] == "drafted"
     assert len(snapshot(case)["rounds"]) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["none", "ambiguous", "active", "different", "unsigned", "knowledge", "unbound"],
+)
+def test_existing_draft_after_rejected_attempt_is_read_only(
+    tmp_path, monkeypatch, change
+):
+    case = fixture(tmp_path, monkeypatch, ticket="stale")
+    team, ledger = case["team"], case["ledger"]
+    child = cycle.run(tmp_path, team, execute=True)["child"]
+    parent = case["handoff"]["roundId"]
+    put(tmp_path / "dawn-p0/package-locations" / (parent + ".json"))
+    batch = tmp_path / "r9999-20261227"
+    pins = {"result.json": "1" * 64, "release.json": "2" * 64}
+    audit = put(
+        batch / "acceptance.json",
+        round=parent,
+        result=pins["result.json"],
+        release=pins["release.json"],
+        promote=False,
+    )
+    proof = {
+        "round": parent,
+        "promote": False,
+        "pins": {**pins, "acceptance.json": audit},
+    }
+    signoff = put(
+        batch / "signoff.json",
+        **proof,
+        experiment="accepted-id",
+        modelsUpdated=False,
+        baseUpdated=False,
+    )
+    put(batch / "evidence_receipt.json", **proof, signoff=signoff)
+    put(
+        batch / "kb-receipt.json",
+        round=parent,
+        audit=audit,
+        item="wrong" if change == "knowledge" else case["handoff"]["knowledgeId"],
+    )
+    accepted = {
+        "experimentId": "accepted-id",
+        "teamId": "dawn",
+        "roundId": parent,
+        "status": "accepted",
+        "decision": "accepted",
+        "reviewVerdict": "passed",
+        "reviewSummary": audit,
+        "reviewedBy": "peer",
+        "decidedBy": "lead",
+        "executedBy": "worker",
+        "reviewedRole": "independent_reviewer",
+        "decidedRole": "research_lead",
+        "executedRole": "executor",
+        "spec": {
+            "operation": "frozen",
+            "parent": "prior",
+            "training": False,
+            "rental": False,
+            "promote": False,
+        },
+    }
+    accepted["specDigest"] = cycle.digest(
+        returned._dump_canonical(accepted["spec"]).encode()
+    )
+    status = {"ambiguous": "accepted", "active": "running"}.get(change, "rejected")
+    earlier = dict(accepted, experimentId="previous-id", status=status, decision=status)
+    if change == "different":
+        earlier["spec"] = {**accepted["spec"], "parent": "unrelated"}
+        earlier["specDigest"] = cycle.digest(
+            returned._dump_canonical(earlier["spec"]).encode()
+        )
+    if change == "unsigned":
+        accepted["reviewSummary"] = "other"
+    if change == "unbound":
+        put(case["path"], **{**read(case["path"]), "nextRoundId": "rnd_" + "9" * 32})
+    monkeypatch.setattr(returned, "_ledger", lambda _: ledger)
+    monkeypatch.setattr(
+        ledger,
+        "list_experiments",
+        lambda *, team_id, round_id: [earlier, accepted] if round_id == parent else [],
+    )
+    monkeypatch.setattr(returned, "recorded_proposal", lambda *_: None)
+    monkeypatch.setattr(returned, "_delivery", lambda *a, **kw: (batch, pins, {}, {}))
+    before = snapshot(case)
+    result = cycle.run(tmp_path, team, execute=True)
+    assert snapshot(case) == before
+    if change == "none":
+        assert result["state"] == "waiting_review" and result["child"] == child
+        assert result["nextAction"] == "review_plan" and result["execution"] is False
+    else:
+        assert result["state"] in {"waiting_return_ticket", "review_conflict"}
+        assert not result.get("execution")

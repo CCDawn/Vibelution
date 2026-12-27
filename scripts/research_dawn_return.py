@@ -8,6 +8,7 @@ from pathlib import Path
 from core.research.workflow.dawn_continuation import digest, read, require
 from core.web.services.research_ledger_service import (
     ResearchLedgerService,
+    _dump_canonical,
     _experiment_snapshot,
 )
 from scripts import dawn_interrupt_probe as probe
@@ -315,6 +316,73 @@ def pending(root, team, handoff, state):
     return _current(root, team, _ledger(team), handoff["roundId"], "awaiting_review")
 
 
+def _require_signed_acceptance(exp, parent):
+    require(
+        exp["teamId"] == "dawn"
+        and exp["roundId"] == parent
+        and exp["status"] == exp["decision"] == "accepted"
+        and exp["reviewVerdict"] == "passed"
+        and exp["reviewedRole"] == "independent_reviewer"
+        and exp["decidedRole"] == "research_lead"
+        and exp["executedRole"] == "executor"
+        and len({exp["reviewedBy"], exp["decidedBy"], exp["executedBy"]}) == 3,
+        "unsigned experiment",
+    )
+
+
+def _signed_retry(root, team, ledger, handoff):
+    """Only recognize an existing successor. Never choose or create one from retries."""
+    from scripts.research_dawn_continuation import parent_project
+
+    parent = handoff["roundId"]
+    rid = {"team_id": "dawn", "round_id": parent}
+    attempts = ledger.list_experiments(**rid)
+    accepted = [e for e in attempts if e["status"] == "accepted"]
+    if len(attempts) < 2 or len(accepted) != 1:
+        return False
+    exp = accepted[0]
+    spec = exp["spec"]
+    if not all(
+        e["decision"] == e["status"] in {"accepted", "rejected"}
+        and digest(_dump_canonical(e["spec"]).encode()) == e["specDigest"]
+        and e["spec"]["operation"] == spec["operation"]
+        and e["spec"]["parent"] == spec["parent"]
+        and all(e["spec"].get(k) is False for k in ("training", "rental", "promote"))
+        for e in attempts
+    ):
+        return False
+    _require_signed_acceptance(exp, parent)
+    parent_project(
+        team / "ledger.sqlite3", parent, created_child=handoff["nextRoundId"]
+    )
+    batch, hashes, _, _ = _delivery(root, team, parent, exp, training=False)
+    kb = read(batch / "kb-receipt.json")
+    evidence = read(batch / "evidence_receipt.json")
+    proof = feedback._bound(batch / "signoff.json", evidence["signoff"])
+    audit = feedback._bound(batch / "acceptance.json", kb["audit"])
+    require(
+        kb["item"] == handoff["knowledgeId"]
+        and kb["round"]
+        == proof["round"]
+        == evidence["round"]
+        == audit["round"]
+        == parent
+        and proof["experiment"] == exp["experimentId"]
+        and proof["baseUpdated"] is proof["modelsUpdated"] is False
+        and proof["promote"] is evidence["promote"] is audit["promote"] is False
+        and proof["pins"] == evidence["pins"]
+        and proof["pins"]["acceptance.json"] == kb["audit"]
+        and kb["audit"] in exp["reviewSummary"]
+        and all(
+            proof["pins"][k + ".json"] == hashes[k + ".json"] == audit[k]
+            for k in ("release", "result")
+        )
+        and ledger.list_experiments(**rid) == attempts,
+        "inconsistent retry handoff",
+    )
+    return True
+
+
 def successor(root, team, handoff, state):
     """Recognize team-managed successors without impersonating their controller."""
     if handoff["stage"] != "drafted" or state["mode"] != "auto" or state["active"]:
@@ -331,7 +399,7 @@ def successor(root, team, handoff, state):
     record = _current(root, team, ledger, parent, "accepted")
     if record is None:
         proposal = recorded_proposal(root, team, handoff, state)
-        if proposal is None:
+        if proposal is None and not _signed_retry(root, team, ledger, handoff):
             return None
     else:
         progress = feedback.review_action(root, record)
@@ -403,17 +471,7 @@ def recorded_proposal(root, team, handoff, state):
         and digest(rows[0]["spec_json"].encode()) == exp["specDigest"],
         "invalid recorded handoff",
     )
-    require(
-        exp["teamId"] == "dawn"
-        and exp["roundId"] == parent
-        and exp["status"] == exp["decision"] == "accepted"
-        and exp["reviewVerdict"] == "passed"
-        and exp["reviewedRole"] == "independent_reviewer"
-        and exp["decidedRole"] == "research_lead"
-        and exp["executedRole"] == "executor"
-        and len({exp["reviewedBy"], exp["decidedBy"], exp["executedBy"]}) == 3,
-        "unsigned experiment",
-    )
+    _require_signed_acceptance(exp, parent)
     batch, hashes, release, marker = _delivery(root, team, parent, exp, training=True)
     seal = hashes["result.json"]
     require(
