@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import itertools
 import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 
+from core.web.services import research_dawn_worker as worker
 from core.web.services.research_batch_service import (
     ResearchBatchLeaseError,
     ResearchBatchService,
@@ -43,6 +46,7 @@ from core.web.services.research_r3_coordinator import (
     ResearchR3ValidationError,
     make_dawn_cpu_fixture_config,
 )
+from core.web.services.research_r3_runtime import ResearchR3Runtime
 from core.web.services.research_registry_service import (
     ResearchRegistryActiveVersionConflictError,
     ResearchRegistryError,
@@ -262,7 +266,7 @@ def _outputs() -> list[dict[str, Any]]:
     ]
 
 
-def _create_job(harness: dict[str, Any], operation_id: str) -> dict[str, Any]:
+def _create_job(harness: dict[str, Any], operation_id: str, *, total_steps: int = 2) -> dict[str, Any]:
     return harness["coordinator"].create_training_job(
         team_id=TEAM,
         operation_id=operation_id,
@@ -273,7 +277,7 @@ def _create_job(harness: dict[str, Any], operation_id: str) -> dict[str, Any]:
         code_commit="abc1234",
         entrypoint={"module": "core.web.services.research_dawn_worker"},
         environment_fingerprint={"python": "3.12", "cpu": True},
-        training_config=_config(),
+        training_config=_config(total_steps=total_steps),
         data_version="fixture-v1",
         base_checkpoint_hash="0" * 64,
         seed=7,
@@ -1217,6 +1221,85 @@ def test_parent_crash_recovery_before_and_after_evidence_publish(
     assert evidence["final"]["completedReads"] == 5
     for artifact in harness["batch"].list_artifacts(team_id=TEAM, job_id=job_id):
         harness["batch"].verify_artifact(artifact)
+
+
+@pytest.mark.parametrize(("total_steps", "remaining_chunks"), [(6, 2), (2, 0)])
+def test_runtime_restart_waits_for_old_workspace_and_resumes_verified_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, total_steps: int, remaining_chunks: int,
+) -> None:
+    harness = _services(tmp_path)
+    coordinator = harness["coordinator"]
+    batch = harness["batch"]
+    job_id = _create_job(harness, "runtime-handoff", total_steps=total_steps)["jobId"]
+    lease = _register_and_claim(harness, job_id)
+    old = dict(team_id=TEAM, job_id=job_id, worker_id="worker-1",
+               lease_id=lease["leaseId"], fencing_epoch=lease["fencingEpoch"])
+    assert coordinator.run_dawn_chunk(**old)["plan"]["completedAfter"] == 2
+    batch.release_lease(**old, reason="runtime_shutdown")
+    runtime = ResearchR3Runtime(SimpleNamespace(team_ids=[TEAM], worker_id="worker-2"))
+    context = SimpleNamespace(team_id=TEAM, coordinator=coordinator, batch=batch)
+    monkeypatch.setattr(runtime, "_context", lambda team: context)
+
+    with coordinator._workspace_guard(tmp_path / "work", job_id):
+        runtime.tick_once()
+        pending = batch.get_job(team_id=TEAM, job_id=job_id)
+        assert pending["status"] == "queued" and pending["leaseId"] is None
+        assert runtime.status()["failedJobCount"] == 0
+    with pytest.raises(ResearchBatchLeaseError):
+        coordinator.run_dawn_chunk(**old)
+    runner = harness["runner"]
+    with (
+        patch.object(coordinator, "run_dawn_chunk", wraps=coordinator.run_dawn_chunk) as run,
+        patch.object(runner, "run", autospec=True, side_effect=runner.run) as compute,
+    ):
+        runtime.tick_once()
+        runtime.tick_once()
+        assert run.call_count == max(1, remaining_chunks)
+        assert compute.call_count == remaining_chunks
+    final = batch.get_job(team_id=TEAM, job_id=job_id)
+    assert final["status"] == "succeeded"
+    assert final["ledgerSync"]["submit"]["status"] == "synced"
+    assert runtime.status()["executedJobCount"] == 1
+
+
+def test_child_writer_survives_parent_exit_and_late_child_is_fenced(tmp_path: Path) -> None:
+    coordinator = _services(tmp_path)["coordinator"]
+    root = tmp_path / "work"
+    job_id = "draining-worker"
+    workspace = root / job_id
+    with contextlib.ExitStack() as child:
+        with coordinator._workspace_guard(root, job_id) as generation:
+            child.enter_context(worker._child_writer_guard(workspace, generation))
+        with pytest.raises(ResearchR3ValidationError) as blocked:
+            with coordinator._workspace_guard(root, job_id):
+                pytest.fail("workspace reopened while old child could write")
+        assert blocked.value.reason == "workspace_busy"
+    with coordinator._workspace_guard(root, job_id) as replacement:
+        assert generation != replacement
+        with pytest.raises(worker.DawnCpuFixtureCancelled):
+            with worker._child_writer_guard(workspace, generation):
+                pytest.fail("delayed child may not start after recovery")
+        with worker._child_writer_guard(workspace, replacement):
+            pass
+
+
+def test_chunk_rechecks_evidence_published_before_workspace_lock(tmp_path: Path) -> None:
+    harness = _services(tmp_path)
+    job_id = _create_job(harness, "retry-before-lock")["jobId"]
+    lease = _register_and_claim(harness, job_id)
+    coordinator = harness["coordinator"]
+    held = dict(team_id=TEAM, job_id=job_id, worker_id="worker-1",
+                lease_id=lease["leaseId"], fencing_epoch=lease["fencingEpoch"], chunk_index=1)
+    guard = coordinator._workspace_guard
+
+    def prior_request_finishes(root, target):
+        with patch.object(coordinator, "_workspace_guard", guard):
+            assert not coordinator.run_dawn_chunk(**held)["reused"]
+        return guard(root, target)
+
+    with patch.object(coordinator, "_workspace_guard", prior_request_finishes):
+        result = coordinator.run_dawn_chunk(**held)
+    assert result["reused"] and result["readyToComplete"]
 
 
 def test_workspace_guard_blocks_overlapping_executor(tmp_path: Path) -> None:

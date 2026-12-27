@@ -662,3 +662,34 @@ def test_external_session_screen_ignores_machine_only_queue(
     assert summary["queuedDrainScheduledCount"] == 0
     assert drain_calls == []
     assert submit_events == []
+
+
+def test_watermark_dirty_session_without_active_snapshot_is_reinspected(
+    recovery_env, tmp_path, submit_events, monkeypatch
+):
+    """A session dirtied in flight is forced even when it has no active snapshot."""
+
+    from core.web.services.session import recovery_sweep_state
+
+    session_id = "dirty-session"
+    _seed_conversations(tmp_path, [session_id])
+    _seed_restart_interrupted(tmp_path, session_id, "turn-dirty")
+    monkeypatch.setattr(
+        session_service, "list_session_runtime_ids", lambda _root: [session_id]
+    )
+    now_ns = time.time_ns()
+    recovery_sweep_state.record_sweep_watermark(
+        recovery_env,
+        started_at_ns=now_ns,
+        completed_at_ns=now_ns + 1_000_000_000,
+        dirty_session_ids=[session_id],
+        scanned_session_count=1,
+        resumed_count=0,
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["prefilterSkippedCount"] == 0
+    assert summary["candidateCount"] == 1
+    assert summary["resumedCount"] == 1
+    assert len(submit_events) == 1

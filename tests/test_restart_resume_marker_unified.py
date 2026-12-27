@@ -55,6 +55,39 @@ def test_append_merges_repeats_without_duplicating(tmp_path):
     }
 
 
+def test_nonempty_restart_snapshot_merges_pending_retry_before_selective_cleanup(tmp_path):
+    store = _store(tmp_path)
+    earlier = {"sessionId": "session-a", "turnId": "retry"}
+    newer = {"sessionId": "session-a", "turnId": "newer"}
+    restart_resume_pending.record_pending_restart_resume(store, [earlier])
+    restart_resume_pending.record_pending_restart_resume(store, [newer], replace=False)
+    assert restart_resume_pending.load_pending_restart_resume(store) == {
+        "session-a": {"retry", "newer"},
+    }
+    restart_resume_pending.remove_pending_restart_resume(store, [newer])
+    assert restart_resume_pending.load_pending_restart_resume(store) == {"session-a": {"retry"}}
+
+
+def test_transient_marker_read_failure_does_not_replace_pending_turns(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    earlier = {"sessionId": "session-a", "turnId": "retry"}
+    restart_resume_pending.record_pending_restart_resume(store, [earlier])
+    path = restart_resume_pending.marker_path_for_store(store)
+    original = Path.read_text
+
+    def unavailable(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("temporarily unavailable")
+        return original(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", unavailable)
+        restart_resume_pending.append_pending_restart_resume(
+            store, [{"sessionId": "session-b", "turnId": "pending"}],
+        )
+    assert restart_resume_pending.load_pending_restart_resume(store) == {"session-a": {"retry"}}
+
+
 def test_stop_entrypoint_is_the_only_restart_marker_writer():
     control_source = (
         Path(__file__).resolve().parents[1]

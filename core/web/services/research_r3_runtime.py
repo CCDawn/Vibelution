@@ -28,7 +28,7 @@ from core.web.services.research_batch_service import (
 )
 from core.web.services.research_dawn_worker import DawnCpuFixtureRunner
 from core.web.services.research_ledger_service import Actor, ResearchLedgerService, Role
-from core.web.services.research_r3_coordinator import ResearchR3Coordinator
+from core.web.services.research_r3_coordinator import ResearchR3Coordinator, ResearchR3ValidationError
 from core.web.services.research_registry_service import ResearchRegistryService
 from core.web.services.team_workflow.storage_ids import safe_storage_component
 
@@ -357,6 +357,24 @@ class ResearchR3Runtime:
         except ResearchBatchLeaseError as exc:
             return {"outcome": "lease_lost", "jobId": job_id, "reason": exc.reason}
         except Exception as exc:  # noqa: BLE001 - turn an owned worker failure into a terminal job
+            if isinstance(exc, ResearchR3ValidationError) and exc.reason == "workspace_busy":
+                # A draining predecessor may still be rolling back its last chunk.
+                # Release only our own fenced attempt and let the next tick retry.
+                try:
+                    context.batch.release_lease(
+                        team_id=context.team_id,
+                        job_id=job_id,
+                        worker_id=self._worker_id,
+                        lease_id=lease_id,
+                        fencing_epoch=epoch,
+                        reason=exc.reason,
+                    )
+                except ResearchBatchLeaseError as lost:
+                    return {"outcome": "lease_lost", "jobId": job_id, "reason": lost.reason}
+                except ResearchBatchError as error:
+                    self._record_error(error)
+                    return {"outcome": "release_failed", "jobId": job_id}
+                return {"outcome": "deferred", "jobId": job_id, "reason": exc.reason}
             failure_code = type(exc).__name__
             failure_reason = str(exc).strip() or failure_code
             try:

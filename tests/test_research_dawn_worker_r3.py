@@ -161,7 +161,9 @@ def test_run_launches_isolated_child_and_returns_serializable_evidence(
         return _write_result_from_command(proc, payload)
 
     calls = _install_fake_popen(monkeypatch, behavior)
-    evidence = runner.run(workspace, "batch-instance", 2, 17.5)
+    evidence = runner.run(
+        workspace, "batch-instance", 2, 17.5, writer_generation="a" * 32,
+    )
 
     assert len(calls) == 1
     proc = calls[0]
@@ -171,6 +173,7 @@ def test_run_launches_isolated_child_and_returns_serializable_evidence(
     assert _arg(proc.command, "--dawn-root") == str(dawn.resolve())
     assert _arg(proc.command, "--workspace") == str(workspace.resolve())
     assert _arg(proc.command, "--instance-id") == "batch-instance"
+    assert _arg(proc.command, "--writer-generation") == "a" * 32
     assert _arg(proc.command, "--steps") == "2"
     result_file = Path(_arg(proc.command, "--result-file"))
     assert result_file.parent == workspace.resolve()

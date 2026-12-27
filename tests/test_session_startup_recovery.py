@@ -148,6 +148,7 @@ def _seed_conversation(
     recovery_state: dict[str, Any] | None = None,
     queued_turns: list[dict[str, Any]] | None = None,
     metadata: dict[str, Any] | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> None:
     conversation: dict[str, Any] = {
         "conversation_id": session_id,
@@ -159,6 +160,8 @@ def _seed_conversation(
         conversation["queued_turns"] = queued_turns
     if metadata is not None:
         conversation["metadata"] = metadata
+    if extra:
+        conversation.update(extra)
     save_chat_state(
         tmp_path,
         {
@@ -227,6 +230,60 @@ def _seed_active_work_run(work_run_store: WorkRunStore, turn_id: str = ORIGINAL_
             "finishedAt": "",
         },
         active_run_id=turn_id,
+    )
+
+
+def _seed_recovery_child(
+    tmp_path,
+    *,
+    parent_turn_id: str = ORIGINAL_TURN_ID,
+    turn_id: str = RESUMED_TURN_ID,
+    prompt: str = ORIGINAL_PROMPT,
+) -> None:
+    """Journal the native resubmission a previous startup created."""
+
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        turn_id,
+        EVENT_TURN_STARTED,
+        status="running",
+        payload={},
+        source="submit",
+    )
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        turn_id,
+        EVENT_USER_MESSAGE,
+        correlation_id=f"resume:{parent_turn_id}",
+        payload={
+            "content": prompt,
+            "source": "hot_restart_resume",
+            "metadata": {
+                "kind": "hot_restart_resume",
+                "recoverySource": "startup_sweep",
+                "recoveredTurnId": parent_turn_id,
+            },
+        },
+        source="hot_restart_resume",
+    )
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        f"session-recovery:{parent_turn_id}",
+        EVENT_SESSION_RECOVERY_RESUMED,
+        status="resumed",
+        payload={
+            "recovery": {
+                "content": "Recovered after restart and resumed",
+                "attempt": 1,
+                "turnLabel": prompt,
+                "recoveredTurnId": parent_turn_id,
+                "resumedTurnId": turn_id,
+            },
+        },
+        source="startup_recovery",
     )
 
 
@@ -946,12 +1003,20 @@ def test_companion_scoping_unavailable_fails_closed(
     _seed_conversation(tmp_path)
     _seed_interrupted_turn(tmp_path)
     _seed_active_work_run(recovery_env)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
 
     summary = startup_recovery.recover_interrupted_session_turns_on_startup()
 
     assert summary.get("skipped") == "companion_scope_unavailable"
     assert submit_calls == []
     assert _recovery_events(tmp_path) == []
+    assert restart_resume_pending.load_pending_restart_resume(recovery_env) == {
+        SESSION_ID: {ORIGINAL_TURN_ID},
+    }
+    watermark = recovery_sweep_state.watermark_path_for_store(recovery_env)
+    assert watermark is not None and not watermark.exists()
 
 
 def test_healthy_session_is_a_noop(recovery_env, tmp_path, submit_calls, drain_calls) -> None:
@@ -1606,3 +1671,436 @@ def test_restart_does_not_replay_completed_marker(recovery_env, tmp_path, submit
     )
     assert startup_recovery.resume_restart_pending_sessions_now()["resumedCount"] == 0
     assert not submit_calls
+
+
+def test_restart_marker_resume_now_respects_disabled_switch(
+    recovery_env, tmp_path, submit_calls, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        startup_recovery, "is_session_recovery_enabled", lambda *args, **kwargs: False
+    )
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+
+    summary = startup_recovery.resume_restart_pending_sessions_now()
+
+    assert summary["enabled"] is False
+    assert submit_calls == []
+    assert restart_resume_pending.load_pending_restart_resume(recovery_env) == {
+        SESSION_ID: {ORIGINAL_TURN_ID},
+    }
+
+
+def test_early_marker_resume_consumes_marker_across_process_boundary(
+    recovery_env, tmp_path, submit_calls
+) -> None:
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+
+    first = startup_recovery.resume_restart_pending_sessions_now()
+
+    assert first["resumedCount"] == 1
+    assert restart_resume_pending.load_pending_restart_resume(recovery_env) == {}
+    # Simulate the next process: only durable state survives.
+    startup_recovery._RESUMED_TURN_KEYS.clear()
+    second = startup_recovery.resume_restart_pending_sessions_now()
+
+    assert second["resumedCount"] == 0
+    assert len(submit_calls) == 1
+
+
+@pytest.mark.parametrize("active_snapshot", [True, False])
+def test_stale_marker_resumes_open_recovery_child_instead_of_original(
+    recovery_env, tmp_path, submit_calls, active_snapshot
+) -> None:
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        ORIGINAL_TURN_ID,
+        EVENT_TURN_COMPLETED,
+        status="stopped",
+        payload={},
+        source="turn_stop",
+    )
+    _seed_recovery_child(tmp_path)
+    if active_snapshot:
+        _seed_active_work_run(recovery_env, RESUMED_TURN_ID)
+    else:
+        append_turn_event(
+            tmp_path, SESSION_ID, RESUMED_TURN_ID, EVENT_TURN_INTERRUPTED,
+            status="interrupted", payload={"reason": "process_restarted"}, source="runtime",
+        )
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["markerResumeCount"] == 1
+    assert summary["resumedCount"] == 1
+    assert len(submit_calls) == 1
+    assert submit_calls[0]["client_submission_id"] == f"resume:{RESUMED_TURN_ID}"
+    assert submit_calls[0]["message_metadata"]["recoveredTurnId"] == RESUMED_TURN_ID
+
+
+def test_stale_marker_never_revives_user_stopped_turn(
+    recovery_env, tmp_path, submit_calls
+) -> None:
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        ORIGINAL_TURN_ID,
+        EVENT_TURN_INTERRUPTED,
+        status="stopped",
+        payload={"reason": "user_stop"},
+        source="turn_stop",
+    )
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["resumedCount"] == 0
+    assert submit_calls == []
+
+
+def test_explicit_user_stop_hold_blocks_resume_and_queue_drain(
+    recovery_env, tmp_path, submit_calls, drain_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        queued_turns=[{
+            "id": "later",
+            "content": "later",
+            "status": "queued",
+            "kind": "user",
+        }],
+        extra={
+            "queued_turn_hold": {
+                "reason": "user_stop",
+                "turnId": ORIGINAL_TURN_ID,
+                "heldAt": "2026-12-27T00:00:00Z",
+            },
+        },
+    )
+    _seed_interrupted_turn(tmp_path)
+    _seed_active_work_run(recovery_env)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["resumedCount"] == 0
+    assert summary["queuedDrainScheduledCount"] == 0
+    assert submit_calls == []
+    assert drain_calls == []
+
+
+def test_retry_limit_still_schedules_original_queue(
+    recovery_env, tmp_path, submit_calls, drain_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        recovery_state={
+            "originTurnId": ORIGINAL_TURN_ID,
+            "resumedTurnId": "",
+            "attempts": 2,
+            "updatedAt": "2026-12-27T00:00:00Z",
+        },
+        queued_turns=[{
+            "id": "queued-after-limit",
+            "content": "继续排队内容",
+            "status": "queued",
+            "kind": "user",
+        }],
+    )
+    _seed_interrupted_turn(tmp_path)
+    _seed_active_work_run(recovery_env)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["retryLimitSkipCount"] == 1
+    assert summary["resumedCount"] == 0
+    assert submit_calls == []
+    assert drain_calls == [SESSION_ID]
+    assert summary["queuedDrainScheduledCount"] == 1
+
+
+def test_disabled_full_sweep_preserves_marker_and_watermark(
+    recovery_env, tmp_path, submit_calls, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        startup_recovery, "is_session_recovery_enabled", lambda *args, **kwargs: False
+    )
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    _seed_active_work_run(recovery_env)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["enabled"] is False
+    assert submit_calls == []
+    assert restart_resume_pending.load_pending_restart_resume(recovery_env) == {
+        SESSION_ID: {ORIGINAL_TURN_ID},
+    }
+    watermark = recovery_sweep_state.watermark_path_for_store(recovery_env)
+    assert watermark is not None and not watermark.exists()
+
+
+def test_early_marker_resume_only_consumes_successfully_processed_sessions(
+    recovery_env, tmp_path, monkeypatch
+) -> None:
+    first_session = "session-a"
+    second_session = "session-b"
+    save_chat_state(
+        tmp_path,
+        {
+            "version": 1,
+            "active_conversation_id": first_session,
+            "conversations": [
+                {"conversation_id": first_session, "title": "First"},
+                {"conversation_id": second_session, "title": "Second"},
+            ],
+        },
+    )
+    _seed_interrupted_turn(tmp_path, session_id=first_session)
+    _seed_interrupted_turn(tmp_path, session_id=second_session)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env,
+        [
+            {"sessionId": first_session, "turnId": ORIGINAL_TURN_ID},
+            {"sessionId": second_session, "turnId": ORIGINAL_TURN_ID},
+        ],
+    )
+    calls: list[str] = []
+
+    def fake_submit(session_id, content, **kwargs):
+        calls.append(session_id)
+        if session_id == first_session:
+            raise RuntimeError("temporary submit failure")
+        return {
+            "accepted": True,
+            "sessionId": session_id,
+            "turnId": RESUMED_TURN_ID,
+            "startedTurnId": RESUMED_TURN_ID,
+            "status": "running",
+        }
+
+    monkeypatch.setattr(session_service, "submit_session_message", fake_submit)
+
+    summary = startup_recovery.resume_restart_pending_sessions_now()
+
+    assert summary["errorCount"] == 1
+    assert summary["resumedCount"] == 1
+    assert calls == [first_session, second_session]
+    assert restart_resume_pending.load_pending_restart_resume(recovery_env) == {
+        first_session: {ORIGINAL_TURN_ID},
+    }
+
+
+def test_stale_marker_does_not_replay_a_turn_with_recovery_record(
+    recovery_env, tmp_path, submit_calls
+) -> None:
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        f"session-recovery:{ORIGINAL_TURN_ID}",
+        EVENT_SESSION_RECOVERY_RESUMED,
+        status="resumed",
+        payload={
+            "recovery": {
+                "recoveredTurnId": ORIGINAL_TURN_ID,
+                "resumedTurnId": RESUMED_TURN_ID,
+            },
+        },
+        source="startup_recovery",
+    )
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["resumedCount"] == 0
+    assert submit_calls == []
+
+
+def test_explicit_user_stop_hold_blocks_queue_drain_without_open_turn(
+    recovery_env, tmp_path, submit_calls, drain_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        queued_turns=[{
+            "id": "held",
+            "content": "held",
+            "status": "queued",
+            "kind": "user",
+        }],
+        extra={
+            "queued_turn_hold": {
+                "reason": "user_stop",
+                "turnId": ORIGINAL_TURN_ID,
+                "heldAt": "2026-12-27T00:00:00Z",
+            },
+        },
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["queuedDrainScheduledCount"] == 0
+    assert submit_calls == []
+    assert drain_calls == []
+
+
+def test_unresumable_turn_without_prompt_still_schedules_original_queue(
+    recovery_env, tmp_path, submit_calls, drain_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        queued_turns=[{
+            "id": "queued-after-missing-prompt",
+            "content": "继续排队内容",
+            "status": "queued",
+            "kind": "user",
+        }],
+    )
+    _seed_interrupted_turn(tmp_path, prompt="")
+    _seed_active_work_run(recovery_env)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["noInterruptedTurnCount"] == 1
+    assert summary["resumedCount"] == 0
+    assert submit_calls == []
+    assert summary["queuedDrainScheduledCount"] == 1
+    assert drain_calls == [SESSION_ID]
+
+
+def test_clean_sweep_preserves_marker_written_while_it_runs(
+    recovery_env, tmp_path, submit_calls, monkeypatch
+) -> None:
+    """A restart that writes the marker mid-sweep must survive clean-up."""
+
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+    original_submit = session_service.submit_session_message
+    appended: list[str] = []
+
+    def submit_then_concurrent_restart(session_id, content, **kwargs):
+        result = original_submit(session_id, content, **kwargs)
+        if not appended:
+            appended.append(session_id)
+            # A later backend shutdown interrupts another session while this
+            # sweep is still running and appends to the shared marker.
+            restart_resume_pending.append_pending_restart_resume(
+                recovery_env,
+                [{"sessionId": "session-restarted", "turnId": "turn-next"}],
+            )
+        return result
+
+    monkeypatch.setattr(
+        session_service,
+        "submit_session_message",
+        submit_then_concurrent_restart,
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["resumedCount"] == 1
+    assert summary["errorCount"] == 0
+    assert len(submit_calls) == 1
+    assert restart_resume_pending.load_pending_restart_resume(recovery_env) == {
+        "session-restarted": {"turn-next"},
+    }
+
+
+
+def test_missing_session_is_not_consumed_by_either_recovery_pass(recovery_env, submit_calls):
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+    startup_recovery.resume_restart_pending_sessions_now()
+    startup_recovery.recover_interrupted_session_turns_on_startup()
+    assert restart_resume_pending.load_pending_restart_resume(recovery_env) == {
+        SESSION_ID: {ORIGINAL_TURN_ID},
+    }
+    assert not submit_calls
+
+
+def test_full_sweep_retries_early_failure_before_admission(
+    recovery_env, tmp_path, submit_calls, monkeypatch,
+):
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("scheduler unavailable before admission")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_service, "submit_session_message", fail)
+        assert startup_recovery.resume_restart_pending_sessions_now()["errorCount"] == 1
+    startup_recovery.recover_interrupted_session_turns_on_startup()
+    assert len(submit_calls) == 1
+    assert restart_resume_pending.load_pending_restart_resume(recovery_env) == {}
+
+
+def test_new_user_turn_wins_between_screen_and_admission(
+    recovery_env, tmp_path, submit_calls, monkeypatch,
+):
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+    original_lock = session_service._session_submit_admit_lock
+
+    def admit(session_id):
+        _seed_interrupted_turn(tmp_path, turn_id="new-user-turn")
+        return original_lock(session_id)
+
+    monkeypatch.setattr(session_service, "_session_submit_admit_lock", admit)
+    startup_recovery.resume_restart_pending_sessions_now()
+    assert not submit_calls
+
+
+def test_resume_keeps_starting_retry_without_draining_early(
+    recovery_env, tmp_path, submit_calls, drain_calls, monkeypatch,
+):
+    timestamp = datetime.now(timezone.utc).isoformat()
+    _seed_conversation(tmp_path, queued_turns=[{
+        "id": "starting", "clientSubmissionId": "sub-start", "content": "next",
+        "status": "starting", "createdAt": timestamp, "updatedAt": timestamp,
+    }])
+    _seed_interrupted_turn(tmp_path)
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+    retries = []
+    monkeypatch.setattr(
+        session_service, "_schedule_session_queued_turn_stale_retry",
+        lambda sid, **kwargs: retries.append(sid),
+    )
+    startup_recovery.resume_restart_pending_sessions_now()
+    assert len(submit_calls) == 1
+    assert retries == [SESSION_ID]
+    assert not drain_calls

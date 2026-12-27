@@ -438,8 +438,13 @@ class RuntimeTaskStore:
         status: str,
         stop_initiator: str | None = None,
         reason: str = "",
+        precondition: Callable[[dict[str, Any]], bool] | None = None,
     ) -> dict[str, Any] | None:
-        """Move one registered task to a terminal status (idempotent)."""
+        """Move one registered task to a terminal status (idempotent).
+
+        A precondition runs inside the same locked read-modify-write; when it
+        returns false, the snapshot is left unchanged and None is returned.
+        """
 
         normalized_status = str(status or "").strip().lower()
         if normalized_status not in TERMINAL_STATUSES:
@@ -447,7 +452,13 @@ class RuntimeTaskStore:
         if stop_initiator is not None and str(stop_initiator) not in STOP_INITIATORS:
             raise ValueError(f"Unknown stop initiator: {stop_initiator}")
 
-        def _mutate(state: dict[str, Any]) -> dict[str, Any]:
+        rejected = False
+
+        def _mutate(state: dict[str, Any]) -> dict[str, Any] | None:
+            nonlocal rejected
+            if precondition is not None and not precondition(state):
+                rejected = True
+                return None
             now = _now_iso()
             state["status"] = normalized_status
             state["completedAt"] = now
@@ -458,7 +469,8 @@ class RuntimeTaskStore:
                 state["stopInitiator"] = str(stop_initiator)
             return state
 
-        return self.update_task(task_id, _mutate)
+        result = self.update_task(task_id, _mutate)
+        return None if rejected else result
 
     def request_stop(self, task_id: str, initiator: str) -> dict[str, Any] | None:
         """Record who asked to stop an active task ("user" or "model").

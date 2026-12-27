@@ -35,6 +35,10 @@ from core.web.services.research_dawn_worker import (
     DawnCpuFixtureProtocolError,
     DawnCpuFixtureRunner,
     DawnCpuFixtureTimeout,
+    WORKSPACE_RECOVERY_DIR,
+    WorkspaceBusyError,
+    exclusive_workspace_file,
+    rotate_workspace_writer,
 )
 from core.web.services.research_ledger_service import (
     Actor,
@@ -59,7 +63,6 @@ DAWN_SESSION_KIND = "dawn/session-database"
 DAWN_LATEST_SNAPSHOT_KIND = "dawn/latest-snapshot"
 DAWN_FILE_KIND_PREFIX = "dawn/file/"
 DAWN_REQUIRED_OUTPUT_KINDS = (DAWN_SESSION_KIND, DAWN_LATEST_SNAPSHOT_KIND)
-_RECOVERY_DIR = ".r3-coordinator"
 _PENDING_TX_SCHEMA = "r3-coordinator.workspace-transaction.v1"
 _ACTIVE_WORKSPACE_LOCKS: set[str] = set()
 _ACTIVE_WORKSPACE_LOCKS_GUARD = threading.Lock()
@@ -702,32 +705,44 @@ class ResearchR3Coordinator:
         runner, workspace_root = self._require_runner()
         team = _clean_identifier(team_id, "team_id")
         job_value = _clean_identifier(job_id, "job_id")
-        # Heartbeat first so stale workers fail through the batch lease semantics.
-        self._batch.heartbeat(
-            team_id=team,
-            job_id=job_value,
-            worker_id=worker_id,
-            lease_id=lease_id,
-            fencing_epoch=fencing_epoch,
-        )
         job = self._batch.get_job(team_id=team, job_id=job_value)
-        _spec, training, coordinator = _parse_job_snapshot(job)
-        self._load_experiment_context(job, team_id=team)
-        dawn = _validate_dawn_config(training)
-        if job["status"] != "running":
-            raise ResearchR3ValidationError(
-                f"job status {job['status']} cannot execute Dawn fixture steps",
-                reason="job_not_running",
-            )
-        artifacts = self._batch.list_artifacts(team_id=team, job_id=job_value)
-        records, summary = self._verify_training_evidence(
-            job=job,
-            training=training,
-            artifacts=artifacts,
-            require_total=False,
-        )
         workspace = self._workspace_for(job_value, workspace_root, runner)
-        with self._workspace_guard(workspace_root, job_value):
+        with self._workspace_guard(workspace_root, job_value) as writer_generation:
+            # A previous request can commit a chunk or lose its lease between
+            # admission and this lock. Read both proofs inside the same guard
+            # that restores the workspace and publishes the next checkpoint.
+            self._batch.heartbeat(
+                team_id=team,
+                job_id=job_value,
+                worker_id=worker_id,
+                lease_id=lease_id,
+                fencing_epoch=fencing_epoch,
+            )
+            if job["status"] != "running":
+                raise ResearchR3ValidationError(
+                    f"job status {job['status']} cannot execute Dawn fixture steps",
+                    reason="job_not_running",
+                )
+            _spec, training, coordinator = _parse_job_snapshot(job)
+            self._load_experiment_context(job, team_id=team)
+            dawn = _validate_dawn_config(training)
+            artifacts = self._batch.list_artifacts(team_id=team, job_id=job_value)
+            records, summary = self._verify_training_evidence(
+                job=job,
+                training=training,
+                artifacts=artifacts,
+                require_total=False,
+            )
+            if records:
+                latest = records[-1]
+                if latest["fencingEpoch"] > fencing_epoch or (
+                    latest["fencingEpoch"] == fencing_epoch
+                    and (latest["workerId"] != worker_id or latest["leaseId"] != lease_id)
+                ):
+                    raise ResearchR3ValidationError(
+                        "checkpoint belongs to a newer or different lease",
+                        reason="stale_epoch",
+                    )
             by_chunk = {item["chunkIndex"]: item for item in records}
             self._recover_pending_workspace(
                 workspace_root=workspace_root,
@@ -747,13 +762,6 @@ class ResearchR3Coordinator:
                 )
             record = by_chunk.get(requested_chunk)
             if record is not None:
-                if record["fencingEpoch"] == fencing_epoch and (
-                    record["workerId"] != worker_id or record["leaseId"] != lease_id
-                ):
-                    raise ResearchR3ValidationError(
-                        "fencing epoch is bound to a different lease",
-                        reason="stale_epoch",
-                    )
                 return {
                     "job": job,
                     "evidence": record["document"],
@@ -811,6 +819,7 @@ class ResearchR3Coordinator:
                 try:
                     fixture_run = self._run_fixture_with_heartbeats(
                         runner=runner,
+                        writer_generation=writer_generation,
                         workspace=workspace,
                         instance_id=dawn["instanceId"],
                         steps=steps,
@@ -914,7 +923,8 @@ class ResearchR3Coordinator:
         lease_id: str,
         fencing_epoch: int,
     ) -> dict[str, Any]:
-        target_chunk = 1
+        # The guarded chunk path verifies the entire contiguous prefix. Start
+        # at its first missing step instead of replaying every old request.
         while True:
             job = self._batch.get_job(team_id=team_id, job_id=job_id)
             if job["status"] == "succeeded":
@@ -931,7 +941,6 @@ class ResearchR3Coordinator:
                 worker_id=worker_id,
                 lease_id=lease_id,
                 fencing_epoch=fencing_epoch,
-                chunk_index=target_chunk,
             )
             if result["readyToComplete"]:
                 return self.complete_dawn_job(
@@ -941,12 +950,12 @@ class ResearchR3Coordinator:
                     lease_id=lease_id,
                     fencing_epoch=fencing_epoch,
                 )
-            target_chunk += 1
 
     def _run_fixture_with_heartbeats(
         self,
         *,
         runner: DawnCpuFixtureRunner,
+        writer_generation: str,
         workspace: Path,
         instance_id: str,
         steps: int,
@@ -969,32 +978,21 @@ class ResearchR3Coordinator:
 
         outcome: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
         cancel_event = threading.Event()
+        options: dict[str, Any] = {}
         try:
             parameters = inspect.signature(runner.run).parameters
-            supports_cancel = "cancel_event" in parameters or any(
-                item.kind is inspect.Parameter.VAR_KEYWORD
-                for item in parameters.values()
-            )
         except (TypeError, ValueError):
-            supports_cancel = False
+            parameters = {}
+        if "cancel_event" in parameters or any(
+            item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
+        ):
+            options["cancel_event"] = cancel_event
+        if "writer_generation" in parameters:
+            options["writer_generation"] = writer_generation
 
         def execute() -> None:
             try:
-                if supports_cancel:
-                    result = runner.run(
-                        workspace,
-                        instance_id,
-                        steps,
-                        timeout_seconds,
-                        cancel_event=cancel_event,
-                    )
-                else:
-                    result = runner.run(
-                        workspace,
-                        instance_id,
-                        steps,
-                        timeout_seconds,
-                    )
+                result = runner.run(workspace, instance_id, steps, timeout_seconds, **options)
                 outcome.put((True, result))
             except BaseException as error:  # noqa: BLE001 - re-raised by owner
                 outcome.put((False, error))
@@ -1759,7 +1757,7 @@ class ResearchR3Coordinator:
 
     @staticmethod
     def _recovery_state_dir(workspace_root: Path, job_id: str) -> Path:
-        return workspace_root / _RECOVERY_DIR / job_id
+        return workspace_root / WORKSPACE_RECOVERY_DIR / job_id
 
     @staticmethod
     def _remove_recovery_path(path: Path) -> None:
@@ -1789,60 +1787,27 @@ class ResearchR3Coordinator:
                     reason="workspace_busy",
                 )
             _ACTIVE_WORKSPACE_LOCKS.add(lock_key)
-        descriptor = -1
-        os_locked = False
         try:
-            try:
-                descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-                if os.name == "nt":
-                    import msvcrt
-
-                    if os.fstat(descriptor).st_size == 0:
-                        os.write(descriptor, b"\0")
-                    os.lseek(descriptor, 0, os.SEEK_SET)
-                    try:
-                        msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
-                    except OSError as error:
-                        raise ResearchR3ValidationError(
-                            "another worker is already executing this job workspace",
-                            reason="workspace_busy",
-                        ) from error
-                    os_locked = True
-                else:
-                    import fcntl
-
-                    try:
-                        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except OSError as error:
-                        raise ResearchR3ValidationError(
-                            "another worker is already executing this job workspace",
-                            reason="workspace_busy",
-                        ) from error
-                    os_locked = True
-            except OSError as error:
-                raise ResearchR3ValidationError(
-                    f"cannot lock job workspace: {error}",
-                    reason="workspace_lock_failed",
-                ) from error
-            yield
+            with contextlib.ExitStack() as stack:
+                try:
+                    stack.enter_context(exclusive_workspace_file(lock_path))
+                    # The child holds its own lock even if its parent exits.
+                    # Rotate under that lock before touching any pending state.
+                    generation = rotate_workspace_writer(state_dir)
+                except WorkspaceBusyError as error:
+                    raise ResearchR3ValidationError(
+                        "another worker is already executing this job workspace",
+                        reason="workspace_busy",
+                    ) from error
+                except OSError as error:
+                    raise ResearchR3ValidationError(
+                        f"cannot lock job workspace: {error}",
+                        reason="workspace_lock_failed",
+                    ) from error
+                yield generation
         finally:
-            try:
-                if descriptor != -1:
-                    if os_locked:
-                        with contextlib.suppress(OSError):
-                            if os.name == "nt":
-                                import msvcrt
-
-                                os.lseek(descriptor, 0, os.SEEK_SET)
-                                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
-                            else:
-                                import fcntl
-
-                                fcntl.flock(descriptor, fcntl.LOCK_UN)
-                    os.close(descriptor)
-            finally:
-                with _ACTIVE_WORKSPACE_LOCKS_GUARD:
-                    _ACTIVE_WORKSPACE_LOCKS.discard(lock_key)
+            with _ACTIVE_WORKSPACE_LOCKS_GUARD:
+                _ACTIVE_WORKSPACE_LOCKS.discard(lock_key)
 
     def _begin_workspace_transaction(
         self,

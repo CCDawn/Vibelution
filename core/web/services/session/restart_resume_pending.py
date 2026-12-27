@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
+
+from core.infrastructure.atomic_io import atomic_write_json
+from core.infrastructure.file_lock import cross_process_file_lock
 
 MARKER_FILENAME = "restart-resume-pending.json"
 MARKER_SCHEMA_VERSION = 1
@@ -33,120 +35,100 @@ def marker_path_for_store(store: Any) -> Path | None:
 def record_pending_restart_resume(
     store: Any, entries: Iterable[dict[str, Any]], *, replace: bool = True
 ) -> None:
-    """Overwrite the marker with the turns this shutdown is interrupting.
+    """Replace a snapshot, or merge it with unresolved turns during shutdown."""
 
-    ``replace=False`` keeps an existing marker: a later drain call runs after the
-    interrupted runs have already settled, so its empty list is not evidence that
-    nothing was interrupted.
-    """
-
-    path = marker_path_for_store(store)
-    if path is None:
-        return
-    by_session: dict[str, list[str]] = {}
-    for entry in entries or ():
-        if not isinstance(entry, dict):
-            continue
-        session_id = str(entry.get("sessionId") or "").strip()
-        turn_id = str(entry.get("turnId") or "").strip()
-        if not session_id or not turn_id:
-            continue
-        by_session.setdefault(session_id, []).append(turn_id)
-    if not by_session:
-        if replace:
-            clear_pending_restart_resume(store)
-        return
-    payload = {
-        "schemaVersion": MARKER_SCHEMA_VERSION,
-        "sessions": {
-            session_id: sorted(set(turn_ids))
-            for session_id, turn_ids in by_session.items()
-        },
-    }
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(f"{path.suffix}.tmp-{os.getpid()}")
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        os.replace(temporary, path)
-    except OSError as exc:  # noqa: BLE001 - losing the marker only restores manual resume
-        _logger.warning(
-            "Failed to record restart-resume marker (%s).", type(exc).__name__
-        )
+    _update_marker(store, entries, "replace" if replace else "append")
 
 
 def append_pending_restart_resume(
     store: Any, entries: Iterable[dict[str, Any]]
 ) -> None:
-    """Merge turns into the marker, keeping entries written earlier.
+    """Merge notifications from individual stops into the shutdown snapshot."""
 
-    Interrupted turns arrive here one at a time as their owners stop them, so
-    this path must extend the marker instead of replacing it the way
-    ``record_pending_restart_resume`` does; the first stop of a restart must
-    not erase the turns that stopped before it.
-    """
+    _update_marker(store, entries, "append")
 
+
+def remove_pending_restart_resume(
+    store: Any, entries: Iterable[dict[str, Any]]
+) -> None:
+    """Consume only the exact turns a recovery pass finished processing."""
+
+    _update_marker(store, entries, "remove")
+
+
+def _update_marker(
+    store: Any, entries: Iterable[dict[str, Any]], action: Literal["replace", "append", "remove"],
+) -> None:
     path = marker_path_for_store(store)
     if path is None:
         return
-    merged: dict[str, set[str]] = {
-        session_id: set(turn_ids)
-        for session_id, turn_ids in load_pending_restart_resume(store).items()
-    }
-    changed = False
+    changes: dict[str, set[str]] = {}
     for entry in entries or ():
         if not isinstance(entry, dict):
             continue
         session_id = str(entry.get("sessionId") or "").strip()
         turn_id = str(entry.get("turnId") or "").strip()
-        if not session_id or not turn_id:
-            continue
-        bucket = merged.setdefault(session_id, set())
-        if turn_id not in bucket:
-            bucket.add(turn_id)
-            changed = True
-    if not changed:
+        if session_id and turn_id:
+            changes.setdefault(session_id, set()).add(turn_id)
+    if not changes and action != "replace":
         return
-    payload = {
-        "schemaVersion": MARKER_SCHEMA_VERSION,
-        "sessions": {
-            session_id: sorted(turn_ids)
-            for session_id, turn_ids in merged.items()
-            if turn_ids
-        },
-    }
+
+    # The runtime manager and the backend are separate processes. A late
+    # shutdown snapshot must not overwrite another process's pending turns.
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(f"{path.suffix}.tmp-{os.getpid()}")
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        os.replace(temporary, path)
-    except OSError as exc:  # losing the marker only restores manual resume
-        _logger.warning(
-            "Failed to append restart-resume marker (%s).", type(exc).__name__
-        )
+        with cross_process_file_lock(path, timeout=2.0):
+            if action == "replace":
+                pending = changes
+            else:
+                pending = _read_marker(path)
+                changed = False
+                for session_id, delta in changes.items():
+                    before = pending.get(session_id, set())
+                    after = before | delta if action == "append" else before - delta
+                    if before == after:
+                        continue
+                    changed = True
+                    if after:
+                        pending[session_id] = after
+                    else:
+                        pending.pop(session_id, None)
+                if not changed:
+                    return
+            if not pending:
+                path.unlink(missing_ok=True)
+                return
+            atomic_write_json(path, {
+                "schemaVersion": MARKER_SCHEMA_VERSION,
+                "sessions": {key: sorted(ids) for key, ids in pending.items()},
+            })
+    except (OSError, ValueError) as exc:
+        _logger.warning("Failed to %s restart-resume marker (%s).", action, type(exc).__name__)
 
 
 def load_pending_restart_resume(store: Any) -> dict[str, set[str]]:
     """Session id -> interrupted turn ids; a missing or invalid marker is empty."""
 
     path = marker_path_for_store(store)
-    if path is None or not path.exists():
+    if path is None:
         return {}
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        return _read_marker(path)
     except (OSError, ValueError) as exc:
-        _logger.warning(
-            "Restart-resume marker unreadable (%s); ignoring.", type(exc).__name__
-        )
+        _logger.warning("Restart-resume marker unreadable (%s); ignoring.", type(exc).__name__)
+        return {}
+
+
+def _read_marker(path: Path) -> dict[str, set[str]]:
+    # Read-modify-write callers must distinguish absent from unreadable.
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
     if not isinstance(payload, dict) or payload.get("schemaVersion") != MARKER_SCHEMA_VERSION:
-        return {}
+        raise ValueError("invalid restart-resume schema")
     sessions = payload.get("sessions")
     if not isinstance(sessions, dict):
-        return {}
+        raise ValueError("invalid restart-resume sessions")
     result: dict[str, set[str]] = {}
     for session_id, turn_ids in sessions.items():
         normalized_session = str(session_id or "").strip()
@@ -163,14 +145,4 @@ def load_pending_restart_resume(store: Any) -> dict[str, set[str]]:
 def clear_pending_restart_resume(store: Any) -> None:
     """Drop the marker once the sweep has consumed it."""
 
-    path = marker_path_for_store(store)
-    if path is None:
-        return
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        return
-    except OSError as exc:  # noqa: BLE001 - a stale marker is retried next startup
-        _logger.warning(
-            "Failed to clear restart-resume marker (%s).", type(exc).__name__
-        )
+    _update_marker(store, (), "replace")

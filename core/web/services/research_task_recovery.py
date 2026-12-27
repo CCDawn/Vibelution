@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,14 @@ logger = logging.getLogger(__name__)
 # 解析失败或非正值回退默认（镜像 work_run_store.STALE_SNAPSHOT_GRACE 的常量风格）。
 STALE_GRACE_ENV_VAR = "VIBELUTION_RUNTIME_TASK_STALE_GRACE_HOURS"
 DEFAULT_STALE_GRACE_HOURS = 24.0
+
+
+@dataclass(frozen=True)
+class _BusinessTaskLookup:
+    """账本反查结果；只有 absent_confirmed 可作为 stale 收口依据。"""
+
+    located: dict[str, Any] | None = None
+    absent_confirmed: bool = False
 
 
 def _stale_grace_hours() -> float:
@@ -66,74 +75,169 @@ def _research_task_store_scan_root() -> Path:
     return developer_sandbox.formal_workspace_path(session_service.PROJECT_ROOT, "teams")
 
 
-def _scan_research_task_store_for_task(task_id: str) -> dict[str, Any] | None:
+def _subdirectories(path: Path) -> list[Path]:
+    # Path.glob silently skips inaccessible directories. Only a missing
+    # directory is proof that it contains no ledger.
+    try:
+        with os.scandir(path) as entries:
+            return sorted(Path(entry.path) for entry in entries if entry.is_dir())
+    except FileNotFoundError:
+        return []
+
+
+def _scan_research_task_store_for_task(
+    task_id: str,
+) -> tuple[dict[str, Any] | None, bool]:
     """绑定缺失时按 taskId 精确扫描各团队账本文件（纯读，不新造路径逻辑）。
 
     布局镜像 ``research_projects.resolve_research_project_workspace_root``：
     ``teams/<team>/research_projects/<project>/workspace/<store>``，legacy
-    默认项目直接落在 ``teams/<team>/<store>``。
+    默认项目直接落在 ``teams/<team>/<store>``。第二个返回值表示扫描是否完整；
+    任一候选文件读取失败时返回 False，避免把暂时异常当成“账本不存在”。
     """
 
     normalized = str(task_id or "").strip()
     if not normalized:
-        return None
+        return None, False
     try:
         base = _research_task_store_scan_root()
-        if not base.is_dir():
-            return None
+        teams = _subdirectories(base)
         file_name = tasks.TASK_STORE_FILE_NAME
-        for path in sorted(
-            base.glob(f"*/research_projects/*/workspace/{file_name}")
-        ) + sorted(base.glob(f"*/{file_name}")):
+        paths = [
+            project / "workspace" / file_name
+            for team in teams
+            for project in _subdirectories(team / "research_projects")
+        ]
+        paths.extend(team / file_name for team in teams)
+    except Exception:
+        return None, False
+    scan_complete = True
+    for path in paths:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            scan_complete = False
+            continue
+        if not isinstance(payload, dict):
+            scan_complete = False
+            continue
+        raw_tasks = payload.get("tasks")
+        if not isinstance(raw_tasks, list):
+            scan_complete = False
+            continue
+        for item in raw_tasks:
+            if not isinstance(item, dict) or not str(item.get("taskId") or "").strip():
+                scan_complete = False
+                continue
+            if str(item.get("taskId") or "").strip() != normalized:
+                continue
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+                normalized_task = tasks._normalize_task(item)
+            except Exception:
+                scan_complete = False
                 continue
-            if not isinstance(payload, dict):
-                continue
-            for item in list(payload.get("tasks") or []):
-                if not isinstance(item, dict):
-                    continue
-                if str(item.get("taskId") or "").strip() != normalized:
-                    continue
-                from core.web.services.team_workflow.research_projects import (
-                    LEGACY_PROJECT_ID,
-                )
+            from core.web.services.team_workflow.research_projects import (
+                LEGACY_PROJECT_ID,
+            )
 
-                parts = path.relative_to(base).parts
-                return {
-                    "teamId": parts[0],
-                    "researchProjectId": (
-                        parts[2] if len(parts) >= 4 else LEGACY_PROJECT_ID
-                    ),
-                    "task": tasks._normalize_task(item),
-                }
+            parts = path.relative_to(base).parts
+            return {
+                "teamId": parts[0],
+                "researchProjectId": (
+                    parts[2] if len(parts) >= 4 else LEGACY_PROJECT_ID
+                ),
+                "task": normalized_task,
+            }, scan_complete
+    return None, scan_complete
+
+
+def _business_store_is_readable_for_absence(
+    team_id: str, project_id: str,
+) -> bool:
+    """目标账本未返回任务时，再确认该文件本身可读且结构有效。"""
+
+    try:
+        path = tasks._store_path(team_id, project_id)
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    raw_tasks = payload.get("tasks")
+    return isinstance(raw_tasks, list)
+
+
+def _read_canonical_business_task(
+    team_id: str, project_id: str, task_id: str,
+) -> dict[str, Any] | None:
+    """Read one canonical task, isolating unrelated malformed sibling entries."""
+
+    try:
+        domain = tasks._read_store(team_id, project_id)
+    except Exception:
+        domain = None
+    if domain is not None:
+        return next(
+            (
+                item
+                for item in domain["tasks"]
+                if str(item.get("taskId") or "").strip() == task_id
+            ),
+            None,
+        )
+    try:
+        path = tasks._store_path(team_id, project_id)
+        payload = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+    if not isinstance(payload, dict):
+        return None
+    raw_tasks = payload.get("tasks")
+    if not isinstance(raw_tasks, list):
+        return None
+    for item in raw_tasks:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("taskId") or "").strip() != task_id:
+            continue
+        try:
+            return tasks._normalize_task(item)
+        except Exception:
+            return None
     return None
 
 
-def _find_business_task_for_row(snapshot: dict[str, Any]) -> dict[str, Any] | None:
-    """按 taskId 反查业务账本，返回 {"teamId","researchProjectId","task"} 或 None。
-
-    优先沿用注册表行自带的 teamId/researchProjectId，其次取绑定 Session 的
-    experiment_binding，最后兜底扫描各团队账本文件。
-    """
+def _lookup_business_task_for_row(snapshot: dict[str, Any]) -> _BusinessTaskLookup:
+    """按 taskId 反查业务账本，并区分已确认缺失与暂时读取异常。"""
 
     task_id = str(snapshot.get("taskId") or "").strip()
     if not task_id:
-        return None
+        return _BusinessTaskLookup()
     team_id = str(snapshot.get("teamId") or "")
     project_id = str(snapshot.get("researchProjectId") or "")
-    try:
-        if not (team_id and project_id):
+    lookup_error = False
+    if not (team_id and project_id):
+        try:
             row = session_service.load_session_chat_state(
-                session_service.PROJECT_ROOT, str(snapshot.get("sourceSessionId") or ""),
+                session_service.PROJECT_ROOT,
+                str(snapshot.get("sourceSessionId") or ""),
             ) or {}
             binding = row.get("experiment_binding") or row.get("experimentBinding") or {}
             team_id = str(binding.get("teamId") or "")
             project_id = str(binding.get("researchProjectId") or "")
-        if team_id and project_id:
+        except Exception:
+            lookup_error = True
+    located: dict[str, Any] | None = None
+    if team_id and project_id:
+        try:
             with tasks._TASK_LOCK:
                 domain = tasks._read_store(team_id, project_id)
             matched = next(
@@ -145,14 +249,25 @@ def _find_business_task_for_row(snapshot: dict[str, Any]) -> dict[str, Any] | No
                 None,
             )
             if matched is not None:
-                return {
+                located = {
                     "teamId": team_id,
                     "researchProjectId": project_id,
                     "task": matched,
                 }
-    except Exception:
-        pass
-    return _scan_research_task_store_for_task(task_id)
+            elif not _business_store_is_readable_for_absence(team_id, project_id):
+                lookup_error = True
+        except Exception:
+            lookup_error = True
+    if located is None:
+        scanned, scan_complete = _scan_research_task_store_for_task(task_id)
+        if scanned is not None:
+            located = scanned
+        if not scan_complete:
+            lookup_error = True
+    return _BusinessTaskLookup(
+        located=located,
+        absent_confirmed=located is None and not lookup_error,
+    )
 
 
 def _closeout_registered_research_task_rows(
@@ -161,13 +276,14 @@ def _closeout_registered_research_task_rows(
     should_stop: Callable[[], bool],
     unresolved_reasons: dict[str, str],
     row_snapshots: dict[str, dict[str, Any]],
+    lookup_results: dict[str, _BusinessTaskLookup],
 ) -> tuple[int, int]:
     """先收口扫描：账本已终态且不再需要 session reconcile 的行立即落终态。
 
     只处理 kind=research_task 的 active 行，其他 kind 一律不动。账本仍在
     跑、或仍可能被 session 真相升级裁决（incomplete / turn 未终态）的行保
-    留给既有实验绑定对账；反查不到依据或身份对不上的行记入
-    unresolved_reasons，由调用方按行龄统一决定是否标记 stale。
+    留给既有实验绑定对账；只有确认账本缺失的行使用 ledger_not_found，
+    暂时读取异常与身份不符分别保留其他未决原因。
     """
 
     checked = repaired = 0
@@ -180,9 +296,13 @@ def _closeout_registered_research_task_rows(
         if not task_id:
             continue
         row_snapshots[task_id] = snapshot
-        located = _find_business_task_for_row(snapshot)
+        lookup = _lookup_business_task_for_row(snapshot)
+        lookup_results[task_id] = lookup
+        located = lookup.located
         if located is None:
-            unresolved_reasons[task_id] = "ledger_not_found"
+            unresolved_reasons[task_id] = (
+                "ledger_not_found" if lookup.absent_confirmed else "ledger_lookup_error"
+            )
             continue
         business = located["task"]
         business_status = str(business.get("status") or "")
@@ -201,8 +321,29 @@ def _closeout_registered_research_task_rows(
             with tasks._TASK_LOCK:
                 if should_stop():
                     break
+                current_row = store.get_task(task_id) or {}
+                if not current_row or current_row != snapshot:
+                    continue
+                current_business = _read_canonical_business_task(
+                    located["teamId"], located["researchProjectId"], task_id,
+                )
+                if current_business is None or current_business != business:
+                    continue
+                if (
+                    not runtime_task_registry.is_terminal_status(
+                        str(current_business.get("status") or "")
+                    )
+                    or tasks._task_needs_session_reconciliation(current_business)
+                    or runtime_task_registry.is_terminal_status(
+                        str(current_row.get("status") or "")
+                    )
+                    or not tasks._registry_row_accepts_business_terminal(
+                        current_row, str(current_business.get("sessionId") or "")
+                    )
+                ):
+                    continue
                 tasks._publish_runtime_task_status(
-                    located["teamId"], located["researchProjectId"], business,
+                    located["teamId"], located["researchProjectId"], current_business,
                 )
                 landed = store.get_task(task_id) or {}
                 if landed and not runtime_task_registry.is_terminal_status(
@@ -212,7 +353,7 @@ def _closeout_registered_research_task_rows(
                     # 仍非终态则直写业务终态。
                     tasks._backstop_registry_row_terminal(
                         store, located["teamId"], located["researchProjectId"],
-                        business, landed,
+                        current_business, landed,
                     )
         except Exception:
             unresolved_reasons[task_id] = "closeout_error"
@@ -240,12 +381,14 @@ def _mark_stale_unresolved_rows(
     row_snapshots: dict[str, dict[str, Any]],
     should_stop: Callable[[], bool],
 ) -> int:
-    """反查不到依据且超过宽限期的僵尸行按 stale 收口；年轻行保持不动。"""
+    """仅将确认缺少账本且超过宽限期的僵尸行按 stale 收口。"""
 
     staled = 0
     for task_id, reason in sorted(unresolved_reasons.items()):
         if should_stop():
             break
+        if reason != "ledger_not_found":
+            continue
         snapshot = row_snapshots.get(task_id)
         if snapshot is None or not _row_exceeds_stale_grace(snapshot):
             continue
@@ -255,8 +398,21 @@ def _mark_stale_unresolved_rows(
         ):
             continue  # 行已被其他路径收口，不得用 stale 覆盖既有终态。
         try:
+            lookup = _lookup_business_task_for_row(snapshot)
+        except Exception as exc:
+            logger.warning(
+                "Runtime research task stale recheck failed (taskId=%s, %s).",
+                task_id, type(exc).__name__,
+            )
+            continue
+        if lookup.located is not None or not lookup.absent_confirmed:
+            continue
+        try:
             landed = store.mark_task_terminal(
-                task_id, status="stale", reason="registry_stale_reconcile",
+                task_id,
+                status="stale",
+                reason="registry_stale_reconcile",
+                precondition=lambda row, expected=snapshot: row == expected,
             )
         except Exception as exc:
             logger.warning(
@@ -289,11 +445,13 @@ def reconcile_registered_research_tasks_once(
         store.reconcile_index()
     unresolved_reasons: dict[str, str] = {}
     row_snapshots: dict[str, dict[str, Any]] = {}
+    business_lookups: dict[str, _BusinessTaskLookup] = {}
     # 先收口：账本已终态的存量僵尸行立即落终态，不依赖实验绑定对账
     # 是否把它们纳入 reconcile 目标集。
     checked, repaired = _closeout_registered_research_task_rows(
         store, should_stop=should_stop,
         unresolved_reasons=unresolved_reasons, row_snapshots=row_snapshots,
+        lookup_results=business_lookups,
     )
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for snapshot in store.active_task_states():
@@ -302,22 +460,24 @@ def reconcile_registered_research_tasks_once(
         if snapshot.get("kind") != runtime_task_registry.KIND_RESEARCH_TASK:
             continue
         task_id = str(snapshot.get("taskId") or "").strip()
-        team_id = str(snapshot.get("teamId") or "")
-        project_id = str(snapshot.get("researchProjectId") or "")
-        try:
-            if not (team_id and project_id):
-                row = session_service.load_session_chat_state(
-                    session_service.PROJECT_ROOT, str(snapshot.get("sourceSessionId") or ""),
-                ) or {}
-                binding = row.get("experiment_binding") or row.get("experimentBinding") or {}
-                team_id = str(binding.get("teamId") or "")
-                project_id = str(binding.get("researchProjectId") or "")
-            if not (team_id and project_id):
-                unresolved_reasons[task_id] = "binding_missing"
-                continue
-            groups.setdefault((team_id, project_id), []).append(snapshot)
-        except Exception:
-            unresolved_reasons[task_id] = "binding_error"
+        if not task_id:
+            continue
+        lookup = business_lookups.get(task_id)
+        if lookup is None or row_snapshots.get(task_id) != snapshot:
+            lookup = _lookup_business_task_for_row(snapshot)
+            business_lookups[task_id] = lookup
+            row_snapshots[task_id] = snapshot
+        if lookup.located is None:
+            unresolved_reasons[task_id] = (
+                "ledger_not_found" if lookup.absent_confirmed else "ledger_lookup_error"
+            )
+            continue
+        team_id = str(lookup.located.get("teamId") or "")
+        project_id = str(lookup.located.get("researchProjectId") or "")
+        if not (team_id and project_id):
+            unresolved_reasons[task_id] = "binding_missing"
+            continue
+        groups.setdefault((team_id, project_id), []).append(snapshot)
 
     for (team_id, project_id), snapshots in groups.items():
         if should_stop():
@@ -337,10 +497,10 @@ def reconcile_registered_research_tasks_once(
                 )]
                 matched_task_ids = {task.get("taskId") for task in matched}
                 for row in snapshots:
-                    if row.get("taskId") not in matched_task_ids:
-                        unresolved_reasons[str(row.get("taskId") or "").strip()] = (
-                            "business_identity_mismatch"
-                        )
+                    row_id = str(row.get("taskId") or "").strip()
+                    if row_id in matched_task_ids:
+                        continue
+                    unresolved_reasons[row_id] = "business_identity_mismatch"
                 if not matched:
                     continue
                 checked += len(matched)
@@ -358,6 +518,8 @@ def reconcile_registered_research_tasks_once(
                         # Also repairs a crash after business commit but before
                         # registry publication, including already terminal tasks.
                         tasks._publish_runtime_task_status(team_id, project_id, task)
+                for task_id in matched_ids:
+                    unresolved_reasons.pop(task_id, None)
                 group_repaired = sum(
                     (store.get_task(row["taskId"]) or {}).get("status") != row.get("status")
                     for row in snapshots if row.get("taskId") in matched_ids

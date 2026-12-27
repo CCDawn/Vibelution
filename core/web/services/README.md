@@ -80,6 +80,8 @@
 
 ## Session / Chat hot path
 
+重启时，`session/restart_resume_pending.py` 在进程间文件锁内合并待恢复轮次。`session/startup_recovery.py` 根据会话日志、停止记录和恢复子轮决定是否接续。恢复开关关闭、临时读取失败时保留待处理记录。验收覆盖 `test_restart_resume_marker_unified.py` 和 `test_session_startup_recovery.py`。
+
 | Facade | 职责（docstring） | Pack | Routes（主） | Tests（启发式） |
 | --- | --- | --- | --- | --- |
 | `session_service.py` | Real chat session payloads for the web workbench. | `session/` | `agents.py`, `cli_agents.py`, `sessions.py` | `test_session_fork.py`, `test_agent_reset_direct_session_safety.py` |
@@ -174,6 +176,8 @@
 | `memory_service.py` | Agent memory overview and user management service. | — | `memory.py` | `test_self_evolution_autonomous_loop_runtime.py`, `test_supervised_conversation_harness_adapter.py`, `test_codebase_map_builder.py` |
 
 ## Research / Challenge Cup
+
+R3 分段执行由 `research_r3_runtime.py` 领取任务，`research_r3_coordinator.py` 在独占工作目录后校验已提交的进度，`research_dawn_worker.py` 的子进程在写入期间持有独立的锁。接管遇到旧写入时归还本次租约，等后续轮询。首次升级前须确认旧版计算进程已退出。独立运行的 R4 作业沿用自己的调度和恢复流程。`research_task_recovery.py` 仅在确认业务记录缺失且超过宽限期时将登记项标为过期。
 
 | Facade | 职责（docstring） | Pack | Routes（主） | Tests（启发式） |
 | --- | --- | --- | --- | --- |

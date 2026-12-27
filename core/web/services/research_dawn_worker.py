@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import errno
 import hashlib
 import json
 import math
@@ -46,6 +47,56 @@ _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 _RESULT_PREFIX = ".dawn-cpu-fixture-result-"
 _WORKSPACE_PREFIX = "dawn-cpu-fixture-"
 _MAX_ERROR_DETAIL = 2000
+
+
+WORKSPACE_RECOVERY_DIR = ".r3-coordinator"
+
+
+class WorkspaceBusyError(BlockingIOError):
+    """Another coordinator or an orphan child still owns the workspace."""
+
+
+@contextlib.contextmanager
+def exclusive_workspace_file(path: Path, *, create: bool = True):
+    """Cross-process nonblocking lock. Closing the handle releases the lock."""
+    flags = os.O_RDWR | (os.O_CREAT if create else 0)
+    with os.fdopen(os.open(path, flags, 0o600), "r+b", buffering=0) as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                raise WorkspaceBusyError("workspace is already in use") from exc
+            raise
+        yield handle
+
+
+def rotate_workspace_writer(state_dir: Path) -> str:
+    """Invalidate delayed children before recovering a previous attempt."""
+    generation = uuid.uuid4().hex
+    with exclusive_workspace_file(state_dir / "writer.lock") as handle:
+        if handle.write(generation.encode("ascii")) != len(generation):
+            raise OSError("incomplete workspace writer generation")
+        handle.truncate()
+    return generation
+
+
+@contextlib.contextmanager
+def _child_writer_guard(workspace: Path, generation: str | None):
+    if generation is None:  # Standalone fixture, outside R3 coordination.
+        yield
+        return
+    lock_path = workspace.parent / WORKSPACE_RECOVERY_DIR / workspace.name / "writer.lock"
+    with exclusive_workspace_file(lock_path, create=False) as handle:
+        if handle.read(33) != generation.encode("ascii"):
+            raise DawnCpuFixtureCancelled("workspace writer generation has changed")
+        yield
 
 
 class DawnCpuFixtureValidationError(ValueError):
@@ -273,6 +324,7 @@ class DawnCpuFixtureRunner:
         dawn_root: str | os.PathLike[str] | None = None,
         python_executable: str | os.PathLike[str] | None = None,
         cancel_event: threading.Event | None = None,
+        writer_generation: str | None = None,
     ) -> DawnCpuFixtureRun:
         """Execute exactly ``steps`` runtime boundaries and return evidence.
 
@@ -318,6 +370,7 @@ class DawnCpuFixtureRunner:
                 timeout,
                 result_file,
                 cancel_event=cancel_event,
+                writer_generation=writer_generation,
             )
             raw_result = self._read_result_file(result_file, stderr)
             payload = self._decode_json(raw_result)
@@ -445,6 +498,7 @@ class DawnCpuFixtureRunner:
         result_file: Path,
         *,
         cancel_event: threading.Event | None = None,
+        writer_generation: str | None = None,
     ) -> tuple[str, str]:
         worker_path = Path(__file__).resolve()
         command = [
@@ -465,6 +519,8 @@ class DawnCpuFixtureRunner:
             "--result-file",
             str(result_file),
         ]
+        if writer_generation is not None:
+            command.extend(["--writer-generation", writer_generation])
         environment = os.environ.copy()
         environment.update(
             {
@@ -1137,6 +1193,7 @@ def _parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--instance-id", required=True)
     parser.add_argument("--steps", type=int, required=True)
     parser.add_argument("--result-file", type=Path)
+    parser.add_argument("--writer-generation")
     return parser.parse_args(argv)
 
 
@@ -1157,23 +1214,26 @@ def _main(argv: Sequence[str] | None = None) -> int:
         raise DawnCpuFixtureValidationError(
             f"Dawn runtime files are missing under: {dawn_root}"
         )
-    workspace, result_file = _validate_child_workspace(
-        args.workspace, args.result_file, dawn_root
-    )
-    payload = _run_fixed_steps(dawn_root, workspace, instance_id, steps)
-    if result_file is not None:
-        _write_result_file(result_file, payload)
-    else:
-        sys.stdout.write(
-            json.dumps(
-                payload,
-                ensure_ascii=False,
-                sort_keys=True,
-                allow_nan=False,
-            )
-            + "\n"
+    # A backend crash does not necessarily terminate this process. Keep
+    # ownership across all workspace I/O, including the final result write.
+    with _child_writer_guard(args.workspace, args.writer_generation):
+        workspace, result_file = _validate_child_workspace(
+            args.workspace, args.result_file, dawn_root
         )
-        sys.stdout.flush()
+        payload = _run_fixed_steps(dawn_root, workspace, instance_id, steps)
+        if result_file is not None:
+            _write_result_file(result_file, payload)
+        else:
+            sys.stdout.write(
+                json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    allow_nan=False,
+                )
+                + "\n"
+            )
+            sys.stdout.flush()
     return 0
 
 

@@ -225,14 +225,18 @@ def _new_summary() -> dict[str, Any]:
     }
 
 
-def _clear_restart_resume_pending(s: Any) -> None:
-    """Drop the marker once a clean sweep has consumed it."""
+def _remove_restart_resume_pending(
+    s: Any, entries: list[dict[str, str]]
+) -> None:
+    """Consume only the marker entries this pass processed cleanly."""
 
-    from .restart_resume_pending import clear_pending_restart_resume
+    if not entries:
+        return
+    from .restart_resume_pending import remove_pending_restart_resume
 
     try:
-        clear_pending_restart_resume(getattr(s, "_WORK_RUN_STORE", None))
-    except Exception:  # noqa: BLE001 - a stale marker is retried next startup
+        remove_pending_restart_resume(getattr(s, "_WORK_RUN_STORE", None), entries)
+    except Exception:  # noqa: BLE001 - a retained marker is safer than a lost one
         return
 
 
@@ -374,6 +378,28 @@ def _within_resume_age_window(timestamp: str, *, now: float | None = None) -> bo
     return (observed - stamped.timestamp()) <= _resume_age_window_seconds()
 
 
+def _recovery_recorded_turn_ids(events: list[Any]) -> set[str]:
+    """Turn ids already covered by a durable recovery status line."""
+
+    recovered: set[str] = set()
+    for event in events or ():
+        if str(getattr(event, "event_type", "") or "").strip() != EVENT_SESSION_RECOVERY_RESUMED:
+            continue
+        payload = getattr(event, "payload", None)
+        if not isinstance(payload, dict):
+            continue
+        sources = [payload]
+        nested = payload.get("recovery")
+        if isinstance(nested, dict):
+            sources.append(nested)
+        for source in sources:
+            for key in ("recoveredTurnId", "originalTurnId", "openTurnId"):
+                turn_id = str(source.get(key) or "").strip()
+                if turn_id:
+                    recovered.add(turn_id)
+    return recovered
+
+
 def _latest_restart_interrupted_turn(events: list[Any]) -> tuple[str, str]:
     """Latest turn the runtime stamped ``turn_interrupted`` because of a restart.
 
@@ -391,26 +417,7 @@ def _latest_restart_interrupted_turn(events: list[Any]) -> tuple[str, str]:
         for event in raw_events
         if str(getattr(event, "event_type", "") or "").strip() == EVENT_TURN_STARTED
     }
-    already_resumed: set[str] = set()
-    for event in raw_events:
-        if str(getattr(event, "event_type", "") or "").strip() != EVENT_SESSION_RECOVERY_RESUMED:
-            continue
-        payload = getattr(event, "payload", None)
-        if not isinstance(payload, dict):
-            continue
-        # The runtime nests the ids under ``recovery`` (see the journal row
-        # ``{recovery: {recoveredTurnId: ...}}``), so reading only the payload
-        # top level silently disabled this guard and replayed one crash on
-        # every startup. Read both shapes.
-        sources = [payload]
-        nested = payload.get("recovery")
-        if isinstance(nested, dict):
-            sources.append(nested)
-        for source in sources:
-            for key in ("recoveredTurnId", "originalTurnId", "openTurnId"):
-                recovered = str(source.get(key) or "").strip()
-                if recovered:
-                    already_resumed.add(recovered)
+    already_resumed = _recovery_recorded_turn_ids(raw_events)
     already_resumed_skips = 0
     for event in reversed(raw_events):
         if str(getattr(event, "event_type", "") or "").strip() != EVENT_TURN_INTERRUPTED:
@@ -445,22 +452,7 @@ def _latest_continuable_turn(events: list[Any]) -> tuple[str, str, int]:
         for event in raw_events
         if str(getattr(event, "event_type", "") or "").strip() == EVENT_TURN_STARTED
     }
-    already_resumed: set[str] = set()
-    for event in raw_events:
-        if str(getattr(event, "event_type", "") or "").strip() != EVENT_SESSION_RECOVERY_RESUMED:
-            continue
-        payload = getattr(event, "payload", None)
-        if not isinstance(payload, dict):
-            continue
-        sources = [payload]
-        nested = payload.get("recovery")
-        if isinstance(nested, dict):
-            sources.append(nested)
-        for source in sources:
-            for key in ("recoveredTurnId", "originalTurnId", "openTurnId"):
-                recovered = str(source.get(key) or "").strip()
-                if recovered:
-                    already_resumed.add(recovered)
+    already_resumed = _recovery_recorded_turn_ids(raw_events)
     already_resumed_skips = 0
     for event in reversed(raw_events):
         if str(getattr(event, "event_type", "") or "").strip() != EVENT_TURN_INTERRUPTED:
@@ -971,6 +963,52 @@ def _append_recovery_status_line(
     )
 
 
+def _native_recovery_parent_turn_id(event: Any) -> str:
+    """Parent id for an event written by this sweep's native resubmission."""
+
+    if str(getattr(event, "event_type", "") or "").strip() != EVENT_USER_MESSAGE:
+        return ""
+    payload = getattr(event, "payload", None)
+    if not isinstance(payload, dict):
+        return ""
+    metadata = payload.get("metadata")
+    if not isinstance(metadata, dict):
+        return ""
+    parent = metadata.get("recoveredTurnId")
+    if (
+        not isinstance(parent, str)
+        or not parent
+        or payload.get("source") != "hot_restart_resume"
+        or metadata.get("kind") != "hot_restart_resume"
+        or metadata.get("recoverySource") != "startup_sweep"
+        or getattr(event, "correlation_id", "") != f"resume:{parent}"
+    ):
+        return ""
+    return parent
+
+
+def _marker_related_turn_ids(events: list[Any], marker_turn_ids: set[str]) -> set[str]:
+    """Marker turns plus the native recovery descendants they already spawned."""
+
+    related = {str(turn_id or "").strip() for turn_id in marker_turn_ids or ()}
+    related.discard("")
+    while related:
+        changed = False
+        for event in events or ():
+            child_id = str(getattr(event, "turn_id", "") or "").strip()
+            parent_id = _native_recovery_parent_turn_id(event)
+            if (
+                child_id
+                and parent_id in related
+                and child_id not in related
+            ):
+                related.add(child_id)
+                changed = True
+        if not changed:
+            break
+    return related
+
+
 def _has_managed_turn_ancestor(events: list[Any], session_id: str, turn_id: str,
                                managed: frozenset[tuple[str, str]]) -> bool:
     if (session_id, turn_id) in managed:
@@ -979,14 +1017,11 @@ def _has_managed_turn_ancestor(events: list[Any], session_id: str, turn_id: str,
         return False
     # An upgrade can interrupt a recovery turn admitted by the old version.
     # Follow only the native resubmission chain back to its durable source.
-    for event in reversed(events):
+    for event in reversed(events or []):
         if event.event_type != EVENT_USER_MESSAGE or event.turn_id != turn_id:
             continue
-        metadata = event.payload.get("metadata") or {}
-        parent = metadata.get("recoveredTurnId") if isinstance(metadata, dict) else None
-        if (not isinstance(parent, str) or not parent or event.payload.get("source") != "hot_restart_resume"
-                or metadata.get("kind") != "hot_restart_resume" or metadata.get("recoverySource") != "startup_sweep"
-                or event.correlation_id != f"resume:{parent}"):
+        parent = _native_recovery_parent_turn_id(event)
+        if not parent:
             return False
         if (session_id, parent) in managed:
             return True
@@ -1005,13 +1040,15 @@ def _resume_interrupted_turn(
     pending_turn_ids: set[str] | None = None,
     journal_interrupt_evidence: bool = False,
     externally_managed_turns: frozenset[tuple[str, str]] = frozenset(),
-) -> None:
+) -> str:
+    """Attempt one resume; unblock_queue means the retained queue may drain."""
+
     if _shutdown_requested(should_stop):
-        return
+        return "stopped"
     conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
     if conversation is None or s._conversation_is_read_only(conversation):
         summary["noInterruptedTurnCount"] += 1
-        return
+        return "blocked"
     if not _open_turn_work_run_is_interrupted(
         s,
         open_turn_id,
@@ -1019,17 +1056,17 @@ def _resume_interrupted_turn(
         journal_interrupt_evidence=journal_interrupt_evidence,
     ):
         summary["noInterruptedTurnCount"] += 1
-        return
+        return "skipped"
     if _has_managed_turn_ancestor(events, session_id, open_turn_id, externally_managed_turns):
         summary["externallyManagedTurnSkipCount"] += 1
-        return
+        return "skipped"
     prompt = _interrupted_turn_prompt(events, open_turn_id)
     attachment_ids = _interrupted_turn_attachment_ids(events, open_turn_id)
     if not prompt and not attachment_ids:
         # Nothing faithful to resubmit (no prompt and no attachments); the
         # interrupted presentation stays and the user can resend manually.
         summary["noInterruptedTurnCount"] += 1
-        return
+        return "unblock_queue"
     # Restore the interrupted turn's authorization and per-turn model override
     # so the recovery turn runs like the original (same write leases, same
     # model, same reasoning effort) instead of silently downgrading both.
@@ -1049,7 +1086,7 @@ def _resume_interrupted_turn(
         attempts = 0
     if attempts >= max_retries:
         summary["retryLimitSkipCount"] += 1
-        return
+        return "unblock_queue"
     # The chain origin survives across resumes: a re-interrupted resumed turn
     # keeps counting against the same budget instead of starting a new one.
     origin_turn_id = (
@@ -1064,30 +1101,42 @@ def _resume_interrupted_turn(
         # attachments without content), the label just needs something visible.
         turn_label = "[图片]"
     if _shutdown_requested(should_stop):
-        return
+        return "stopped"
 
     turn_key = f"{session_id}:{open_turn_id}"
     with _RESUMED_TURN_KEYS_LOCK:
         if _shutdown_requested(should_stop):
-            return
+            return "stopped"
         if turn_key in _RESUMED_TURN_KEYS:
-            return
+            return "already_claimed"
         _RESUMED_TURN_KEYS.add(turn_key)
 
     if _shutdown_requested(should_stop):
         with _RESUMED_TURN_KEYS_LOCK:
             _RESUMED_TURN_KEYS.discard(turn_key)
-        return
+        return "stopped"
     try:
         with s._session_submit_admit_lock(session_id):
+            from core.web.services.session.queued_turns import session_queue_hold_marker
+
+            # Stop and submit use this lock too. The screen may predate either.
+            current = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
+            events = s._load_session_conversation_events_cached(session_id)
+            if _shutdown_requested(should_stop) or current is None or s._is_session_running(session_id):
+                with _RESUMED_TURN_KEYS_LOCK:
+                    _RESUMED_TURN_KEYS.discard(turn_key)
+                return "blocked"
+            if (
+                session_queue_hold_marker(current) is not None
+                or _latest_marker_turn_id(events, {open_turn_id}) != open_turn_id
+            ):
+                with _RESUMED_TURN_KEYS_LOCK:
+                    _RESUMED_TURN_KEYS.discard(turn_key)
+                return "superseded"
             # A crashed worker left an open journal and a running snapshot.
             # Settle that exact owner before a new turn can replace its
             # checkpoint. A graceful shutdown already did this work.
             if latest_open_turn_id(events) == open_turn_id:
-                if s._is_session_running(session_id):
-                    with _RESUMED_TURN_KEYS_LOCK:
-                        _RESUMED_TURN_KEYS.discard(turn_key)
-                    return
                 s._persist_chat_turn_work_run(
                     session_id=session_id, turn_id=open_turn_id, status="stopped",
                     finished_at=s._now_timestamp(), error="process_restarted",
@@ -1117,6 +1166,18 @@ def _resume_interrupted_turn(
             )
     except Exception as exc:  # noqa: BLE001 - one bad resume must not stop the sweep
         summary["errorCount"] += 1
+        # A later sweep can retry a pre-admission failure using the same
+        # submission id. Keep the claim when admission is visible or unknown.
+        try:
+            latest = s._load_session_conversation_events_cached(session_id)
+            if not s._is_session_running(session_id) and not any(
+                getattr(event, "correlation_id", "") == f"resume:{open_turn_id}"
+                for event in latest
+            ):
+                with _RESUMED_TURN_KEYS_LOCK:
+                    _RESUMED_TURN_KEYS.discard(turn_key)
+        except Exception:  # noqa: BLE001 - retain the marker for a later process
+            logger.warning("Unable to confirm restart admission for %s", session_id)
         # The attempt still burns budget so a poison turn converges to the
         # interrupted presentation instead of retrying forever across restarts.
         try:
@@ -1136,10 +1197,10 @@ def _resume_interrupted_turn(
             open_turn_id,
             type(exc).__name__,
         )
-        return
+        return "error"
 
     if _shutdown_requested(should_stop):
-        return
+        return "accepted"
     resumed_turn_id = str((detail or {}).get("startedTurnId") or (detail or {}).get("turnId") or "").strip()
     if not _persist_recovery_state(
         s,
@@ -1149,9 +1210,9 @@ def _resume_interrupted_turn(
         attempts=attempts + 1,
         should_stop=should_stop,
     ):
-        return
+        return "accepted"
     if _shutdown_requested(should_stop):
-        return
+        return "accepted"
     _append_recovery_status_line(
         s,
         session_id,
@@ -1164,39 +1225,60 @@ def _resume_interrupted_turn(
     s._publish_session_detail_snapshot(session_id)
     summary["resumedCount"] += 1
     summary.setdefault("resumedSessionIds", []).append(session_id)
+    return "resumed"
 
 
 def _latest_marker_turn_id(events: list[Any], marker_turn_ids: set[str]) -> str:
-    """Newest marker turn the journal actually saw, else the marker's own id.
+    """Newest still-resumable marker turn, including a native recovery child.
 
-    The marker lists turns a restart stopped. The journal may already carry a
-    stop fact for them or may lag the marker write, so prefer the newest
-    journal-visible id and fall back to the marker id when the ledger has not
-    caught up yet.
+    The marker names the turn a restart interrupted. Once a recovery child
+    exists, that child owns continuation and the original must never be
+    replayed. Explicit user stops recorded after the marker also win, so a
+    stale marker cannot revive a cancelled turn.
     """
 
+    raw_events = list(events or ())
+    already_resumed = _recovery_recorded_turn_ids(raw_events)
+    eligible = {
+        turn_id
+        for turn_id in marker_turn_ids or set()
+        if str(turn_id or "").strip() and str(turn_id).strip() not in already_resumed
+    }
+    if not eligible:
+        return ""
     seen: list[str] = []
-    for row in events or []:
+    for row in raw_events:
         turn_id = str(getattr(row, "turn_id", "") or "").strip()
-        if turn_id and turn_id in marker_turn_ids and turn_id not in seen:
+        if turn_id and turn_id in eligible and turn_id not in seen:
             seen.append(turn_id)
     if seen:
         candidate = seen[-1]
         # A shutdown marker can outlive the worker. Never replay a successful
-        # completion or an earlier turn superseded by another submission.
-        for row in reversed(events):
+        # completion, an explicit operator stop, or an earlier turn superseded
+        # by another submission.
+        for row in reversed(raw_events):
             if row.turn_id != candidate:
                 if row.event_type == EVENT_TURN_STARTED:
                     return ""
                 continue
             if row.event_type in {EVENT_SESSION_RECOVERY_RESUMED, EVENT_TURN_FAILED}:
                 return ""
+            if row.event_type == EVENT_TURN_INTERRUPTED:
+                payload = getattr(row, "payload", None)
+                reason = (
+                    str(payload.get("reason") or "").strip()
+                    if isinstance(payload, dict)
+                    else ""
+                )
+                if not _interrupt_reason_can_continue(reason):
+                    return ""
+                continue
             if row.event_type == EVENT_TURN_COMPLETED and row.status not in {"stopped", "interrupted", "paused"}:
                 return ""
             if row.event_type == EVENT_TURN_STARTED:
                 break
         return candidate
-    ordered = sorted(marker_turn_ids)
+    ordered = sorted(eligible)
     return ordered[-1] if ordered else ""
 
 
@@ -1253,6 +1335,12 @@ def _screen_session_recovery_target(
         return _RecoveryScreenTarget(skip_reason="unreadable_session")
     if _shutdown_requested(should_stop):
         return _RecoveryScreenTarget(skip_reason="stopped")
+    from core.web.services.session.queued_turns import session_queue_hold_marker
+
+    if session_queue_hold_marker(conversation) is not None:
+        # An explicit stop froze this session until the user acts again.
+        # Startup recovery must not revive either the stopped turn or its queue.
+        return _RecoveryScreenTarget(skip_reason="user_stopped")
     from core.web.services.external_agent.approval_binding import is_external_session
     external_session = is_external_session(conversation)
     queued_rows = s._session_queued_turn_rows(conversation)
@@ -1343,10 +1431,18 @@ def _screen_session_recovery_target(
             # hint can be backfilled as terminal, so the tail alone would skip
             # exactly the turns the operator expects back.
             events = s._load_session_conversation_events_cached(session_id)
-            open_turn_id = _latest_marker_turn_id(events, marker_turn_ids)
+            related_turn_ids = _marker_related_turn_ids(events, marker_turn_ids)
+            open_turn_id = _latest_marker_turn_id(events, related_turn_ids)
             if not open_turn_id:
                 summary["noInterruptedTurnCount"] += 1
                 return _skip_target("no_open_turn")
+            if open_turn_id not in marker_turn_ids:
+                # A parent marker identifies the chain, not permission to
+                # resubmit its child. Verify the child's own interruption.
+                interrupted_id, interrupted_at, _ = _latest_restart_interrupted_turn(events)
+                journal_interrupt_evidence = (
+                    interrupted_id == open_turn_id and _within_resume_age_window(interrupted_at)
+                )
             summary["markerResumeCount"] += 1
         else:
             tail_decision, tail_resumed_skips = _tail_may_need_resume(s, session_id)
@@ -1393,6 +1489,23 @@ def _screen_session_recovery_target(
     )
 
 
+_FINAL_MARKER_SKIPS = {"user_stopped", "no_open_turn", "external_task", "companion"}
+
+
+def _schedule_session_queue_recovery(
+    s: Any, session_id: str, summary: dict[str, Any], *, drain: bool,
+) -> None:
+    if drain:
+        s._schedule_session_queued_turn_drain(session_id)
+        summary["queuedDrainScheduledCount"] += 1
+    conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
+    for row in s._session_queued_turn_rows(conversation):
+        if row.get("status") == "starting":
+            s._schedule_session_queued_turn_stale_retry(
+                session_id, updated_at=str(row.get("updatedAt") or ""),
+            )
+
+
 def _recover_session_on_startup(
     s: Any,
     session_id: str,
@@ -1404,7 +1517,9 @@ def _recover_session_on_startup(
     pending_turn_ids: set[str] | None = None,
     pending_session_turn_ids: dict[str, set[str]] | None = None,
     externally_managed_turns: frozenset[tuple[str, str]] = frozenset(),
-) -> None:
+) -> bool:
+    """Return True only when this session's original marker can be consumed."""
+
     target = _screen_session_recovery_target(
         s,
         session_id,
@@ -1415,21 +1530,16 @@ def _recover_session_on_startup(
         pending_session_turn_ids=pending_session_turn_ids,
     )
     if _shutdown_requested(should_stop):
-        return
+        return False
     if not target.actionable:
-        if target.queued_needs_drain and target.skip_reason != "running":
-            s._schedule_session_queued_turn_drain(session_id)
-            summary["queuedDrainScheduledCount"] += 1
-            conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
-            for row in s._session_queued_turn_rows(conversation):
-                if row.get("status") == "starting":
-                    s._schedule_session_queued_turn_stale_retry(
-                        session_id, updated_at=str(row.get("updatedAt") or ""),
-                    )
-        return
+        if target.queued_needs_drain and target.skip_reason != "user_stopped":
+            _schedule_session_queue_recovery(
+                s, session_id, summary, drain=target.skip_reason != "running",
+            )
+        return target.skip_reason in _FINAL_MARKER_SKIPS
     # A resumed worker releases its own queue on settlement. Starting the
     # queue before submit lets the next message take the interrupted turn's slot.
-    _resume_interrupted_turn(
+    resume_outcome = _resume_interrupted_turn(
         s,
         session_id,
         open_turn_id=target.open_turn_id,
@@ -1440,6 +1550,17 @@ def _recover_session_on_startup(
         journal_interrupt_evidence=target.journal_interrupt_evidence,
         externally_managed_turns=externally_managed_turns,
     )
+    # A retry-exhausted (or otherwise unresumable) turn must not strand the
+    # ordinary queued messages behind it forever.
+    if (
+        resume_outcome in {"resumed", "accepted", "unblock_queue"}
+        and target.queued_needs_drain
+        and not _shutdown_requested(should_stop)
+    ):
+        _schedule_session_queue_recovery(
+            s, session_id, summary, drain=resume_outcome == "unblock_queue",
+        )
+    return resume_outcome in {"resumed", "accepted", "unblock_queue", "superseded"}
 
 
 _SWEEP_COUNTER_FIELDS = (
@@ -1639,7 +1760,7 @@ def _run_session_candidates(
     def run_one(session_id: str) -> dict[str, Any]:
         local = _new_summary()
         try:
-            _recover_session_on_startup(
+            processed = _recover_session_on_startup(
                 s,
                 session_id,
                 companion_session_ids=companion_session_ids,
@@ -1650,6 +1771,8 @@ def _run_session_candidates(
                 pending_session_turn_ids=pending_session_turn_ids,
                 externally_managed_turns=externally_managed_turns,
             )
+            if processed and session_id in (pending_session_turn_ids or {}):
+                local["_processedMarkerSessionId"] = session_id
         except Exception as exc:  # noqa: BLE001 - one bad session never blocks startup
             local["errorCount"] += 1
             logger.warning(
@@ -1902,6 +2025,9 @@ def resume_restart_pending_sessions_now(*, should_stop: Callable[[], bool] | Non
         _record_marker_resume_scene_event(s, payload)
         return payload
 
+    if not is_session_recovery_enabled():
+        summary["enabled"] = False
+        return _finish(summary)
     try:
         restart_pending_map = _load_restart_resume_pending(s)
     except Exception:  # noqa: BLE001 - a failed marker read keeps the later sweep
@@ -1917,19 +2043,38 @@ def resume_restart_pending_sessions_now(*, should_stop: Callable[[], bool] | Non
     pending_turn_ids = {
         turn_id for turn_ids in restart_pending_map.values() for turn_id in turn_ids
     }
+    processed_entries: list[dict[str, str]] = []
     for session_id in list(restart_pending_map):
         if _shutdown_requested(should_stop):
             break
-        _recover_session_on_startup(
-            s,
-            session_id,
-            companion_session_ids=companion_session_ids,
-            summary=summary,
-            should_stop=should_stop,
-            active_turn_session_ids=set(restart_pending_map),
-            pending_turn_ids=pending_turn_ids,
-            pending_session_turn_ids=restart_pending_map,
-        )
+        try:
+            processed = _recover_session_on_startup(
+                s,
+                session_id,
+                companion_session_ids=companion_session_ids,
+                summary=summary,
+                should_stop=should_stop,
+                active_turn_session_ids=set(restart_pending_map),
+                pending_turn_ids=pending_turn_ids,
+                pending_session_turn_ids=restart_pending_map,
+            )
+        except Exception as exc:  # noqa: BLE001 - one bad marker session must not stop startup
+            summary["errorCount"] += 1
+            logger.warning(
+                "Restart-marker resume failed for %s: %s",
+                session_id,
+                type(exc).__name__,
+            )
+            continue
+        if _shutdown_requested(should_stop):
+            break
+        if processed:
+            processed_entries.extend(
+                {"sessionId": session_id, "turnId": turn_id}
+                for turn_id in sorted(restart_pending_map.get(session_id) or ())
+            )
+    if processed_entries and not _shutdown_requested(should_stop):
+        _remove_restart_resume_pending(s, processed_entries)
     logger.info(
         "Restart-marker resume before prewarm: scanned=%s resumed=%s",
         summary.get("scannedSessionCount"),
@@ -1970,6 +2115,8 @@ def recover_interrupted_session_turns_on_startup(
     global _SWEEP_IN_FLIGHT
     summary = _new_summary()
     candidates: list[str] = []
+    restart_pending_map: dict[str, set[str]] = {}
+    processed_markers: set[str] = set()
     s = _service()
     started_at = s._perf_counter()
     started_wall_ns = time.time_ns()
@@ -2008,9 +2155,11 @@ def recover_interrupted_session_turns_on_startup(
             len(active_turn_session_ids) if active_turn_session_ids is not None else -1
         )
         forced_session_ids = set(restart_pending_session_ids)
+        # Dirty sessions are explicitly named by the previous pass; they must
+        # survive the watermark even when no active work-run snapshot remains.
+        forced_session_ids |= _sweep_watermark_dirty_ids(s)
         if active_turn_session_ids:
             forced_session_ids |= set(active_turn_session_ids)
-            forced_session_ids |= _sweep_watermark_dirty_ids(s)
         lower_bound_ns = _resume_window_start_ns(now_ns=started_wall_ns)
         watermark_ns = _sweep_watermark_ns(s)
         if watermark_ns > lower_bound_ns:
@@ -2108,6 +2257,8 @@ def recover_interrupted_session_turns_on_startup(
                 int(summary["screenSkipReasons"].get(reason) or 0) + 1
             )
             if record.verdict == "skip":
+                if session_id in restart_pending_map and record.reason in _FINAL_MARKER_SKIPS:
+                    processed_markers.add(session_id)
                 summary["screenSkippedCount"] += 1
             elif record.verdict == "error":
                 summary["screenErrorCount"] += 1
@@ -2131,6 +2282,9 @@ def recover_interrupted_session_turns_on_startup(
             externally_managed_turns=externally_managed_turns,
         )
         summary["phaseCandidatesMs"] = int((time.perf_counter() - _phase_start) * 1000)
+        processed_markers.update(
+            row["_processedMarkerSessionId"] for row in results if "_processedMarkerSessionId" in row
+        )
         _merge_recovery_summaries(summary, results)
         logger.info(
             "Session startup recovery two-phase sweep: candidates=%s priority=%s "
@@ -2158,11 +2312,25 @@ def recover_interrupted_session_turns_on_startup(
         try:
             if not _shutdown_requested(should_stop):
                 _record_sweep_scene_event(s, summary)
-                # Only a clean sweep may retire the marker or advance the
-                # watermark: an interrupted or failing sweep must be retried by
-                # the next startup.
-                if not summary.get("errorCount") and not summary.get("stopped"):
-                    _clear_restart_resume_pending(s)
+                # Only a clean, enabled, fully scoped sweep may retire the
+                # marker entries it inspected or advance the watermark. A
+                # disabled or unscoped pass did not inspect anything and must
+                # leave retry evidence intact; entries appended by a concurrent
+                # shutdown after this pass started are never cleared here.
+                if (
+                    summary.get("enabled")
+                    and not summary.get("skipped")
+                    and not summary.get("errorCount")
+                    and not summary.get("stopped")
+                ):
+                    _remove_restart_resume_pending(
+                        s,
+                        [
+                            {"sessionId": session_id, "turnId": turn_id}
+                            for session_id in sorted(processed_markers)
+                            for turn_id in sorted(restart_pending_map[session_id])
+                        ],
+                    )
                     _record_sweep_watermark(
                         s,
                         started_wall_ns=started_wall_ns,
