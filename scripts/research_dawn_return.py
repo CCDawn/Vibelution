@@ -1,5 +1,6 @@
 """Read-only verification of issued packages and signed research results."""
 
+import json
 import re
 import sqlite3
 from contextlib import closing
@@ -356,6 +357,13 @@ def _signed_retry(root, team, ledger, handoff):
         team / "ledger.sqlite3", parent, created_child=handoff["nextRoundId"]
     )
     batch, hashes, _, _ = _delivery(root, team, parent, exp, training=False)
+    _signed_evaluation(batch, hashes, handoff, exp)
+    require(ledger.list_experiments(**rid) == attempts, "retry changed")
+    return True
+
+
+def _signed_evaluation(batch, hashes, handoff, exp):
+    parent = handoff["roundId"]
     kb = read(batch / "kb-receipt.json")
     evidence = read(batch / "evidence_receipt.json")
     proof = feedback._bound(batch / "signoff.json", evidence["signoff"])
@@ -376,11 +384,10 @@ def _signed_retry(root, team, ledger, handoff):
         and all(
             proof["pins"][k + ".json"] == hashes[k + ".json"] == audit[k]
             for k in ("release", "result")
-        )
-        and ledger.list_experiments(**rid) == attempts,
-        "inconsistent retry handoff",
+        ),
+        "inconsistent evaluation handoff",
     )
-    return True
+    return proof, audit, evidence
 
 
 def successor(root, team, handoff, state):
@@ -440,8 +447,98 @@ def successor(root, team, handoff, state):
     }
 
 
+def _frozen_votes(batch, audit):
+    identities = []
+    subjects = set()
+    for role, pin in zip(("lead", "peer"), audit["review"], strict=True):
+        vote = feedback._bound(batch / f"post-{role}.json", pin)
+        identity, answer = vote["identity"], vote["answer"]
+        identities.append(identity)
+        subjects.add(answer["subject"])
+        require(
+            answer["verdict"] == "accept"
+            and answer["result"] == audit["result"]
+            and feedback.HEX.fullmatch(answer["subject"])
+            and identity["agent"] == read(batch / f"{role}.json")["identity"]["agent"],
+            "wrong frozen review",
+        )
+        # An abandoned request may coexist with the accepted review. Match by hash.
+        for path in batch.glob(f"ds-post-{role}-*/accepted.json"):
+            require(path.resolve() == path, "indirect review")
+            saved = read(path)
+            if saved["request"] != identity["request"]:
+                continue
+            request = feedback._bound(path.parent / "request.json", identity["request"])
+            usage = saved["usage"]
+            require(
+                all(saved[k] == identity[k] for k in ("session", "turn", "agent"))
+                and request["agent"] == identity["agent"]
+                and request["source"] == identity["session"]
+                and answer["subject"] in request["content"]
+                and answer["result"] in request["content"]
+                and json.loads(saved["answer"]) == answer
+                and usage["source"] == "provider_usage"
+                and type(usage["totalTokens"]) is int
+                and usage["totalTokens"] > 0
+                and usage["llmModelId"] == feedback._text(vote["model"]),
+                "invalid frozen delivery",
+            )
+            break
+        else:
+            raise ValueError("missing frozen review")
+    feedback._distinct(identities)
+    require(len(subjects) == 1, "different review subjects")
+
+
+def _frozen_proposal(root, team, handoff, state, exp):
+    batch, hashes, release, marker = _delivery(
+        root, team, handoff["roundId"], exp, training=False
+    )
+    proof, audit, evidence = _signed_evaluation(batch, hashes, handoff, exp)
+    seal = hashes["result.json"]
+    result = read(batch / "result.json", seal)
+    stats = feedback._bound(batch / "stats.json", proof["pins"]["stats.json"])
+    require(
+        evidence["review"] == proof["pins"]["acceptance.json"]
+        and proof["summary"] == evidence["summary"] == audit["text"]
+        and release["source"] == hashes["program.json"]
+        and result["round"] == handoff["roundId"]
+        and result["release"] == hashes["release.json"]
+        and result["training"] is result["promote"] is False
+        and type(result["updates"]) is int
+        and result["updates"] == 0
+        and result["measurement"] == stats
+        and stats["training"] is stats["promote"] is False
+        and type(stats["updates"]) is int
+        and stats["updates"] == 0
+        and {"lead.json", "peer.json", "stats.json"} <= result["sources"].keys()
+        and read(batch / "completed.json")
+        == {"record": marker, "result": seal, "summary": result["measurement"]},
+        "unbound frozen result",
+    )
+    for name, pin in result["sources"].items():
+        path = batch / name
+        require(
+            re.fullmatch(r"[a-z][a-z0-9_-]*[.](json|py)", name)
+            and proof["pins"][name] == pin
+            and path.is_file()
+            and not path.is_symlink()
+            and path.stat().st_size <= 16 * 1024 * 1024
+            and digest(path.read_bytes()) == pin,
+            "changed frozen input",
+        )
+    _frozen_votes(batch, audit)
+    _check_return(root, batch, seal, marker, state)
+    return _planning_draft(
+        batch.name.split("-")[0],
+        handoff["roundId"],
+        handoff["knowledgeId"],
+        audit["text"],
+    )
+
+
 def recorded_proposal(root, team, handoff, state):
-    """Derive a planning draft from a signed training result, never an execution spec."""
+    """Derive a planning draft from a signed result, never an execution spec."""
     parent = handoff["roundId"]
     require(ROUND.fullmatch(parent), "invalid recorded round")
     index = root / "dawn-p0/package-locations" / (parent + ".json")
@@ -461,7 +558,11 @@ def recorded_proposal(root, team, handoff, state):
     if len(rows) != 1:
         return None
     exp = _experiment_snapshot(rows[0])
-    if exp["spec"].get("training") is not True:
+    spec = exp["spec"]
+    frozen = spec.get("training") is False and str(spec.get("operation")).startswith(
+        "dawn-frozen-"
+    )
+    if not frozen and spec.get("training") is not True:
         return None
     require(
         handoff["teamId"] == "dawn"
@@ -472,16 +573,12 @@ def recorded_proposal(root, team, handoff, state):
         "invalid recorded handoff",
     )
     _require_signed_acceptance(exp, parent)
+    if frozen:
+        return _frozen_proposal(root, team, handoff, state, exp)
     batch, hashes, release, marker = _delivery(root, team, parent, exp, training=True)
     seal = hashes["result.json"]
-    require(
-        type(marker["revision"]) is int
-        and marker["revision"] + 2 == state["revision"]
-        and release["source"] == hashes["program.json"]
-        and not (root / "dispatch/loop" / ("hold-" + seal + ".json")).exists()
-        and not (batch / "hold.json").exists(),
-        "superseded or held return",
-    )
+    require(release["source"] == hashes["program.json"], "wrong training code")
+    _check_return(root, batch, seal, marker, state)
     label = batch.name.split("-")[0]
     science = root / "reviews" / (label + "-science")
     note_path = science / "verified-result-note.json"
@@ -545,14 +642,28 @@ def recorded_proposal(root, team, handoff, state):
         and verified["knowledgeId"] == kb["item"],
         "unconfirmed result",
     )
+    return _planning_draft(label, parent, kb["item"], note["content"])
+
+
+def _check_return(root, batch, seal, marker, state):
+    require(
+        type(marker["revision"]) is int
+        and marker["revision"] + 2 == state["revision"]
+        and not (root / "dispatch/loop" / ("hold-" + seal + ".json")).exists()
+        and not (batch / "hold.json").exists(),
+        "superseded or held return",
+    )
+
+
+def _planning_draft(label, parent, knowledge, content):
     # Quote the signed limits/recommendations as data. A future plan still needs review.
-    context = feedback._text(note["content"])
+    context = feedback._text(content)
     if len(context) > 380:
         tail = context[-380:]
         context = tail.partition("。")[2].strip() or "…" + tail
     return {
         "parent": parent,
-        "knowledge": kb["item"],
+        "knowledge": knowledge,
         "title": f"Dawn · {label} 后续验证",
         "question": "从已签收结论中选取尚未证实的判断，设计能区分不同解释的新对照。上轮记录摘录：「"
         + context
