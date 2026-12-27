@@ -80,7 +80,7 @@ def compile_design(base, edits, design, limits):
     for text in edits.values():
         require(
             not re.search(
-                r"\d+\s*(?:种(?:排版)?条件|格|题(?:号)?|问|条(?:记录)?|次评测|个条件)|(?:修改|删去|改写|覆盖|重写)\s*(?:预算|budget|sample|metrics)",
+                r"(?<![\d.．])\d+\s*(?:种(?:排版)?条件|格|题(?:号)?|问|条(?:记录)?|次评测|个条件)|(?:修改|删去|改写|覆盖|重写)\s*(?:预算|budget|sample|metrics)",
                 text,
                 re.IGNORECASE,
             ),
