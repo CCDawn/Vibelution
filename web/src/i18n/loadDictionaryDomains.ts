@@ -58,6 +58,7 @@ const domainExportName: Record<DictionaryDomainId, keyof DomainModule> = {
 };
 
 const domainCache = new Map<DictionaryDomainId, Promise<LoadedDictionary>>();
+const readyDomains = new Map<DictionaryDomainId, LoadedDictionary>();
 
 function loadDomain(domain: DictionaryDomainId): Promise<LoadedDictionary> {
   const cached = domainCache.get(domain);
@@ -70,10 +71,9 @@ function loadDomain(domain: DictionaryDomainId): Promise<LoadedDictionary> {
     if (!slice) {
       throw new Error(`dictionary domain missing export: ${domain}`);
     }
-    return {
-      zh: { ...slice.zh },
-      en: { ...slice.en },
-    } as LoadedDictionary;
+    const loaded = { zh: { ...slice.zh }, en: { ...slice.en } };
+    readyDomains.set(domain, loaded);
+    return loaded;
   });
   // Cache concurrent loads and successes, never a rejected import.
   void pending.catch(() => {
@@ -88,6 +88,22 @@ export async function loadDictionaryDomains(
 ): Promise<LoadedDictionary> {
   const ordered = normalizeDictionaryDomains(domains);
   const slices = await Promise.all(ordered.map((domain) => loadDomain(domain)));
+  return mergeDomains(slices);
+}
+
+// Child queries can use a subset of a route's packs under a different key.
+// Only seed their first render when all requested packs are already loaded.
+export function loadedDictionaryDomains(domains: readonly DictionaryDomainId[]): LoadedDictionary | undefined {
+  const slices: LoadedDictionary[] = [];
+  for (const domain of normalizeDictionaryDomains(domains)) {
+    const loaded = readyDomains.get(domain);
+    if (!loaded) return undefined;
+    slices.push(loaded);
+  }
+  return mergeDomains(slices);
+}
+
+function mergeDomains(slices: readonly LoadedDictionary[]): LoadedDictionary {
   const zh: DictionaryLangTable = {};
   const en: DictionaryLangTable = {};
   for (const slice of slices) {

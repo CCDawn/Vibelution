@@ -11,6 +11,7 @@ import {
 import type { Language, TranslationKey } from "./dictionaryTypes";
 import {
   dictionaryTableForLang,
+  loadedDictionaryDomains,
   loadDictionaryDomains,
   type DictionaryLangTable,
 } from "./loadDictionaryDomains";
@@ -145,6 +146,7 @@ export function useAppI18n(options?: UseAppI18nOptions) {
   const dictionaryQuery = useQuery({
     queryKey: ["i18n", "dictionary-domains", dictionaryDomainsQueryKey(domains)],
     queryFn: () => loadDictionaryDomains(domains),
+    initialData: () => loadedDictionaryDomains(domains),
     staleTime: Infinity,
     gcTime: Infinity,
   });

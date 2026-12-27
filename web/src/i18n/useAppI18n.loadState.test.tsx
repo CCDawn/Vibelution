@@ -20,6 +20,7 @@ vi.mock("./loadDictionaryDomains", () => ({
     dictionary: { zh: Record<string, string>; en: Record<string, string> },
     lang: "zh" | "en",
   ) => (lang === "en" ? dictionary.en : dictionary.zh),
+  loadedDictionaryDomains: () => undefined,
   loadDictionaryDomains: loadDictionaryDomainsMock,
   prefetchDictionaryDomains: vi.fn(),
 }));
