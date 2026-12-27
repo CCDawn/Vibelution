@@ -204,12 +204,18 @@ def test_score_requires_all_pairs_and_controls():
             "steps": 2,
             "halt": 0.9,
             "plain": [arm("乙拿着粉夹。"), arm("乙拿着粉夹。")],
-            "done": [arm("五。"), arm("五。")],
-            "test": [arm("五。"), arm("五。乙拿着粉夹。", True)],
+            "done": [arm("五。"), arm("五。"), arm("五。乙拿着粉夹。", True)],
+            "empty": [arm("五。"), arm("五。")],
+            "test": [
+                arm("五。"),
+                arm("五。乙拿着粉夹。", True),
+                arm("五。乙拿着粉夹。", True),
+                arm("五。"),
+            ],
         }
         for case in cases
     ]
-    data = {"rows": rows, "empty": [arm("五。"), arm("五。")]}
+    data = {"rows": rows}
     assert score(data, cases)["threshold"]
     rows[1]["done"][1]["gate"] = True
     assert not score(data, cases)["threshold"]
@@ -225,3 +231,26 @@ def test_bad_launch_rejected():
         verify_launch(
             {"name": "eval1", "sha": "b" * 64, "pid": 9}, {"source": "c" * 64}
         )
+
+
+def test_internal_state_consume_real_eos_only(tmp_path):
+    import dataclasses
+    import runpy
+
+    from scripts.dawn_interrupt_probe import STATE_FIELDS
+
+    path = tmp_path / "state.py"
+    path.write_text(
+        "from __future__ import annotations\nimport dataclasses\n@dataclasses.dataclass(frozen=True)\nclass WorkingState:\n"
+        + STATE_FIELDS,
+        encoding="utf-8",
+    )
+    env = runpy.run_path(str(path))
+    state = env["WorkingState"]()
+    assert state.route("on", "now") == (False, "now")
+    waiting = dataclasses.replace(state, pending=True, saved="prior")
+    assert waiting.emit(9, 2).route("on", "now") == (True, "prior")
+    assert waiting.route("off", "now") == (False, "now")
+    sent = waiting.emit(2, 2)
+    assert sent.route("on", "now") == (False, "now")
+    assert sent.route("always", "now") == (True, "prior")

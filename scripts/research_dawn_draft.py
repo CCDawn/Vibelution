@@ -120,6 +120,11 @@ def design(proposal, recipe, pin, source, cases):
         "evidence": proposal["evidence"],
     }
     files = {"plan.json": plan, "questions.json": {"cases": cases}}
+    require(
+        digest(canonical(files["questions.json"]))
+        == "692cf487bcc15aac208c4fe855a44c0f28b5d9ce464f1674ba82f927ca1f211c",
+        "changed preregistered sample",
+    )
     manifest = {
         "round": recipe["child"],
         "revision": recipe["revision"],
@@ -188,6 +193,7 @@ def review(batch, recipe, plan, manifest, check):
     lead, peer = votes
     if any(vote.get("verdict") != "accept" for vote in votes):
         cycle.publish(batch / "hold.json", {"release": release, "votes": votes})
+        return None
     validate_reviews(lead, peer, release)
     return {
         "round": recipe["child"],
@@ -531,6 +537,8 @@ def tick(root, team, recipe_path, pin, execute=False):
     check()
     remote = transport(folder, recipe)
     admission = review(batch, recipe, files["plan.json"], manifest, check)
+    if admission is None:
+        return "hold"
     cycle.publish(batch / "admission.json", admission)
     if remote_check(remote) != "idle":
         return "waiting_idle"

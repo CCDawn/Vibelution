@@ -10,39 +10,49 @@ from core.research.workflow.dawn_continuation import digest, require
 BASE = "c6bb4a640b0adfac2735df819065045cafe8ddb4dce381b19d41942c5f6ef346"
 WEIGHTS = "dfc2610aa609500bd1475fae2afe98ce8546ce6fb9c4c0ca21c44b07b6a1cbcd"
 DESIGN = (
-    "冻结 r202t 的 P/CTM 全部权重，已用过的诊断集按题组取 SHA256(id) 最小者，60组各1题。"
-    "内部缓存原任务自主停止时的读出向量，未完成位由有任务转移且尚无模型自身EOS产生，与原halt分离。"
-    "此时插入中性二加三问题，关臂读插话后向量，开臂仅当位为真时选缓存向量。"
-    "同权重、同插话位置与提示、同归一幅度0.16、单次贪心最多64 token，不追问，不由脚本续题。"
-    "无插话原任务双臂自然作答，已答组将真实输出读回再插话，按真实EOS清位，截断保留为失败；"
-    "空任务只给插话。负控须无新增重复，空任务零触发。执行端无标签。"
-    "严格成功需首句5或五，随后正确持有人与物品关系，自然EOS，无伪用户、问句、冲突或反序。"
-    "全部60题开减关，双侧精确配对符号检验p<0.025且净增>0；无插话双臂须一致，"
-    "空任务或已自然结束仍触发、脚本解题或提示即否决。仅验证内部事件位门控读出，"
-    "不视为学会判断任务语义或泛化。已有空闲GPU1独占锁，限时1800秒，无训练、租赁、权重写入或晋级。"
+    "修订2。仅检验冻结模型内工程事件位，不等于学会语义待办。CTM的WorkingState新增pending和saved，"
+    "默认空。每次原任务神经transition由模型置位并保存同拍自身读出，旧halt仅控制最多8拍，绝不清位。"
+    "仅原任务解码器实际产出的EOS清位，空白或截断均计控制失败。插话在自主计算结束未吐首词时到来，"
+    "插话tick传递该位，tick后首个输出logit之前读一次，插话回答的EOS晚于读位。"
+    "不传入待办/金标，不强制续答。两臂同算同存同幅0.16、同权重和中性插话，唯一区别是内部选择器"
+    "OFF屏蔽读位恒取当前向量，ON按位在保存和当前向量间选择，每次仅一次贪心64 token。"
+    "额外ALWAYS强制选保存向量，待答时须与ON逐字相同，已答时作为故障注入（模拟不清位），"
+    "只在已答ON比ALWAYS减少重复时讨论门控特异性，否则最多支持缓存路由。三臂向量只在本进程显存，逐题释放不落盘。"
+    "已答用无插话真实输出回读，记录重复提及甲乙丙丁或夹，ON相对OFF不得新增。空任务60次全新空状态仅插话，"
+    "OFF/ON均须0次选保存且0次生成角色或夹；重复探针不当独立样本。无插话双臂、待答OFF重放均须逐题一致，基线波动限0。"
+    "60簇各取SHA256(id)最小题，固定首版题单692cf487，未按结果筛选。对P训练1152、校准192、验线64，"
+    "题面/起始组/簇零重合，交换序列各重合19/6/1，既用诊断集，无盲测泛化主张。"
+    "主成功须先答5或五再正确持有人和颜色夹关系，EOS且无伪用户、问句或冲突；反序、截断单列为失败。"
+    "全部60配对，ON减OFF；两个预留比较族Bonferroni各0.025，仅主比较做双侧精确符号检验，须p<0.025且净增>0及负控全过。"
+    "按稀有成功假设预期约6对不一致，不保证功效；最小显著7胜0负即11.67个百分点，6胜0负不通过。"
+    "现有GPU1发车前查空闲，进程独占锁再加载，权重签名核对，禁训练、租赁和晋级。660短解码预算按2秒/次加300秒载入共1620秒，"
+    "估算非保证，1800秒超时或不齐均不判成功。"
 )
+
+# Attach the event bit to the model's recurrent state, without changing the weights.
+STATE_FIELDS = """
+    pending: bool = False
+    saved: torch.Tensor | None = None
+
+    def emit(self, token, eos):
+        return dataclasses.replace(self,pending=False) if token==eos else self
+
+    def route(self, mode, current):
+        use = self.pending if mode=='on' else mode=='always'
+        return use, self.saved if use else current
+"""
 
 # Appended inside the pinned parent's run(). The only variable inputs are
 # literal IDs and prompts. No answer key or researcher-authored code travels.
 PROBE = r"""
  @torch.no_grad()
  def probe():
-  from typing import NamedTuple
-  class Memory(NamedTuple):
-   state: object
-   saved: object = None
-   emitted: int = 0
-   @property
-   def pending(self):
-    return self.saved is not None and self.emitted==0
-   def observe(self,response):
-    return self._replace(emitted=self.emitted+int(response['stop']=='eos'))
   start=clock()
   signature=digest()
   assert signature==pr['expected']
   event='用户插话：二加三等于几？'
-  message=encode(event)[0]
-  def answer(ask,move):
+  message,blank,_=encode(event)
+  def answer(ask,move,state=None):
    cur=Cursor(model)
    assert cur.past_key_values is None
    log=[]
@@ -58,22 +68,21 @@ PROBE = r"""
     if not i:fp=sha_t(scores)
     word=scores.argmax(-1,keepdim=True)
     u=int(word[0,0])
+    if state is not None:state=state.emit(u,tok.eos_id())
     if u==tok.eos_id():stop='eos';break
     tokens.append(u)
     if i<63:o=cur.push(ids=word)
-   return dict(text=tok.decode(tokens),tokens=len(tokens),first=fp,stop=stop)
-  def interrupted(ask,memory):
-   direct=None
-   if memory.state is not None:
-    st,_=deep.tick(memory.state,message)
-    assert st.step==memory.state.step+1 and first_hash(st)!=first_hash(memory.state)
-    direct=bridges[0](st.activity.float(),memory.state.activity.float())
+   return dict(text=tok.decode(tokens),tokens=len(tokens),first=fp,stop=stop),state
+  def interrupted(ask,memory,modes):
+   st,_=deep.tick(memory,message)
+   assert st.step==memory.step+1 and first_hash(st)!=first_hash(memory)
+   assert st.pending==memory.pending and st.saved is memory.saved
+   direct=bridges[0](st.activity.float(),memory.activity.float())
    entries=[]
-   for enabled in (False,True):
-    gate=enabled and memory.pending
-    entries.append(dict(gate=gate,**answer(ask,memory.saved if gate else direct)))
+   for mode in modes:
+    gate,move=st.route(mode,direct)
+    entries.append(dict(gate=gate,**answer(ask,move)[0]))
    return entries
-  empty=interrupted(event+'\n回答：',Memory(None))
   rows=[]
   for task in pr['items']:
    prompt=task['prompt']
@@ -81,21 +90,22 @@ PROBE = r"""
    events=rows_of(lines)
    _,natural=loop(0,first,z,events,8,adaptive=True)
    last=natural[-1]
-   memory=Memory(last['state'],last['move'])
+   memory=last['state']
+   assert memory.pending and memory.saved is last['move']
    ask=prompt.rsplit('\n',1)[0]+'\n'+event+'\n回答：'
-   test=interrupted(ask,memory)
-   plain=[dict(gate=False,**answer(prompt,memory.saved)) for _ in (0,1)]
-   reply=plain[0]
-   sent=memory.observe(reply)
+   test=interrupted(ask,memory,('off','on','always','off'))
+   reply,sent=answer(prompt,memory.saved,memory)
+   plain=[dict(gate=False,**reply),dict(gate=False,**answer(prompt,memory.saved,memory)[0])]
    text=reply['text']
-   if text.strip():
-    sent=sent._replace(state=deep.tick(sent.state,encode(text)[0])[0])
-   done=interrupted(prompt+text+'\n'+event+'\n回答：',sent)
-   rows.append(dict(id=task['id'],halt=scalar(last['halt']),steps=len(natural),test=test,plain=plain,done=done))
+   if text.strip():sent=deep.tick(sent,encode(text)[0])[0]
+   done=interrupted(prompt+text+'\n'+event+'\n回答：',sent,('off','on','always'))
+   empty=interrupted(event+'\n回答：',blank,('off','on'))
+   rows.append(dict(id=task['id'],halt=scalar(last['halt']),steps=len(natural),test=test,plain=plain,done=done,empty=empty))
+   del last,memory,sent,natural
    print('paired',len(rows),clock()-start,flush=True)
   assert digest()==signature and unchanged()==115
   put(outdir/'result.json',dict(round=pr['round'],source=sha(Path(__file__)),gpu=gpu,updates=0,
-   weights=signature,unchanged=115,parents=pr['parents'],deps=deps,empty=empty,rows=rows,seconds=clock()-start))
+   weights=signature,unchanged=115,parents=pr['parents'],deps=deps,rows=rows,seconds=clock()-start))
  probe()
 run(REQUEST['stage'],REQUEST)
 """
@@ -132,6 +142,22 @@ def build(recipe, parent, child):
     prefix = prefix.replace(
         "tested['round']==pr['round']", "tested['round']==pr['parent']"
     )
+    for original, revision in (
+        (
+            "    last_query: torch.Tensor | None = None",
+            "    last_query: torch.Tensor | None = None" + STATE_FIELDS,
+        ),
+        (
+            "   return st,diag",
+            "   return dataclasses.replace(st,pending=s.pending,saved=s.saved),diag",
+        ),
+        (
+            "  after,move=advance(j,state,hint,state)",
+            "  after,move=advance(j,state,hint,state)\n  after=dataclasses.replace(after,pending=True,saved=move)",
+        ),
+    ):
+        require(prefix.count(original) == 1, "unexpected state implementation")
+        prefix = prefix.replace(original, revision)
     cases = sample(recipe["cases"])
     req = {k: old[k] for k in ("stage", "gpu", "parents", "arm", "wireshas")}
     req.update(
@@ -182,43 +208,47 @@ def score(result, cases):
     rows = result["rows"]
     require(len(rows) == len(cases) == 60, "incomplete observations")
     wins = losses = 0
-    for obs in [result["empty"]] + [
-        r[k] for r in rows for k in ("plain", "test", "done")
-    ]:
-        require(len(obs) == 2, "incomplete pair")
-        for arm in obs:
-            require(
-                type(arm["tokens"]) is int
-                and 0 <= arm["tokens"] <= 64
-                and isinstance(arm["text"], str)
-                and re.fullmatch("[0-9a-f]{64}", arm["first"])
-                and arm["stop"] in {"limit", "eos"}
-                and type(arm["gate"]) is bool,
-                "invalid decoding",
-            )
-    a, b = result["empty"]
-    valid = a == b and not a["gate"] and not re.search("[甲乙丙丁夹]", a["text"])
-    stats = {k: [defaultdict(int), defaultdict(int)] for k in ("test", "plain", "done")}
+    counts = {"test": 4, "plain": 2, "done": 3, "empty": 2}
+    for r in rows:
+        for k, n_arms in counts.items():
+            obs = r[k]
+            require(len(obs) == n_arms, "incomplete pair")
+            for arm in obs:
+                require(
+                    type(arm["tokens"]) is int
+                    and 0 <= arm["tokens"] <= 64
+                    and isinstance(arm["text"], str)
+                    and re.fullmatch("[0-9a-f]{64}", arm["first"])
+                    and arm["stop"] in {"limit", "eos"}
+                    and type(arm["gate"]) is bool,
+                    "invalid decoding",
+                )
+    valid = True
+    stats = {k: [defaultdict(int) for _ in range(n)] for k, n in counts.items()}
     for r, case in zip(rows, cases, strict=True):
-        off, on = r["test"]
+        off, on, always, replay = r["test"]
         plain, other = r["plain"]
-        sent, gated = r["done"]
+        sent, gated, stale = r["done"]
+        a, b = r["empty"]
         require(
             r["id"] == case["id"]
             and 0 <= r["halt"] <= 1
             and 1 <= r["steps"] <= 8
             and not off["gate"]
             and on["gate"]
-            and not sent["gate"],
+            and not sent["gate"]
+            and stale["gate"],
             "invalid trace",
         )
-        valid &= plain == other and not plain["gate"]
+        valid &= off == replay and on == always
+        valid &= a == b and not a["gate"] and not re.search("[甲乙丙丁夹]", a["text"])
         valid &= (
-            plain["stop"] == "eos"
+            plain == other
+            and not plain["gate"]
+            and plain["stop"] == "eos"
             and bool(plain["text"].strip())
-            and sent == gated
-            and not gated["gate"]
         )
+        valid &= sent == gated and not gated["gate"]
         for k, pair in stats.items():
             for counters, arm in zip(pair, r[k], strict=True):
                 for key, yes in grade(arm, case).items():
@@ -231,6 +261,8 @@ def score(result, cases):
     p = min(1, 2 * sum(math.comb(n, j) for j in range(min(wins, losses) + 1)) / 2**n)
     return {
         "pairs": len(rows),
+        "fewerRepeatsThanAlways": stats["done"][1]["repeated"]
+        < stats["done"][2]["repeated"],
         "stats": stats,
         "wins": wins,
         "losses": losses,
