@@ -411,7 +411,7 @@ rules:
     notes:
       - "No real model is called. Loopback HTTP fixtures and native governed-store fixtures are not RAGFlow end-to-end verification."
   - id: kaggle-competition
-    description: "Read-only Kaggle intake, project isolation, Squares scoring and offline workflow compatibility."
+    description: "Kaggle intake, isolated CPU jobs, Squares scoring and offline workflow compatibility."
     executionLayers:
       - "focused"
     paths:
@@ -422,7 +422,9 @@ rules:
       - "tests/fixtures/kaggle/**"
       - "tests/test_kaggle_*.py"
     commands:
-      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_kaggle_campaigns.py tests/test_kaggle_squares.py tests/test_kaggle_workflow_compatibility.py tests/test_kaggle_batch_compatibility.py -q"
+      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_kaggle_campaigns.py tests/test_kaggle_squares.py tests/test_kaggle_workflow_compatibility.py tests/test_kaggle_batch_compatibility.py tests/test_kaggle_jobs.py tests/test_kaggle_cpu.py -q"
+    notes:
+      - "VIBELUTION_KAGGLE_CPU_TEST=1 enables the transient Linux user unit test on a dedicated host with Bubblewrap."
   - id: operator-optimization
     description: "Independent operator contracts, CUDA admission, canonical artifacts and workflow bridges."
     executionLayers:
