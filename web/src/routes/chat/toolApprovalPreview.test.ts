@@ -1046,3 +1046,28 @@ describe("cleanup approvals", () => {
     expect(text).toContain("参数无法核对");
   });
 });
+
+describe("desktop approval preview", () => {
+  it("separates UIA, model-bound images and local visual marks", () => {
+    const preview = (action: string, screenshot = false) => toolApprovalActionPreview(
+      { desktop: { action, window: "Editor", screenshot } }, "desktop_control_tool", "zh",
+    );
+    expect(preview("observe")).toContain("只读取控件文字");
+    expect(preview("observe", true)).toContain("窗口截图发送给当前模型");
+    expect(preview("skydive_observe")).toContain("共享画面发送给当前模型");
+    expect(preview("skydive_mark")).toContain("标注");
+    expect(preview("skydive_mark")).not.toContain("发送给");
+  });
+
+  it("shows the complete sequence without rendering input text or control characters", () => {
+    const summary = { desktop: { action: "sequence", window: "Editor\n\u202Eaction",
+      steps: [{ action: "set_value", element: "0", chars: 2 }, { action: "right_click", x: 10, y: 20 }] } };
+    const text = toolApprovalActionPreview(summary, "desktop_control_tool", "zh");
+    expect(text).toContain("2 步");
+    expect(text).toContain("替换文本");
+    expect(text).toContain("右键");
+    expect(text).not.toContain("\u202E");
+    expect(text).not.toContain("\naction");
+    expect(toolApprovalDisplayName("desktop_control_tool", "en")).toBe("Desktop control");
+  });
+});

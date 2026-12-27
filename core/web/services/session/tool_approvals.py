@@ -1538,6 +1538,9 @@ def _argument_summary(tool_name: str, tool_args: Mapping[str, Any]) -> dict[str,
     summary: dict[str, Any] = {
         "argumentKeys": sorted(str(key) for key in args if str(key) != "_cancel_checker")[:24],
     }
+    if tool_name == "desktop_control_tool":
+        from core.web.services.desktop_control_access import approval_preview
+        return {**summary, "desktop": approval_preview(args)}
     if tool_name == "personal_assistant_manage_tool":
         return {**summary, **_assistant_management_summary(args)}
     if tool_name in {"cli_tool", "exec_command"}:
@@ -2415,6 +2418,8 @@ def grant_assistant_action_window(*, agent_id: str, action: str) -> float:
 
 
 def _available_decisions(request: _ApprovalRequest) -> list[str]:
+    if request.tool_name == "desktop_control_tool":
+        return ["accept", "decline", "cancel"]
     if (request.tool_name == "personal_assistant_manage_tool"
             and request.argument_summary.get("assistantAction") in ("reminder_handoff_recover", "authorization_recover")):
         from core.infrastructure.native_runtime import is_launcher_assistant_process

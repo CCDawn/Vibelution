@@ -319,3 +319,36 @@ def test_existing_single_message_exception_preserves_original_content(monkeypatc
     error = adapter.ComputerBlocked(message)
     monkeypatch.setattr(adapter, "get_web_language", lambda: "en")
     assert str(error) == message and error.args == (message,)
+
+
+@pytest.mark.parametrize("gesture", ["double_click", "right_click", "drag"])
+def test_background_gestures_are_window_bound(gesture):
+    connection = adapter.Connection(lambda: "")
+    calls = []
+    connection.rpc = lambda *a, **kw: calls.append((a, kw))
+    connection.gesture({"pid": 3, "hwnd": 4}, gesture, 2, 4, 8, 9)
+    args = {"pid": 3, "window_id": 4, "delivery_mode": "background"}
+    args.update(dict(from_x=2, from_y=4, to_x=8, to_y=9) if gesture == "drag" else dict(x=2, y=4))
+    assert calls == [((gesture,), args)]
+
+
+@pytest.mark.parametrize("action,text", [
+    ("right_click", "✅ Posted right-click to pid 3 at window-pixel (5, 6) → screen-point (11, 12)."),
+    ("double_click", "✅ Injected double-click to pid 3 at screen (20,30) (background, no foreground swap)."),
+    ("drag", "✅ Posted drag to pid 3 from window-pixel (5, 6) to (11, 12)."),
+    ("set_value", "✅ Set AXValue on [4] (UIA ValuePattern)."),
+    ("hotkey", "✅ Pressed ctrl+c on pid 3 via PostMessage (Win32 target)."),
+    ("scroll", "✅ Scrolled pid 3 down via 3× WM_MOUSEWHEEL message(s)."),
+])
+def test_pinned_windows_text_delivery_is_never_proof_of_effect(action, text):
+    c = adapter.Connection(lambda: "")
+    response = {"content": [{"type": "text", "text": text}]}
+    c._call = lambda *args: response
+    assert c.rpc(action, pid=3)[0] == {"verified": False, "effect": "unverifiable"}
+    response["isError"] = True
+    with pytest.raises(adapter.ComputerBlocked):
+        c.rpc(action, pid=3)
+    response.pop("isError")
+    response["content"][0]["text"] = "arbitrary"
+    with pytest.raises(adapter.ComputerBlocked):
+        c.rpc(action, pid=3)

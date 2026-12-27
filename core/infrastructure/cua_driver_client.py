@@ -45,6 +45,8 @@ class CuaDriverTimeoutError(CuaDriverError, TimeoutError):
 
 
 class CuaDriverClient:
+    server_identity = ("cua-driver", "0.36.0")
+
     def __init__(self, binary_path: str | Path, *, timeout_seconds: float = 20.0) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be finite and positive")
@@ -83,7 +85,7 @@ class CuaDriverClient:
                     "clientInfo": {"name": "vibelution-cua", "version": "1.0"},
                 }, deadline, cancel_checker)
                 info = result.get("serverInfo")
-                if not isinstance(info, dict) or info.get("name") != "cua-driver" or info.get("version") != "0.36.0":
+                if not isinstance(info, dict) or (info.get("name"), info.get("version")) != self.server_identity:
                     raise CuaDriverError("CUA MCP server identity does not match the pinned driver")
                 self._write({"jsonrpc": "2.0", "method": "notifications/initialized"}, deadline, cancel_checker)
                 self._initialized = True
@@ -95,14 +97,18 @@ class CuaDriverClient:
         finally:
             self._busy.release()
 
-    def _start(self) -> None:
-        # Spawn outside the state lock so close can shut admission immediately.
+    def launch_spec(self) -> tuple[list[str], dict[str, str]]:
         # Pinned upstream telemetry.rs::effective_enabled (cua-driver-rs-v0.36.0)
         # gives DO_NOT_TRACK precedence over config and inherited opt-in values.
         child_env = dict(os.environ)
         child_env.update(DO_NOT_TRACK="1", CUA_DRIVER_RS_TELEMETRY_ENABLED="false")
+        return [self._binary_path, "mcp", "--direct", "--no-overlay"], child_env
+
+    def _start(self) -> None:
+        # Spawn outside the state lock so close can shut admission immediately.
+        command, child_env = self.launch_spec()
         owner = OwnedProcess.spawn(
-            [self._binary_path, "mcp", "--direct", "--no-overlay"],
+            command,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             shell=False, env=child_env, **no_window_subprocess_kwargs(),
         )

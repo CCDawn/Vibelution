@@ -6,7 +6,7 @@ from tools.personal_assistant_tools import _identity
 
 
 def _invoke(action, observation_id="", element_id="", text="", window="", target="", x=None, y=None,
-            _cancel_checker=None):
+            _cancel_checker=None, **options):
     from core.infrastructure.tool_result_budget import ToolResultBudget, register_tool_result_budget
     for name in ("personal_assistant_computer_observe_tool", "personal_assistant_computer_action_tool"):
         register_tool_result_budget(name, ToolResultBudget(max_model_chars=24000))
@@ -15,7 +15,7 @@ def _invoke(action, observation_id="", element_id="", text="", window="", target
         owner = tuple(str(runtime.get(key) or "") for key in ("agentId", "sessionId", "turnId"))
         result = service.execute(owner, action=action, observation_id=observation_id,
                                  element_id=element_id, text=text, window=window, target=target,
-                                 x=x, y=y, cancel_checker=_cancel_checker)
+                                 x=x, y=y, cancel_checker=_cancel_checker, **options)
     except ValueError:
         result = {"ok": False, "status": "blocked", "message": "需要已就绪的个人助理原生会话。"}
     return json.dumps(result, ensure_ascii=False)
@@ -35,7 +35,7 @@ def personal_assistant_computer_observe_tool(window: str = "", _cancel_checker=N
 def personal_assistant_computer_action_tool(action: str, observation_id: str = "", element_id: str = "",
                                             text: str = "", window: str = "", target: str = "",
                                             x: int | None = None, y: int | None = None,
-                                            _cancel_checker=None) -> str:
+                                            _cancel_checker=None, to_x=None, to_y=None, expect="", steps=None) -> str:
     """在已观察的窗口上发送一个后台动作；先 observe 再动作，失败后不自动重试。
 
     click/set_value/type_text/scroll/click_at 使用 observation_id（一次性）定位最近一次观察的窗口：
@@ -45,4 +45,5 @@ def personal_assistant_computer_action_tool(action: str, observation_id: str = "
     launch 不需要窗口：target 为应用名或绝对路径（.exe/.lnk），启动后先 observe 等待窗口出现。
     completed 只证明已声明的读回核验，unverified 代表须根据窗口重新核对；拒绝或结果不明后重新观察，不得盲目重试。
     """
-    return _invoke(action, observation_id, element_id, text, window, target, x, y, _cancel_checker)
+    return _invoke(action, observation_id, element_id, text, window, target, x, y, _cancel_checker,
+                   to_x=to_x, to_y=to_y, expect=expect, steps=steps)

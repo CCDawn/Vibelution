@@ -1,4 +1,4 @@
-"""Model-driven window access for the canonical personal assistant.
+"""Model-driven window access for the assistant and explicitly approved agents.
 
 Only control state lives here. Native Session/Turn, tool authorization and
 transcript remain authoritative. The model selects target windows per call
@@ -20,6 +20,8 @@ import time
 from core.infrastructure.cua_driver_client import CuaDriverCancelledError, CuaDriverError
 from core.llm.client import LLMCancelledError
 from . import personal_assistant_computer_driver as adapter
+from . import open_skydive
+from .desktop_control_actions import OBSERVATION_ACTIONS, frame_digest, parse_steps, pixel_step, run_steps
 from . import personal_assistant_service as assistant
 from . import agent_directory_service as directory
 from .i18n import get_web_language, text_for
@@ -41,16 +43,13 @@ GRANT_SECONDS = 1200
 # fingerprint, so a longer window covers slow model thinking without allowing
 # stale input.
 OBSERVATION_SECONDS = 600
-ACTIONS = {"observe", "click", "set_value", "type_text", "scroll", "click_at", "hotkey", "launch"}
-_ELEMENT_ACTIONS = {"click", "set_value", "type_text"}
-_OBSERVATION_ACTIONS = {"click", "set_value", "type_text", "scroll", "click_at"}
+ACTIONS = OBSERVATION_ACTIONS | open_skydive.ACTIONS | {"observe", "hotkey", "launch"}
 _LAUNCH_SUFFIXES = {".exe", ".lnk"}
 _HOTKEY_MODIFIERS = ("ctrl", "shift", "alt", "win")
 _HOTKEY_KEYS = frozenset({"return", "tab", "escape", "up", "down", "left", "right", "space", "delete",
                           "home", "end", "pageup", "pagedown", *(f"f{number}" for number in range(1, 13))})
 _FORBIDDEN_PROCESSES = {"cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe", "conhost.exe",
                         "regedit.exe", "vibelution.exe", "vibelutionlauncher.exe", "credentialuibroker.exe"}
-_MAX_COORDINATE = 20000
 
 
 def _text(zh: str, en: str) -> str:
@@ -71,7 +70,10 @@ def _configuration(agent_id: str) -> tuple:
     return agent.get("configRevision"), agent["configHash"]
 
 
-def _owner(owner: tuple[str, str, str]) -> None:
+def _owner(owner: tuple[str, str, str], access=None) -> None:
+    if access is not None:
+        access.validate(owner)
+        return
     if not isinstance(owner, tuple) or len(owner) != 3 or not all(isinstance(v, str) and v for v in owner):
         raise adapter.ComputerBlocked("缺少个人助理原生轮次身份。", "The personal assistant native turn identity is missing.")
     row = _canonical()
@@ -102,6 +104,8 @@ def _invalidate(status: str, message: tuple[str, str], *, end: bool = False, bum
     _observations.clear()
     if end:
         _grant = None
+    elif _grant and status == "manual":
+        _grant["suspended"] = (status, message)
 
 
 def _window_alive(window: dict) -> bool:
@@ -138,7 +142,11 @@ def get_state() -> dict:
             available, reason = True, _text(*_message)
         except (ValueError, OSError, TypeError):
             available, reason = False, _text("电脑操作驱动尚未就绪，请配置固定版 cua-driver 0.36.0。", "The computer control driver is not ready. Configure the pinned cua-driver 0.36.0.")
-        return {"available": available, "status": _status, "message": reason,
+        status = _status
+        if _grant and _grant.get("suspended") and _quarantine is None:
+            status, message = _grant["suspended"]
+            reason = _text(*message)
+        return {"available": available, "status": status, "message": reason,
                 "grantId": _grant["id"] if _grant else None,
                 "window": _public_window(_grant["window"]) if _grant else None,
                 "pending": None}
@@ -289,12 +297,14 @@ def control(grant_id: str, action: str) -> dict:
                 raise adapter.ComputerBlocked("授权已变化，请刷新后重试。", "The authorization has changed. Refresh and try again.")
         if action == "pause":
             _invalidate("paused", ("已暂停输入；继续后须重新观察。", "Input is paused. The window must be observed again after resuming."))
+            _grant["suspended"] = (_status, _message)
         elif action == "takeover":
             _invalidate("manual", ("控制权已交给你，助理不会继续输入。", "You have control. The assistant will not send further input."))
         elif action in {"resume", "return"}:
-            if (_status not in {"paused", "manual"} or _quarantine is not None
+            if (not (_grant.get("suspended") or _status in {"paused", "manual"}) or _quarantine is not None
                     or _active is not None or _execution.locked()):
                 raise adapter.ComputerBlocked("输入执行器尚未停止，暂时不能交回。", "The input executor has not stopped. Control cannot be returned yet.")
+            _grant.pop("suspended", None)
             _invalidate("ready", ("已交回助理，下一步将重新观察窗口。", "Control has been returned to the assistant. It will observe the window again next."))
         elif action == "end":
             _invalidate("ended", ("本次授权已结束，窗口与未保存内容保留。", "This authorization has ended. The window and unsaved content are preserved."), end=True)
@@ -324,13 +334,13 @@ def confirm(grant_id: str, pending_id: str, approved: bool) -> dict:
                                   "Computer actions follow the default approval policy; there is no pending step to confirm.")
 
 
-def _checker(owner, epoch, cancel_checker, input_tick=None):
+def _checker(owner, epoch, cancel_checker, input_tick=None, access=None):
     def check():
         try:
             reason = cancel_checker()
             if reason:
                 return _text("原生轮次已停止。", "The native turn has stopped.")
-            _owner(owner)
+            _owner(owner, access)
             with _lock:
                 if _epoch != epoch:
                     return _text("窗口控制已暂停或目标已变化。", "Window control was paused or the target changed.")
@@ -348,12 +358,12 @@ def _require(check):
         raise CuaDriverCancelledError(_text("电脑操作已停止。", "Computer control has stopped."))
 
 
-def _observe(owner, snapshot, window):
+def _observe(owner, snapshot, window, access=None):
     token = secrets.token_urlsafe(24)
     _observations[token] = {"owner": owner, "epoch": _epoch, "created": time.monotonic(),
                             "fingerprint": snapshot["fingerprint"], "window": dict(window),
-                            "targets": [str(row.get("label") or row.get("role") or _text("未命名控件", "Unnamed control"))[:240]
-                                        for row in snapshot["elements"]]}
+                            "frame": frame_digest(snapshot),
+                            "authorization": access.approval.decision_fingerprint if access else None}
     while len(_observations) > 32:
         _observations.popitem(last=False)
     elements = [{"id": str(index), "role": str(row.get("role") or "")[:40],
@@ -364,6 +374,19 @@ def _observe(owner, snapshot, window):
     return {"ok": True, "status": "observed", "observationId": token, "window": _public_window(window),
             "elements": elements, "elementsLimited": len(snapshot["elements"]) > len(elements),
             "incomplete": snapshot["incomplete"], "contentTrust": "untrusted_window_data"}
+
+
+def observed_app(owner, observation_id: str) -> str:
+    """Only project the app name for the requesting turn's native approval card."""
+    with _lock:
+        old = _observations.get(observation_id)
+        if old and old["owner"] == owner and old["authorization"] and old["epoch"] == _epoch:
+            return old["window"]["appName"]
+    return ""
+
+
+def _audit_target(target: str) -> str:
+    return "[path]" if any(c in target for c in ("/", "\\", ":")) else target.strip()[:200]
 
 
 def _launch_target(target: str) -> tuple[str, str]:
@@ -422,25 +445,20 @@ def _hotkey_keys(text: str) -> list[str]:
     return [*modifiers, key]
 
 
-def _coordinate(value) -> int:
-    if type(value) is not int or not 0 <= value <= _MAX_COORDINATE:
-        raise adapter.ComputerBlocked("坐标须为窗口内的非负整数像素。",
-                                      "Coordinates must be non-negative integer pixels inside the window.")
-    return value
-
-
 def execute(owner, *, action="observe", observation_id="", element_id="", text="",
-            window="", target="", x=None, y=None, cancel_checker=None) -> dict:
+            window="", target="", x=None, y=None, to_x=None, to_y=None, expect="", steps=None,
+            cancel_checker=None, access=None) -> dict:
     global _active, _quarantine, _status, _message, _grant
     if not _execution.acquire(blocking=False):
         return {"ok": False, "status": "blocked", "message": _text("已有电脑操作正在等待或执行。", "A computer action is already waiting or running.")}
     connection = None
     grant_ref = None
+    progress = {"executed": 0, "dispatching": False}
     try:
-        _owner(owner)
+        _owner(owner, access)
         if not callable(cancel_checker):
             raise adapter.ComputerBlocked("缺少原生轮次停止检查器。", "The native turn stop checker is missing.")
-        if action not in ACTIONS:
+        if not isinstance(action, str) or action not in ACTIONS:
             raise adapter.ComputerBlocked("不支持该电脑操作。", "This computer action is not supported.")
         if not isinstance(text, str) or len(text) > 2000 or any(ord(c) < 32 and c not in "\n\r\t" for c in text):
             raise adapter.ComputerBlocked("输入限 2000 字普通文本。", "Input is limited to 2000 characters of plain text.")
@@ -450,81 +468,100 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
             raise adapter.ComputerBlocked("target 须为 500 字以内的应用名或绝对路径。", "The target must be an app name or absolute path of up to 500 characters.")
         if not isinstance(observation_id, str) or not isinstance(element_id, str):
             raise adapter.ComputerBlocked("凭据参数无效。", "The credential parameters are invalid.")
-        if action == "scroll" and text not in {"up", "down", "left", "right"}:
-            raise adapter.ComputerBlocked("滚动方向无效。", "The scroll direction is invalid.")
+        if steps is not None and action != "sequence":
+            raise adapter.ComputerBlocked("仅 sequence 支持 steps。", "Only sequence accepts steps.")
         with _lock:
             if _quarantine is not None:
                 raise adapter.ComputerBlocked("输入执行器未确认退出，已拒绝继续输入；请结束授权重试清理。",
                                               "The input executor has not been confirmed to have exited. Further input is blocked; end the authorization to retry cleanup.")
+            epoch = _epoch
+            grant_ref = _grant
+            if _grant and _grant.get("suspended") and action not in {"observe", "skydive_stop", "skydive_clear"}:
+                raise adapter.ComputerBlocked("操作者已暂停输入，请等待交回控制。", "Input paused by the operator.")
+        takes_over = action in OBSERVATION_ACTIONS or action == "hotkey"
+        check = _checker(owner, epoch, cancel_checker, adapter.last_input_tick() if takes_over else None, access)
+        _require(check)
+        if action in open_skydive.ACTIONS:
+            connection = open_skydive.SkydiveConnection(check)
+            connection.__enter__()
+            with _lock:
+                _active = connection
+            _require(check)
+            images = connection.perform(action, x, y, to_x, to_y)
+            _require(check)
+            if images:
+                connection.__exit__(None, None, None)
+                with _lock:
+                    _active = None
+                connection = None
+                from .personal_assistant_computer_vision import describe_window
+                description = describe_window(images, owner, check, access, shared_area=True)
+                _require(check)
+                result = {"ok": True, "status": "observed", "modality": "skydive_shared",
+                          "contentTrust": "untrusted_window_data", "visualDescription": description}
+            else:
+                result = {"ok": True, "status": "accepted", "action": action, "verified": False}
+            _event(action, result["status"])
+            return result
         if action == "launch":
             if os.name != "nt":
                 raise adapter.ComputerBlocked("电脑操作目前仅支持 Windows。", "Computer control currently supports Windows only.")
             resolved, source = _launch_target(target)
+            if Path(resolved).name.lower() in _FORBIDDEN_PROCESSES:
+                raise adapter.ComputerBlocked("禁止启动该系统程序。", "This system application cannot be launched.")
             try:
-                os.startfile(resolved)
+                with adapter.desktop_lease():
+                    _require(check)
+                    os.startfile(resolved)
             except OSError:
                 raise adapter.ComputerBlocked("系统拒绝打开该目标，没有启动。", "The system refused to open the target. Nothing was launched.") from None
-            _event("launch", "accepted", target=target.strip()[:200], resolution=source)
-            return {"ok": True, "status": "accepted",
+            _event("launch", "accepted", target=_audit_target(target), resolution=source)
+            return {"ok": True, "status": "accepted", "verified": False, "needsObservation": True,
                     "message": _text("已启动应用；请先 observe 等待其窗口出现后再操作。",
                                      "The application was started. Observe first and wait for its window before acting."),
                     "target": target.strip(), "resolution": source}
         if action == "hotkey":
             keys = _hotkey_keys(text)
-        if action == "click_at":
-            click_x, click_y = _coordinate(x), _coordinate(y)
-        with _lock:
-            epoch = _epoch
-            grant_ref = _grant
-        # Human-takeover detection guards dispatched input only: an observe is
-        # read-only and typically runs while the operator watches the screen,
-        # so cancelling it on idle mouse movement would block every supervised
-        # session. Input actions still take over on any real input.
-        takes_over = action not in {"observe", "launch"}
-        check = _checker(owner, epoch, cancel_checker, adapter.last_input_tick() if takes_over else None)
-        _require(check)
-        if action in _OBSERVATION_ACTIONS:
+        if action in OBSERVATION_ACTIONS:
+            actions = parse_steps(action, steps, element_id=element_id, text=text, x=x, y=y,
+                                  to_x=to_x, to_y=to_y, expect=expect)
             with _lock:
-                old = _observations.pop(observation_id, None)
+                old = _observations.get(observation_id)
                 if (not old or old["owner"] != owner or old["epoch"] != epoch
+                        or old["authorization"] != (access.approval.decision_fingerprint if access else None)
                         or time.monotonic() - old["created"] > OBSERVATION_SECONDS):
-                    raise adapter.ComputerBlocked("观察凭据已过期、已用或不属于本轮，请重新观察。", "The observation token has expired, was already used, or belongs to another turn. Observe again.")
-                if action in _ELEMENT_ACTIONS:
-                    if (not element_id.isdecimal() or int(element_id) >= len(old["targets"])):
-                        raise adapter.ComputerBlocked("目标控件编号无效，请重新观察。", "The target control ID is invalid. Observe again.")
+                    raise adapter.ComputerBlocked("观察凭据已过期、已用或不属于本轮，请重新观察。", "Invalid observation. Observe again.")
+                del _observations[observation_id]
             window_record = dict(old["window"])
             _require(check)
-            connection = adapter.Connection(check)
+            connection = adapter.Connection(check, allow_installed=True) if access else adapter.Connection(check)
             connection.__enter__()
             with _lock:
                 _active = connection
                 _status, _message = "working", ("正在观察并核对目标窗口。", "Observing and checking the target window.")
             _require(check)
-            before = connection.snapshot(window_record)
+            pixels = pixel_step(actions[0])
+            before = connection.snapshot(window_record, images=pixels)
             _require(check)
+            if pixels and (not old["frame"] or old["frame"] != frame_digest(before)):
+                raise adapter.ComputerBlocked("坐标操作需要刚核对过的相同画面，请先带截图重新观察。",
+                                              "An unchanged screenshot is required. Observe with a screenshot first.")
             if before["fingerprint"] != old["fingerprint"] or before["incomplete"]:
                 raise adapter.ComputerBlocked("窗口内容已变化或控件信息不完整，没有执行，请重新观察。", "The window content has changed or control information is incomplete. No action was taken; observe again.")
-            element = None if action not in _ELEMENT_ACTIONS else before["elements"][int(element_id)]
-            if action == "click_at":
-                connection.click_at(window_record, click_x, click_y, before.get("snapshot_id") or "")
-            else:
-                expected = connection.act(window_record, action, element, text)
-            _require(check)
-            after = connection.snapshot(window_record)
-            _require(check)
-            same = [row for row in after["elements"] if isinstance(row, dict) and element is not None and all(
-                row.get(key) == element.get(key) for key in ("role", "label", "parent_index", "frame"))]
-            verified = (action in {"set_value", "type_text"} and isinstance(expected, str) and len(same) == 1
-                        and str(same[0].get("value") or "").replace("\r\n", "\n") == expected.replace("\r\n", "\n"))
+            after, verified = run_steps(connection, window_record, before, actions,
+                                        lambda: _require(check), progress)
             with _lock:
                 _require(check)
-                result = _observe(owner, after, window_record)
+                result = _observe(owner, after, window_record, access)
                 _status, _message = "ready", ("本次输入已结束；下一步仍需核对窗口。", "This input has finished. The window must still be checked before the next step.")
+            success = (_text("文本已读取核对。", "The text was read back and verified.")
+                       if action in {"set_value", "type_text"} else _text("已核对指定结果。", "The specified result was verified."))
             result.update(status="completed" if verified else "unverified", verified=verified,
-                          message=_text("文本已读取核对。", "The text was read back and verified.") if verified else _text("输入已送达，业务效果仍须根据窗口重新核对；未自动重试。", "Input was delivered. Its effect must still be checked against the window; no automatic retry was attempted."))
+                          executed=progress["executed"], needsObservation=not verified,
+                          message=success if verified else _text("输入已送达，业务效果仍须根据窗口重新核对；未自动重试。", "Input was delivered. Its effect must still be checked against the window; no automatic retry was attempted."))
         else:
             _require(check)
-            connection = adapter.Connection(check)
+            connection = adapter.Connection(check, allow_installed=True) if access else adapter.Connection(check)
             connection.__enter__()
             with _lock:
                 _active = connection
@@ -532,11 +569,21 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
             _require(check)
             window_record, failure, candidates = _resolve_model_window(owner, window, connection)
             if window_record is None:
+                with _lock:
+                    _require(check)
+                    _status, _message = "ready", ("请指定目标窗口。", "Select a target window.")
                 return _window_candidates_result(action, failure, candidates)
             _require(check)
-            before = connection.snapshot(window_record, images=action == "observe")
+            with_image = action == "observe" and (access is None or access.vision)
+            before = connection.snapshot(window_record, images=with_image)
             _require(check)
-            if action == "observe":
+            if action == "observe" and not with_image:
+                with _lock:
+                    _require(check)
+                    result = _observe(owner, before, window_record, access)
+                    _status, _message = "ready", ("已读取窗口控件。", "Window controls were read.")
+                result.update(modality="uia")
+            elif action == "observe":
                 images = before["images"]
                 if not images:
                     raise adapter.ComputerBlocked("窗口画面未能安全读取，没有向模型提供其他窗口。", "The window image could not be read safely. No other window was provided to the model.")
@@ -547,22 +594,26 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                     _active = None
                 connection = None
                 from .personal_assistant_computer_vision import describe_window
-                description = describe_window(images, owner, check)
+                description = describe_window(images, owner, check, access, size=before.get("size"))
                 with _lock:
                     _require(check)
-                    result = _observe(owner, before, window_record)
+                    result = _observe(owner, before, window_record, access)
                     _status, _message = "ready", ("已完成本次观察；下一步仍需核对窗口。", "This observation is complete. The window must still be checked before the next step.")
                 result.update(modality="window_screenshot_and_uia", visualDescription=description)
+                if before.get("size") and all(type(n) is int and n > 0 for n in before["size"]):
+                    result["screenshotSize"] = dict(zip(("width", "height"), before["size"]))
             else:
+                progress["dispatching"] = True
                 connection.hotkey(window_record, keys)
+                progress.update(executed=1, dispatching=False)
                 _require(check)
                 after = connection.snapshot(window_record)
                 _require(check)
                 with _lock:
                     _require(check)
-                    result = _observe(owner, after, window_record)
+                    result = _observe(owner, after, window_record, access)
                     _status, _message = "ready", ("本次输入已结束；下一步仍需核对窗口。", "This input has finished. The window must still be checked before the next step.")
-                result.update(status="unverified", verified=False,
+                result.update(status="unverified", verified=False, needsObservation=True,
                               message=_text("组合键已送达，业务效果仍须根据窗口重新核对；未自动重试。", "The key combo was delivered. Its effect must still be checked against the window; no automatic retry was attempted."))
         _event(action, result["status"])
         return result
@@ -570,17 +621,17 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
         with _lock:
             if _status in {"working", "waiting_confirmation"}:
                 _invalidate("paused", ("电脑操作已停止；已送达的输入需要重新核对。", "Computer control has stopped. Any input already delivered must be checked again."))
-        return {"ok": False, "status": "cancelled", "message": _text("电脑操作已停止，未自动重试。", "Computer control has stopped. No automatic retry was attempted.")}
+        return {"ok": False, "status": "cancelled", **progress, "needsObservation": True, "message": _text("电脑操作已停止，未自动重试。", "Computer control has stopped. No automatic retry was attempted.")}
     except (ValueError, OSError, IndexError, KeyError, TypeError, TimeoutError, CuaDriverError) as exc:
         message = exc.message_pair if isinstance(exc, adapter.ComputerBlocked) else ("电脑操作未确认完成，已停止；请重新观察，勿盲目重试。", "Computer control could not be confirmed complete and has stopped. Observe again before retrying.")
         with _lock:
             if _status in {"working", "waiting_confirmation"}:
                 _invalidate("paused", message)
-        if action == "launch":
-            _event(action, "blocked", target=target.strip()[:200])
+        if action == "launch" and isinstance(target, str):
+            _event(action, "blocked", target=_audit_target(target))
         else:
-            _event(action, "blocked")
-        return {"ok": False, "status": "blocked", "message": _text(*message)}
+            _event(action if isinstance(action, str) and action in ACTIONS else "invalid", "blocked")
+        return {"ok": False, "status": "blocked", **progress, "needsObservation": True, "message": _text(*message)}
     finally:
         retirement_failed = False
         if connection is not None:
