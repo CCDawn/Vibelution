@@ -5,6 +5,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasLauncherIpcBridge, returnLauncherToDesktop } from "../api/launcher";
 import { LauncherNavigation, launcherUpdatesLinkState, safeLauncherReturnPath } from "./LauncherNavigation";
+import { LAUNCHER_DIALOGUE_REQUEST_EVENT } from "./launcherNavigationModel";
 
 vi.mock("../api/launcher", () => ({ hasLauncherIpcBridge: vi.fn(() => true), returnLauncherToDesktop: vi.fn() }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,7 +14,7 @@ let root: Root, host: HTMLDivElement;
 beforeEach(() => { vi.resetAllMocks(); host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
-async function render(options: { onNavigate?: () => void; taskContent?: React.ReactNode; updateAvailable?: boolean; updateFailed?: boolean; updateNeedsCheck?: boolean } = {}, entry = "/launcher/assistant") {
+async function render(options: { onNavigate?: () => void; taskContent?: React.ReactNode; updateAvailable?: boolean; updateFailed?: boolean; updateInProgress?: boolean } = {}, entry = "/launcher/assistant") {
   const router = createMemoryRouter([{ path: "*", element: <LauncherNavigation lang="zh" items={[]} {...options} /> }],
     { initialEntries: [entry] });
   await act(async () => root.render(<RouterProvider router={router} />));
@@ -26,13 +27,49 @@ function link(label: string): HTMLAnchorElement {
 }
 
 describe("Launcher navigation", () => {
-  it("offers a usable route back when opened in a browser", async () => {
-    vi.mocked(hasLauncherIpcBridge).mockReturnValueOnce(false);
-    const router = await render();
+  it("hides desktop-only entries in a browser while preserving return and other actions", async () => {
+    vi.mocked(hasLauncherIpcBridge).mockReturnValue(false);
+    const router = await render({ updateAvailable: true, updateFailed: true, updateInProgress: true });
     expect(host.textContent).not.toContain("回到桌面");
+    expect(host.textContent).not.toContain("对话");
+    expect(host.querySelector('a[href="/launcher/assistant"]')).toBeNull();
+    expect(host.querySelector('a[href="/launcher/updates"]')).toBeNull();
+    expect(host.querySelector('a[href="/launcher"]')?.textContent).toBe("项目与分支");
+    const trigger = [...host.querySelectorAll("button")].find(node => node.textContent?.trim() === "设置")!;
+    await act(async () => { trigger.focus(); trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const items = await vi.waitFor(() => {
+      const found = [...document.querySelectorAll('[role="menuitem"]')].map(node => node.textContent?.trim());
+      if (!found.includes("模型连接")) throw new Error("Missing menu item 模型连接");
+      return found;
+    });
+    expect(items).toEqual(["模型连接", "诊断", "维护", "启动设置"]);
+    await act(async () => document.querySelector('[role="menu"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     await act(async () => link("返回工作台").click());
     expect(router.state.location.pathname).toBe("/");
     expect(returnLauncherToDesktop).not.toHaveBeenCalled();
+  });
+
+  it.each(["/launcher/assistant", "/launcher/updates"])("keeps a return route on the browser deep link %s", async entry => {
+    vi.mocked(hasLauncherIpcBridge).mockReturnValue(false);
+    const router = await render({}, entry);
+    expect(host.querySelector('a[href="/launcher/assistant"]')).toBeNull();
+    expect(link("返回工作台")).toBeTruthy();
+    await act(async () => link("返回工作台").click());
+    expect(router.state.location.pathname).toBe("/");
+    expect(returnLauncherToDesktop).not.toHaveBeenCalled();
+  });
+
+  it("requests dialogue exit when the already-current dialogue entry is clicked", async () => {
+    const router = await render({}, "/launcher/assistant");
+    const onDialogueRequest = vi.fn();
+    window.addEventListener(LAUNCHER_DIALOGUE_REQUEST_EVENT, onDialogueRequest);
+    try {
+      await act(async () => link("对话").click());
+      expect(onDialogueRequest).toHaveBeenCalledOnce();
+      expect(router.state.location.pathname).toBe("/launcher/assistant");
+    } finally {
+      window.removeEventListener(LAUNCHER_DIALOGUE_REQUEST_EVENT, onDialogueRequest);
+    }
   });
 
   it("keeps two main entries under one features group and marks the selected page", async () => {
@@ -111,6 +148,7 @@ describe("Launcher navigation", () => {
       return found;
     });
     expect(items.indexOf("模型连接")).toBeLessThan(items.indexOf("诊断"));
+    expect(items).not.toContain("模型配置");
     const item = [...document.querySelectorAll('[role="menuitem"]')].find(node => node.textContent?.trim() === "模型连接") as HTMLElement;
     await act(async () => item.click());
     expect(trigger.getAttribute("aria-current")).toBe("page");
@@ -163,14 +201,20 @@ describe("Launcher navigation", () => {
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("shows a pending-check entry and carries a whitelisted return path into updates", async () => {
-    const router = await render({ updateNeedsCheck: true }, "/launcher/assistant?panel=tasks#latest");
-    const entry = link("更新待检测");
+  it("shows an in-progress update and carries a whitelisted return path into updates", async () => {
+    const router = await render({ updateInProgress: true }, "/launcher/assistant?panel=tasks#latest");
+    const entry = link("更新进行中");
     await act(async () => entry.click());
     expect(router.state.location.pathname).toBe("/launcher/updates");
     expect(router.state.location.state).toEqual({ launcherUpdatesReturnTo: "/launcher/assistant?panel=tasks#latest" });
-    await act(async () => link("更新待检测").click());
+    await act(async () => link("更新进行中").click());
     expect(router.state.location.state).toEqual({ launcherUpdatesReturnTo: "/launcher/assistant?panel=tasks#latest" });
+  });
+
+  it("does not show an update entry for unresolved version checks", async () => {
+    await render({}, "/launcher/assistant?panel=tasks#latest");
+    expect(host.querySelector('a[href="/launcher/updates"]')).toBeNull();
+    expect(host.textContent).not.toContain("待检测");
   });
 
   it("accepts only allowlisted local Launcher paths for update return navigation", () => {

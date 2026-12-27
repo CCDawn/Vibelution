@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import type { LauncherBranchInstance } from "../api/launcher";
 import { hasLauncherIpcBridge, returnLauncherToDesktop } from "../api/launcher";
 import { VButton, VDropdownMenu, VRouteLinkButton } from "../components/vui";
-import { launcherAssistantPanelPath } from "./launcherNavigationModel";
+import { launcherAssistantPanelPath, requestLauncherDialogue } from "./launcherNavigationModel";
 import styles from "./LauncherNavigation.styles";
 
 const settingsEntries = [
@@ -44,7 +44,7 @@ export function launcherUpdatesLinkState(location: { pathname: string; search?: 
   return path ? { [LAUNCHER_UPDATES_RETURN_STATE_KEY]: path } : undefined;
 }
 
-export function LauncherNavigation({ lang, onNavigate, taskContent, updateAvailable = false, updateFailed = false, updateNeedsCheck = false }: { lang:"zh"|"en"; items:LauncherBranchInstance[]; onNavigate?:()=>void; taskContent?:ReactNode; updateAvailable?:boolean; updateFailed?:boolean; updateNeedsCheck?:boolean }) {
+export function LauncherNavigation({ lang, onNavigate, taskContent, updateAvailable = false, updateFailed = false, updateInProgress = false }: { lang:"zh"|"en"; items:LauncherBranchInstance[]; onNavigate?:()=>void; taskContent?:ReactNode; updateAvailable?:boolean; updateFailed?:boolean; updateInProgress?:boolean }) {
   const location = useLocation();
   const navigate = useNavigate();
   const pathname = location.pathname.replace(/\/+$/, "");
@@ -54,10 +54,13 @@ export function LauncherNavigation({ lang, onNavigate, taskContent, updateAvaila
   const assistant = pathname.endsWith("/assistant");
   const view = new URLSearchParams(location.search).get("view");
   const updatesState = launcherUpdatesLinkState(location);
-  const showUpdateEntry = updateAvailable || updateFailed || updateNeedsCheck;
+  const desktopBridge = hasLauncherIpcBridge();
+  const showUpdateEntry = desktopBridge && (updateAvailable || updateFailed || updateInProgress);
   const updateBadgeLabel = updateFailed ? (lang === "zh" ? "失败" : "Failed")
-    : updateNeedsCheck ? (lang === "zh" ? "待检测" : "Check") : (lang === "zh" ? "有新版" : "New");
+    : updateInProgress ? (lang === "zh" ? "进行中" : "In progress") : (lang === "zh" ? "有新版" : "New");
   const selected = pathname.endsWith("/model-connection") ? "model-connection" : pathname.endsWith("/updates") ? "updates" : pathname.endsWith("/tools") ? view === "maintenance" ? "maintenance" : "diagnostics" : view === "settings" ? "settings" : "branches";
+  const visibleSettingsEntries = desktopBridge ? settingsEntries : settingsEntries.filter(entry => entry.id !== "updates");
+  const settingsSelected = !assistant && selected !== "branches" && (selected !== "updates" || (desktopBridge && !showUpdateEntry));
   async function returnToDesktop() {
     if(returnGate.current) return;
     returnGate.current = true;
@@ -67,16 +70,16 @@ export function LauncherNavigation({ lang, onNavigate, taskContent, updateAvaila
   return <nav aria-label={lang === "zh" ? "Launcher 功能导航" : "Launcher navigation"} className={styles.root}>
     <div className={styles.features} data-launcher-navigation-features>
       <p className={styles.groupLabel}>{lang === "zh" ? "功能" : "Features"}</p>
-      <VRouteLinkButton to={launcherAssistantPanelPath("dialogue")} chrome="shell-nav" aria-current={assistant ? "page" : undefined} className={`${styles.link} ${assistant ? styles.selectedLink : styles.idleLink}`} icon={<MessageCircle size={17} aria-hidden="true"/>} onClick={onNavigate}>{lang === "zh" ? "对话" : "Chat"}</VRouteLinkButton>
+      {desktopBridge ? <VRouteLinkButton to={launcherAssistantPanelPath("dialogue")} chrome="shell-nav" aria-current={assistant ? "page" : undefined} className={`${styles.link} ${assistant ? styles.selectedLink : styles.idleLink}`} icon={<MessageCircle size={17} aria-hidden="true"/>} onClick={() => { onNavigate?.(); requestLauncherDialogue(); }}>{lang === "zh" ? "对话" : "Chat"}</VRouteLinkButton> : null}
       <VRouteLinkButton to="/launcher" chrome="shell-nav" aria-current={!assistant && selected === "branches" ? "page" : undefined} className={`${styles.link} ${!assistant && selected === "branches" ? styles.selectedLink : styles.idleLink}`} icon={<Folder size={17} aria-hidden="true"/>} onClick={onNavigate}>{lang === "zh" ? "项目与分支" : "Projects & branches"}</VRouteLinkButton>
     </div>
     <div className={styles.tasks} data-launcher-navigation-tasks>{taskContent}</div>
     <div className={styles.footer} data-launcher-navigation-footer>
       {showUpdateEntry ? <VRouteLinkButton to="/launcher/updates" state={updatesState} chrome="shell-nav" aria-current={selected === "updates" ? "page" : undefined} className={`${styles.link} ${styles.updateLink} ${selected === "updates" ? styles.selectedLink : styles.idleLink}`} icon={<ArrowUpCircle size={17} aria-hidden="true"/>} trailingIcon={<span className={styles.updateBadge}>{updateBadgeLabel}</span>} onClick={onNavigate}>{lang === "zh" ? "更新" : "Update"}</VRouteLinkButton> : null}
       <VDropdownMenu side="top" align="start" aria-label={lang === "zh" ? "设置" : "Settings"}
-      trigger={<VButton variant="ghost" className={styles.returnButton} aria-current={!assistant && selected !== "branches" && !(selected === "updates" && showUpdateEntry) ? "page" : undefined} icon={<Settings2 size={16} aria-hidden="true" />}>{lang === "zh" ? "设置" : "Settings"}</VButton>}
-      items={settingsEntries.map(({ id, zh, en, to, Icon }) => ({ id, label: lang === "zh" ? zh : en, icon: <Icon size={16} />, onSelect: () => { onNavigate?.(); navigate(to, to === "/launcher/updates" ? { state: updatesState } : undefined); } }))} />
-      {hasLauncherIpcBridge() ? <VButton variant="ghost" className={styles.returnButton} icon={<ArrowDownRight size={16}/>} isPending={returning} onClick={() => void returnToDesktop()}>{lang === "zh" ? "回到桌面" : "Return to desktop"}</VButton>
+      trigger={<VButton variant="ghost" className={styles.returnButton} aria-current={settingsSelected ? "page" : undefined} icon={<Settings2 size={16} aria-hidden="true" />}>{lang === "zh" ? "设置" : "Settings"}</VButton>}
+      items={visibleSettingsEntries.map(({ id, zh, en, to, Icon }) => ({ id, label: lang === "zh" ? zh : en, icon: <Icon size={16} />, onSelect: () => { onNavigate?.(); navigate(to, to === "/launcher/updates" ? { state: updatesState } : undefined); } }))} />
+      {desktopBridge ? <VButton variant="ghost" className={styles.returnButton} icon={<ArrowDownRight size={16}/>} isPending={returning} onClick={() => void returnToDesktop()}>{lang === "zh" ? "回到桌面" : "Return to desktop"}</VButton>
         : <VRouteLinkButton to="/" chrome="shell-nav" className={styles.link} onClick={onNavigate}>{lang === "zh" ? "返回工作台" : "Back to Workbench"}</VRouteLinkButton>}
       {error ? <p className={styles.error} role="alert">{error}</p> : null}
     </div>

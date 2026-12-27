@@ -1,3 +1,4 @@
+import { requestLauncherDialogue } from "./launcherNavigationModel";
 import { useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -43,6 +44,7 @@ export function LauncherShell() {
     };
     return vibelutionLauncher?.onLauncherNavigate?.(target => {
       setNavigationOpen(false);
+      if (target === "assistant") requestLauncherDialogue();
       void navigate(target === "assistant" ? "/launcher/assistant" : "/launcher");
     });
   }, [navigate]);
@@ -62,10 +64,10 @@ export function LauncherShell() {
   useRetireLauncherUpdates(queryClient, freshnessQuery);
   const updateAvailable = isLauncherUpdateAvailable(freshnessQuery.data);
   const updateAttempts = useMutationState({ filters: { mutationKey: LAUNCHER_UPDATE_MUTATION_KEY }, select: (mutation) => mutation.state });
-  const updateFailed = Boolean(freshnessQuery.data?.refreshError || (updateAttempts.at(-1)?.status === "error"
-    && (freshnessQuery.isError || !isLauncherBuildCurrent(freshnessQuery.data))));
-  const verifiedCurrent = !freshnessQuery.isError && isLauncherBuildCurrent(freshnessQuery.data);
-  const updateNeedsCheck = freshnessQuery.isError || Boolean(freshnessQuery.data && !updateAvailable && !verifiedCurrent);
+  const updateAttempt = updateAttempts.at(-1);
+  const updateInProgress = freshnessQuery.data?.updateInProgress === true || updateAttempt?.status === "pending";
+  const updateFailed = !updateInProgress && (updateAttempt?.status === "error" || Boolean(freshnessQuery.data?.refreshError))
+    && (freshnessQuery.isError || !isLauncherBuildCurrent(freshnessQuery.data));
   const stateBridgeAvailable = hasLauncherStateBridge();
   const desktopShell = isElectronDesktopShell();
   const branchInstancesQuery = useQuery({
@@ -131,7 +133,7 @@ export function LauncherShell() {
   }, []);
 
   return (<LauncherNotificationProvider><LauncherApprovalTargetContext.Provider value={approvalNavigation}>
-   <LauncherAssistantTaskCards lang={lang} routePath={location.pathname} onApproval={(_task, target) => setApprovalTarget(target)} onOpenConversation={()=>{setNavigationOpen(false);void navigate("/launcher/assistant");}}>
+   <LauncherAssistantTaskCards lang={lang} routePath={location.pathname} onApproval={(_task, target) => setApprovalTarget(target)} onOpenConversation={()=>{setNavigationOpen(false);requestLauncherDialogue();void navigate("/launcher/assistant");}}>
     <div
       className={styles.root}
       data-theme={theme}
@@ -146,12 +148,12 @@ export function LauncherShell() {
           chrome="workbench"
           className={styles.workspace}
           columnsClassName={styles.columns}
-          sidebar={<div className={styles.navigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} updateAvailable={updateAvailable} updateFailed={updateFailed} updateNeedsCheck={updateNeedsCheck} taskContent={<LauncherTaskNavigationSlot lang={lang}/>}/></div>}
+          sidebar={<div className={styles.navigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} updateAvailable={updateAvailable} updateFailed={updateFailed} updateInProgress={updateInProgress} taskContent={<LauncherTaskNavigationSlot lang={lang}/>}/></div>}
           main={routeContent}
         />
       </VWorkbenchFrame>
       <VDialog open={navigationOpen} onOpenChange={setNavigationOpen} title={lang === "zh" ? "功能导航" : "Navigation"} size="sm">
-        <div className={styles.mobileNavigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} onNavigate={() => setNavigationOpen(false)} updateAvailable={updateAvailable} updateFailed={updateFailed} updateNeedsCheck={updateNeedsCheck} taskContent={<LauncherTaskNavigationSlot lang={lang} onNavigate={()=>setNavigationOpen(false)}/>}/></div>
+        <div className={styles.mobileNavigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} onNavigate={() => setNavigationOpen(false)} updateAvailable={updateAvailable} updateFailed={updateFailed} updateInProgress={updateInProgress} taskContent={<LauncherTaskNavigationSlot lang={lang} onNavigate={()=>setNavigationOpen(false)}/>}/></div>
       </VDialog>
     </div>
    </LauncherAssistantTaskCards></LauncherApprovalTargetContext.Provider></LauncherNotificationProvider>

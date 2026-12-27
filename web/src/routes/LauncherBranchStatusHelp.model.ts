@@ -1,5 +1,5 @@
 import type { LauncherBranchInstance } from "../api/launcher";
-import { instanceHasLiveRuntime, instanceProgressLabel, type InstanceRuntimeState } from "./LauncherBranchInstancesPanel.model";
+import { connectionStatus, type InstanceStatusSource, instanceHasLiveRuntime, instanceProgressLabel, type InstanceRuntimeState } from "./LauncherBranchInstancesPanel.model";
 
 export type CleanupRecommendationLevel = "recommended" | "review" | "avoid";
 
@@ -34,7 +34,7 @@ export function runtimeStatusExplanation(state: InstanceRuntimeState, isZh: bool
 }
 
 export function runtimeProgressExplanation(
-  item: { id?: string | null; kind?: string | null; runtime?: { lifecycleState?: string | null } | null },
+  item: InstanceStatusSource,
   state: InstanceRuntimeState,
   isZh: boolean,
 ): string {
@@ -47,7 +47,12 @@ export function runtimeProgressExplanation(
   if (label === (isZh ? "构建中" : "Building")) {
     return runtimeStatusExplanation("building", isZh);
   }
-  return runtimeStatusExplanation(state, isZh);
+  switch (connectionStatus(item, state)) {
+    case "background": return isZh ? "后台已就绪，打开工作台即可继续。" : "The backend is ready. Open the workbench to continue.";
+    case "disconnected": return isZh ? "工作台无法连接后台，请检查运行状态。" : "The backend is unavailable. Check the runtime status.";
+    case "connected": return runtimeStatusExplanation("running", isZh);
+    default: return runtimeStatusExplanation(state, isZh);
+  }
 }
 
 export function gitStatusExplanation(item: LauncherBranchInstance, isZh: boolean): string {

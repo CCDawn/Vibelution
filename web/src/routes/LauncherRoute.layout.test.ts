@@ -270,16 +270,13 @@ describe("LauncherRoute layout contract", () => {
   it("routes non-current force-stop through the branch lifecycle action", () => {
     expect(homeRouteSource).toContain('Extract<LauncherOperation, "start" | "stop" | "force-stop" | "restart">');
     expect(homeRouteSource).toContain("onLifecycle={requestInstanceLifecycle}");
-    expect(branchInstancesPanelSource).toContain("canForceStopInstance");
     expect(branchInstancesPanelSource).toContain('onLifecycle?.(item.id, "force-stop")');
-    expect(branchInstancesPanelSource).toContain("isDisabled={lifecyclePending}");
+    expect(branchInstancesPanelSource).toContain("disabled: lifecyclePending, onSelect: () => setForceStopId(item.id)");
     expect(branchInstancesPanelSource).toContain("setForceStopId(item.id)");
-    expect(branchInstancesPanelSource).toContain("canForceStopInstance(item)");
+    expect(branchInstancesPanelSource).toContain("item && showForceStopInMenu(item, pendingOperation)");
     expect(branchInstancesPanelSource).toContain("forceStopId");
-    // The affordance is tiered by verified process liveness: the inline button
-    // variant and the overflow menu entry are both gated on the tier.
-    expect(branchInstancesPanelSource).toContain("forceStopTier(item, pendingOperation)");
-    expect(branchInstancesPanelSource).toContain('variant={forceStopTierValue === "danger" ? "danger" : "secondary"}');
+    expect(branchInstancesPanelSource).toContain("showForceStopInMenu(item, pendingOperation)");
+    expect(branchInstancesPanelSource).not.toContain("showForceStopInline");
     expect(branchInstancesPanelSource).toContain('forceStopInMenu ? [{ id: "force-stop"');
   });
 

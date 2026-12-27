@@ -51,7 +51,7 @@ export function LauncherAssistantWorkspaceRoute() {
   return <>
     <LauncherAssistantBrowserWorkspace revealRequested={panel === "browser"}
       assistantProps={{ computerRequested: panel === "computer", entryIntent: panel === "dialogue" && taskEntry ? taskEntry : launcherAgentEntry(panel, lang),
-        onOpenModelSettings: () => void navigate("/launcher/model-connection") }} />
+        onOpenModelSettings: () => void navigate("/launcher/model-connection", { state: { returnToAssistant: true } }) }} />
   </>;
 }
 

@@ -33,7 +33,7 @@ function localVersionTime(value: string, lang: string) {
 const COPY = {
   zh: {
     title: "工作台变更记录",
-    subtitle: "查看工作台变更记录与运行中的前端构建。桌面应用版本请在启动器的「版本更新」中查看。",
+    subtitle: "桌面应用版本请在启动器的「版本更新」中查看。",
     live: "实时",
     connecting: "正在连接实时更新",
     reconnecting: "实时连接中断，正在重连",
@@ -67,7 +67,7 @@ const COPY = {
   },
   en: {
     title: "Workbench change history",
-    subtitle: "Workbench change history and the running frontend build. Check the desktop app version in Launcher under Updates.",
+    subtitle: "Check the desktop app version in Launcher under Updates.",
     live: "Live",
     connecting: "Connecting to live updates",
     reconnecting: "Live connection lost. Reconnecting.",
@@ -207,39 +207,47 @@ export function PlatformVersionRoute() {
       <VPanel ariaLabel={copy.current} className={styles.panel}>
         <VDenseToolbar ariaLabel={copy.current}>
           <VMetricChip label={copy.current} value={data?.currentVersion ?? "—"} />
-          <VMetricChip label={copy.build} value={data ? `#${data.build}` : "—"} />
-          <VMetricChip
-            label={copy.patchProgress}
-            value={data && cadence ? `${data.progress.patchInMinor}/${cadence.patchPerMinor}` : "—"}
-          />
-          <VMetricChip
-            label={copy.minorProgress}
-            value={data && cadence ? `${data.progress.minorInMajor}/${cadence.minorPerMajor}` : "—"}
-          />
+          {runningBuildState === "reported" && !serving.warning ? <VStatusChip tone="neutral">
+            {lang === "zh" ? "前端已就绪" : "Frontend ready"}
+          </VStatusChip> : null}
         </VDenseToolbar>
         <VDenseRow>
           <span className={styles.rowMuted} data-version-kind="running-frontend-build" data-build-state={runningBuildState}>
             {copy.runningBuild}: {runningBuildLabel}
           </span>
         </VDenseRow>
-        <VDenseRow>
-          <div className={styles.rowBetween}>
-            <span className={styles.rowMuted}>
-              {copy.anchor}: {data?.fileVersion || "—"}
-              {" · "}
-              {!data ? "—" : data.fileBehind ? copy.anchorLag : copy.anchorAligned}
-            </span>
-            <span className={styles.rowMuted}>
-              {!data ? "—" : data.unreleasedPending ? `${copy.pending}: ${data.unreleasedSummary}` : copy.idle}
-            </span>
-          </div>
-        </VDenseRow>
-        {data && cadence ? (
-          <p className={styles.cadenceNote}>
-            {lang === "zh" ? "每 " + cadence.patchPerMinor + " 个小版本升一个中版本，每 " + cadence.minorPerMajor + " 个中版本升一个大版本。"
-              : copy.cadence + ": " + cadence.patchPerMinor + " × PATCH → MINOR · " + cadence.minorPerMajor + " × MINOR → MAJOR"}
-          </p>
-        ) : null}
+        <details data-version-details>
+          <summary className={styles.disclosureSummary}>{lang === "zh" ? "版本记录详情" : "Version record details"}</summary>
+          <VDenseToolbar ariaLabel={copy.current}>
+            <VMetricChip label={copy.build} value={data ? `#${data.build}` : "—"} />
+            <VMetricChip
+              label={copy.patchProgress}
+              value={data && cadence ? `${data.progress.patchInMinor}/${cadence.patchPerMinor}` : "—"}
+            />
+            <VMetricChip
+              label={copy.minorProgress}
+              value={data && cadence ? `${data.progress.minorInMajor}/${cadence.minorPerMajor}` : "—"}
+            />
+          </VDenseToolbar>
+          <VDenseRow>
+            <div className={styles.rowBetween}>
+              <span className={styles.rowMuted}>
+                {copy.anchor}: {data?.fileVersion || "—"}
+                {" · "}
+                {!data ? "—" : data.fileBehind ? copy.anchorLag : copy.anchorAligned}
+              </span>
+              <span className={styles.rowMuted}>
+                {!data ? "—" : data.unreleasedPending ? `${copy.pending}: ${data.unreleasedSummary}` : copy.idle}
+              </span>
+            </div>
+          </VDenseRow>
+          {data && cadence ? (
+            <p className={styles.cadenceNote}>
+              {lang === "zh" ? "每 " + cadence.patchPerMinor + " 个小版本升一个中版本，每 " + cadence.minorPerMajor + " 个中版本升一个大版本。"
+                : copy.cadence + ": " + cadence.patchPerMinor + " × PATCH → MINOR · " + cadence.minorPerMajor + " × MINOR → MAJOR"}
+            </p>
+          ) : null}
+        </details>
         {data?.lastError ? (
           <p className={styles.errorNote}>
             {copy.error}: {data.lastError}

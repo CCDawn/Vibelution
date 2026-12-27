@@ -7,7 +7,6 @@ import { resolvePreloadPath } from "../paths.js";
 import type { ElectronWindowCreateOptions } from "./electronWindowProvider.js";
 import {
   clampPetWindowBounds,
-  desktopPetWindowExpandedBounds,
   defaultPetWindowBounds,
   type PetWindowBounds,
 } from "./petWindowBounds.js";
@@ -50,11 +49,11 @@ export function createPetWindow(_url: string, paths: Pick<DesktopPaths, "desktop
   });
   window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   window.webContents.on("did-navigate", (_event, url) => {
-    // Re-entering the assistant surface always starts collapsed; expanded sizes are never persisted.
+    // Re-entering the assistant surface re-clamps the saved float against the active work area.
     if (role !== "launcher-assistant" || url !== "vibelution-launcher://launcher/launcher-assistant") return;
     if (window.isDestroyed()) return;
     const current = window.getBounds();
-    window.setBounds(desktopPetWindowExpandedBounds(current, screen.getDisplayMatching(current).workArea, false), false);
+    window.setBounds(clampPetWindowBounds(current, screen.getDisplayMatching(current).workArea), false);
   });
   window.on("moved", () => persistBounds(boundsPath, window.getBounds()));
   return window;

@@ -22,7 +22,6 @@ export type AssistantBridgeOwner = {
     /** Idle-only code reload: refuses with state "busy" when the host is not
      * idle instead of interrupting work. Optional like restartForUser. */
     reloadForCode?(): Promise<{ reloaded: boolean; state: string }>; };
-  setExpanded(expanded: boolean): unknown;
   hide(): void;
   openLauncher?(): Promise<{ opened: boolean }>;
   /** Closed main-only navigation: fixed destinations are chosen here, never
@@ -43,7 +42,7 @@ const READ_OPERATIONS = new Set(["status", "detail", "submissionReceipt", "dispa
  * Closed verb list a renderer may dispatch through this bridge; must cover
  * every operation of AssistantHostRequest (assistantHost.ts) and is locked to
  * that union by tests/assistantBridge.test.ts. Bridge-local verbs
- * (openLauncher/openLauncherModelConnection/hide/setExpanded) are handled
+ * (openLauncher/openLauncherModelConnection/hide) are handled
  * above and are not part of it.
  * Every member is dispatched after a full host.start() recovery except the
  * READ_OPERATIONS subset, which gets a bounded grace instead.
@@ -153,10 +152,6 @@ export async function invokeAssistant(event: Sender, payload: unknown, owner: As
     if (Object.keys(request).length !== 1) throw new Error("ASSISTANT_REQUEST_INVALID");
     owner.hide();
     return { hidden: true };
-  }
-  if (request.operation === "setExpanded") {
-    if (Object.keys(request).length !== 2 || typeof request.expanded !== "boolean") throw new Error("ASSISTANT_REQUEST_INVALID");
-    return owner.setExpanded(request.expanded);
   }
   if (request.operation === "assistantAvatar" && Object.keys(request).length !== 1) throw new Error("ASSISTANT_REQUEST_INVALID");
   if (request.operation === "budgetParameters" && Object.keys(request).length !== 1) throw new Error("ASSISTANT_BUDGET_INVALID");

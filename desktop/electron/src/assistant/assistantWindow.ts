@@ -1,8 +1,7 @@
-import { BrowserWindow, dialog, screen } from "electron";
+import { BrowserWindow, dialog } from "electron";
 import type { DesktopPaths } from "../paths.js";
 import { IPC_CHANNELS } from "../ipc.js";
 import { createPetWindow } from "../windows/petWindow.js";
-import { desktopPetWindowExpandedBounds } from "../windows/petWindowBounds.js";
 import { isTrustedLauncherControlFrame } from "../windows/launcherWindow.js";
 import type { AssistantHost } from "./assistantHost.js";
 import type { AssistantSessionEventEnvelope } from "./assistantEventPump.js";
@@ -154,15 +153,6 @@ export class AssistantWindow {
     return true;
   }
 
-  setFloatExpanded(expanded: boolean): { expanded: boolean; width: number; height: number } {
-    const window = this.window;
-    if (!window || window.isDestroyed()) return { expanded, width: 0, height: 0 };
-    const current = window.getBounds();
-    const bounds = desktopPetWindowExpandedBounds(current, screen.getDisplayMatching(current).workArea, expanded);
-    window.setBounds(bounds, false);
-    return { expanded, width: bounds.width, height: bounds.height };
-  }
-
   /** isWorkbenchSender is the main-held identity gate for workbench main window callers. */
   invoke(event: Parameters<typeof invokeAssistant>[0], payload: unknown,
     isWorkbenchSender?: WorkbenchSenderGate): Promise<unknown> {
@@ -176,7 +166,6 @@ export class AssistantWindow {
       openLauncherModelConnection: this.openLauncherModelConnection,
       isWorkbenchSender,
       hide: () => this.hideFloat(),
-      setExpanded: expanded => this.setFloatExpanded(expanded),
     });
   }
 }

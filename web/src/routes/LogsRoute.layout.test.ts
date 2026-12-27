@@ -92,7 +92,8 @@ describe("LogsRoute layout contract", () => {
   });
 
   it("keeps log root guidance in hover text instead of a permanent card row", () => {
-    expect(routeSource).toContain("logsCompactSubtitle");
+    expect(routeSource).not.toContain("logsCompactSubtitle");
+    expect(routeSource).toContain("selectedLogPaths.length > 0 ? <>");
     expect(routeSource).toContain("VTooltip");
     expect(routeSource).toContain('content={t("logsSubtitle")}');
     expect(routeSource).toContain("content={`${root.summary.userGuide || root.path} · ${root.path} · ${latestLabel}`}");

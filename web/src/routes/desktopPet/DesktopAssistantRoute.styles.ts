@@ -18,11 +18,9 @@ const styles = {
   unreadBadge: "pointer-events-none absolute right-5 top-4 z-[2] grid h-5 min-w-5 place-items-center rounded-full border border-[var(--vui-pet-cue-border)] bg-[var(--vui-pet-tone-approval)] px-1 text-vui-micro-10 font-semibold leading-none text-[var(--vui-pet-panel)] shadow-sm",
   petMenu: "desktop-pet-menu",
   chatWindow: "flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-panel)] text-[var(--fg-primary)] shadow-xl",
-  launcherChatWindow: "launcher-assistant-chat-window flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--vui-border-subtle)] text-[var(--fg-primary)] shadow-xl",
   // Embedded Launcher control-surface host: fills the launcher main pane
   // edge-to-edge (no floating-window card chrome), same CSS hooks.
   launcherChatEmbedded: "launcher-assistant-chat-window flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden text-[var(--fg-primary)]",
-  chatHeader: "flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-[var(--vui-border-subtle)] bg-[var(--vui-surface-toolbar)] px-3 [-webkit-app-region:drag] [&_button]:[-webkit-app-region:no-drag]",
   // Embedded page header: no window-drag region inside the launcher window.
   chatHeaderStatic: "flex h-14 min-w-0 shrink-0 items-center gap-2 border-b border-[var(--vui-border-subtle)] bg-[var(--vui-surface-toolbar)] px-3",
   chatHeaderUnified: "flex min-h-20 min-w-0 shrink-0 items-center gap-2 bg-[var(--vui-surface-chat)] px-6 py-5 pr-28 max-[640px]:px-4 max-[640px]:pr-24 [&_h1]:text-vui-title [&_h1]:font-semibold",

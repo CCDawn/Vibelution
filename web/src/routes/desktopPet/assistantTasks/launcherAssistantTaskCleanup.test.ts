@@ -165,35 +165,18 @@ describe("Launcher task cleanup batched transport", () => {
     expect(invoke.mock.calls.filter(([request]) => request.operation === "executeTaskCleanup")).toHaveLength(1);
   });
 
-  it("cleans all targets in one action and executes each small batch immediately", async () => {
-    const result = await api.cleanupLauncherTasks(scope(37));
-    expect(result.items).toHaveLength(37);
-    expect(result.items.every(item => item.status === "deleted")).toBe(true);
-    expect(invoke.mock.calls.map(([request]) => request.operation)).toEqual(
-      Array.from({ length: 19 }, () => ["previewTaskCleanup", "executeTaskCleanup"]).flat());
+  it("uses at most sixteen small native plans and never executes without a confirmation", async () => {
+    const input = scope(32);
+    const plan = await api.previewLauncherTaskCleanup(input, { smallBatches: true });
+    expect(invoke).toHaveBeenCalledTimes(16);
+    expect(invoke.mock.calls.every(([request]) => request.operation === "previewTaskCleanup" && request.targets.length <= 2)).toBe(true);
+    await api.executeLauncherTaskCleanup(input, plan.fingerprint);
+    expect(invoke).toHaveBeenCalledTimes(32);
     expect(invoke.mock.calls.every(([request]) => request.targets.length <= 2)).toBe(true);
+    await expect(api.previewLauncherTaskCleanup(scope(33), { smallBatches: true })).rejects.toThrow();
   });
 
-  it("keeps a blocked source's actual reason and continues with other targets", async () => {
-    invoke.mockImplementation(async request => {
-      if (request.operation === "executeTaskCleanup") return deleted(request.targets);
-      const value = preview(request.targets);
-      value.items[0] = { ...value.items[0], status: "blocked", reason: "任务仍在运行" } as typeof value.items[0];
-      return value;
-    });
-    const result = await api.cleanupLauncherTasks(scope(6));
-    expect(result.items.filter(item => item.status === "deleted")).toHaveLength(3);
-    expect(result.items[0].failures[0].message).toBe("任务仍在运行");
-    expect(result.items[4].status).toBe("blocked");
-  });
-
-  it("stops subsequent direct batches when the page or identity aborts", async () => {
-    const controller = new AbortController();
-    invoke.mockImplementation(async request => {
-      if (request.operation === "executeTaskCleanup") { controller.abort(); return deleted(request.targets); }
-      return preview(request.targets);
-    });
-    await expect(api.cleanupLauncherTasks(scope(9), { signal: controller.signal })).rejects.toThrow();
-    expect(invoke).toHaveBeenCalledTimes(2);
+  it("does not expose a shortcut which bypasses review", () => {
+    expect(api).not.toHaveProperty("cleanupLauncherTasks");
   });
 });

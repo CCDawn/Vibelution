@@ -1,4 +1,5 @@
 const styles = {
+  disclosureSummary: "cursor-pointer py-1 font-medium",
   pageContent: "grid min-w-0 w-full max-w-2xl gap-3",
   sectionTitle: "m-0 text-vui-sm font-semibold",
   versionSummary: "flex flex-wrap gap-x-8 gap-y-2 text-vui-sm [&_strong]:ml-1",

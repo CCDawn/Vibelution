@@ -16,9 +16,8 @@ import {
   resolveBranchInstanceListLayout,
   type BranchInstanceListLayout,
   canRequestOpenInstance,
-  canForceStopInstance,
   canStopInstance,
-  forceStopTier,
+  showForceStopInMenu,
   cleanupRiskLabels,
   filterBranchInstances,
   formatAdmissionReason,
@@ -158,7 +157,6 @@ export function LauncherBranchInstancesPanel({
         stop: "停止",
         forceStop: "强制停止",
         forceStopHint: "仅在普通停止无效时使用，未保存的进度可能丢失",
-        forceStopStaleHint: "状态可能过期，将按真实进程核对处理",
         close: "关闭",
         stopAll: "停止全部",
         closeAll: "全部关闭",
@@ -226,7 +224,6 @@ export function LauncherBranchInstancesPanel({
         stop: "Stop",
         forceStop: "Force stop",
         forceStopHint: "Use when normal Stop cannot settle",
-        forceStopStaleHint: "State may be stale; verified against the real process",
         close: "Close",
         stopAll: "Stop all",
         closeAll: "Close all",
@@ -508,14 +505,8 @@ export function LauncherBranchInstancesPanel({
     const showOpen = canRequestOpenInstance(item, pendingOperation) || startBusy || stopBusy;
     const stoppable = canStopInstance(item, pendingOperation);
     const showRowStop = stoppable && !singleLifecycleButton;
-    // Reachability (confirm dialog + dispatch) stays with canForceStopInstance.
-    // In a narrow list, move force stop away from routine actions. The row menu
-    // still identifies the target, and the dialog confirms it before dispatch.
-    const forceStopTierValue = forceStopTier(item, pendingOperation);
-    const forceStopMenuOnly = canForceStopInstance(item) && forceStopTierValue === "menu";
-    const showForceStop = canForceStopInstance(item) && (forceStopTierValue === "danger" || forceStopTierValue === "secondary");
-    const showForceStopInline = showForceStop && !singleLifecycleButton && layout === "table";
-    const forceStopInMenu = forceStopMenuOnly || (showForceStop && !showForceStopInline);
+    // Keep force stop away from routine actions on every screen size.
+    const forceStopInMenu = showForceStopInMenu(item, pendingOperation);
     const feedback = rowFeedback?.instanceId === item.id ? rowFeedback : null;
     return (
       <div className={layout === "list" ? styles.actionStackList : styles.actionStack}>
@@ -591,20 +582,6 @@ export function LauncherBranchInstancesPanel({
             onPress={() => askBatchStop([item.id], "stop")}
           >
             {instanceStopLabel(item, zh, pendingOperation)}
-          </VButton>
-        ) : null}
-        {showForceStopInline ? (
-          <VButton
-            type="button"
-            aria-label={`${labels.forceStop} ${launcherBranchDisplayName(item)}`}
-            className={layout === "table" ? styles.forceAction : undefined}
-            variant={forceStopTierValue === "danger" ? "danger" : "secondary"}
-            density="compact"
-            title={forceStopTierValue === "danger" ? labels.forceStopHint : labels.forceStopStaleHint}
-            isDisabled={lifecyclePending}
-            onPress={() => setForceStopId(item.id)}
-          >
-            {labels.forceStop}
           </VButton>
         ) : null}
         <VDropdownMenu aria-label={zh ? "更多操作" : "More actions"} align="end"
@@ -821,7 +798,7 @@ export function LauncherBranchInstancesPanel({
         <p className={styles.confirmName}>{recoveryTarget && launcherBranchDisplayName(recoveryTarget)}</p>
         {recovery.isError ? <p role="alert">{zh ? "无法核实工作区状态，未重启。请重试。" : "Could not verify the workspace. No restart was sent. Try again."}</p> : null}
       </LauncherRestartDialog>
-      <VConfirmDialog open={forceStopId !== null} onOpenChange={(open) => { if (!open) setForceStopId(null); }} title={labels.forceStop} description={`${forceStopItem ? launcherBranchDisplayName(forceStopItem) : ""} · ${labels.forceStopHint}`} tone="danger" confirmLabel={labels.forceStop} cancelLabel={zh ? "取消" : "Cancel"} confirmDisabled={lifecyclePending || !items.some((item) => item.id === forceStopId && canForceStopInstance(item))} onConfirm={() => { if (lifecyclePending) return; const item = items.find((entry) => entry.id === forceStopId); if (item && canForceStopInstance(item)) onLifecycle?.(item.id, "force-stop"); setForceStopId(null); }} />
+      <VConfirmDialog open={forceStopId !== null} onOpenChange={(open) => { if (!open) setForceStopId(null); }} title={labels.forceStop} description={`${forceStopItem ? launcherBranchDisplayName(forceStopItem) : ""} · ${labels.forceStopHint}`} tone="danger" confirmLabel={labels.forceStop} cancelLabel={zh ? "取消" : "Cancel"} confirmDisabled={lifecyclePending || !items.some((item) => item.id === forceStopId && showForceStopInMenu(item, pendingOperation))} onConfirm={() => { if (lifecyclePending) return; const item = items.find((entry) => entry.id === forceStopId); if (item && showForceStopInMenu(item, pendingOperation)) onLifecycle?.(item.id, "force-stop"); setForceStopId(null); }} />
       <VConfirmDialog
         open={pendingIds !== null}
         onOpenChange={(open) => {

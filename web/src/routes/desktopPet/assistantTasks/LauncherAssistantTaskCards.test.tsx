@@ -55,7 +55,7 @@ beforeEach(() => {
     const targets = request.targets as LauncherTaskCleanupTarget[];
     return { schemaVersion: 1, fingerprint: "preview-1", estimatedBytes: targets.length * 4096, items: targets.map(target => ({
       key: cleanupKey(target), title: "核对周报", status: "ready", estimatedBytes: 4096,
-      resources: [{ kind: "task_files", count: 2, bytes: 4096 }], retained: [{ kind: "project", reason: "项目为共享资源" }],
+      resources: [{ kind: "task_files", count: 2, bytes: 4096 }], retained: [{ kind: "project", reason: "shared_project_source" }],
     })) };
   };
   executeReply = async request => {
@@ -232,36 +232,44 @@ describe("task card facts and direct cleanup", () => {
     expect(dispatchReads()).toBe(readsBeforeHide);
   });
 
-  it("cleans one card directly without opening details or requesting confirmation", async () => {
+  it("offers single-task cleanup only from details and requires preview confirmation", async () => {
     terminal();
     executeReply = async () => { rows = []; return { schemaVersion: 1, releasedBytes: 3072,
       items: [{ key: dispatchCleanupKey, status: "deleted", releasedBytes: 3072, retained: [], failures: [] }] }; };
     await render();
     const card = container.querySelector("article")!;
-    expect(card.querySelectorAll("button")).toHaveLength(2);
-    expect(card.querySelector("button button")).toBeNull();
-    await click("清理“核对周报”", card);
-    expect(document.body.querySelector('[data-vui="launcher-task-detail"]')).toBeNull();
+    expect(card.querySelectorAll("button")).toHaveLength(1);
+    expect(container.querySelector("[data-assistant-task-cleanup]")).toBeNull();
+    const detail = await openTask(card);
+    await click("清理", detail);
     expect(operationCalls("previewTaskCleanup")).toHaveLength(1);
-    expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    expect(cleanupDialog().textContent).toContain("确认清理任务");
+    expect(cleanupDialog().textContent).toContain("可清理 1 项 · 受阻 0 项 · 预计释放 4,096 字节");
+    expect(cleanupDialog().textContent).toContain("将清理：任务文件 × 2 · 4,096 字节");
+    expect(cleanupDialog().textContent).toContain("将保留 项目 — 这是共享项目源码，保留工作区。");
+    expect(cleanupDialog().textContent).not.toContain("永久删除");
+    await confirmCleanup();
     expect(invoke).toHaveBeenCalledWith({ operation: "executeTaskCleanup", agentId: "assistant-1", directSessionId: "session-1", fingerprint: "preview-1",
       targets: [{ kind: "dispatch", projectId: "project-1", dispatchId: "dispatch-1" }] });
-    expect(document.body.textContent).toContain("实际释放 3,072 字节");
-    expect(document.body.textContent).not.toContain("永久删除");
-    expect(document.body.textContent).not.toContain("预计释放");
+    expect(cleanupDialog().textContent).toContain("已清理 1 项");
+    expect(cleanupDialog().textContent).toContain("实际释放 3,072 字节");
     expect(container.querySelector("article")).toBeNull();
     expect(dispatchReads()).toBe(2);
   });
 
-  it("also cleans directly from an already open detail dialog", async () => {
+  it("cancels a single-task cleanup preview from details without deleting", async () => {
     terminal(); await render();
     await cleanupFromDetail();
     expect(operationCalls("previewTaskCleanup")).toHaveLength(1);
-    expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
-    expect(document.body.textContent).toContain("已清理");
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    expect(cleanupDialog().textContent).toContain("可清理 1 项");
+    await click("取消", cleanupDialog());
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    expect(container.querySelector("article")).toBeTruthy();
   });
 
-  it("retains partial results and retries only the incomplete references in one click", async () => {
+  it("retains partial results and previews only the incomplete references on retry", async () => {
     terminal();
     rows.push(row({ dispatchId: "dispatch-2", title: "另一项", receipt: { taskId: "native-1", status: "failed" } }));
     executeReply = async request => ({ schemaVersion: 1, releasedBytes: 1024,
@@ -270,60 +278,73 @@ describe("task card facts and direct cleanup", () => {
         retained: [{ kind: "session", reason: "仍有共享引用" }], failures: cleanupKey(target) === dispatchCleanupKey
           ? [] : [{ code: "FILE_BUSY", message: "文件正在使用" }] })) });
     await render(); await click("清理已结束");
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    await confirmCleanup();
     expect(container.querySelectorAll("article")).toHaveLength(2);
     expect(document.body.textContent).toContain("文件正在使用");
     expect(document.body.textContent).toContain("仍有共享引用");
-    await click("重试清理", document.body.querySelector('[data-vui="launcher-task-cleanup"]')!);
-    expect(operationCalls("executeTaskCleanup")).toHaveLength(2);
+    await click("重试清理", cleanupDialog());
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
     expect((operationCalls("previewTaskCleanup")[1][0] as unknown as { targets: unknown[] }).targets)
       .toEqual([{ kind: "dispatch", projectId: "project-1", dispatchId: "dispatch-2" }]);
+    await confirmCleanup();
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(2);
   });
 
-  it("shows an unconfirmed execution failure and retries only on an explicit retry click", async () => {
+  it("shows an unconfirmed execution failure and requires preview confirmation on retry", async () => {
     terminal(); executeReply = async () => { throw new Error("cleanup backend offline"); };
-    await render(); await click("清理“核对周报”");
+    await render(); await cleanupFromDetail();
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    await confirmCleanup();
     expect(document.body.textContent).toContain("清理未获确认");
     expect(document.body.textContent).toContain("cleanup backend offline");
     expect(container.querySelector("article")).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
-    await click("重试清理");
+    await click("重试清理", cleanupDialog());
     expect(operationCalls("previewTaskCleanup")).toHaveLength(2);
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
+    await confirmCleanup();
     expect(operationCalls("executeTaskCleanup")).toHaveLength(2);
   });
 
-  it("preserves the host's blocking reason and offers a direct retry", async () => {
+  it("preserves the host's blocking reason and requires a fresh preview on retry", async () => {
     terminal(); previewReply = async () => ({ schemaVersion: 1, fingerprint: "blocked", estimatedBytes: 0,
       items: [{ key: dispatchCleanupKey, title: "核对周报", status: "blocked", estimatedBytes: 0, resources: [], retained: [], reason: "工作目录含未合入代码" }] });
-    await render(); await click("清理“核对周报”");
-    expect(document.body.textContent).toContain("工作目录含未合入代码");
-    expect(document.body.textContent).toContain("暂不能清理");
+    await render(); await cleanupFromDetail();
+    expect(cleanupDialog().textContent).toContain("工作目录含未合入代码");
+    expect(cleanupDialog().textContent).toContain("受阻，不会清理");
+    expect(button("确认清理", cleanupDialog()).disabled).toBe(true);
     expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
     previewReply = async () => { throw new Error("source unavailable"); };
-    await click("重试清理");
-    expect(document.body.textContent).toContain("source unavailable");
+    await click("重试清理", cleanupDialog());
+    expect(cleanupDialog().textContent).toContain("source unavailable");
     expect(operationCalls("previewTaskCleanup")).toHaveLength(2);
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
   });
 
-  it("keeps active tasks disabled while sending unknown local references to the host for verification", async () => {
+  it("keeps active tasks disabled while verifying unknown local references from details", async () => {
     rows = [row(), row({ dispatchId: "unknown", title: "待同步任务", nativeTaskId: undefined, receipt: null })];
     previewReply = async request => ({ schemaVersion: 1, fingerprint: "blocked", estimatedBytes: 0,
       items: (request.targets as LauncherTaskCleanupTarget[]).map(target => ({ key: cleanupKey(target), title: "待同步任务",
         status: "blocked", estimatedBytes: 0, resources: [], retained: [], reason: "任务尚未结束" })) });
     await render();
     expect(button("清理已结束").disabled).toBe(false);
-    const remove = button("移除记录“待同步任务”");
-    expect(remove.textContent).toBe("");
-    expect(remove.querySelector("svg")).not.toBeNull();
+    const card = container.querySelector("article")!;
+    expect(card.querySelectorAll("button")).toHaveLength(1);
+    const detail = await openTask(card);
+    const remove = button("移除记录", detail);
+    expect(remove.textContent).toBe("移除记录");
     await act(async () => { remove.focus(); }); await settle();
-    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe("移除记录 · 核验后仅移除本地记录，保留源任务和文件");
-    await click("移除记录“待同步任务”");
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe("核验后仅移除本地记录，保留源任务和文件");
+    await click("移除记录", detail);
     expect(document.body.querySelector('[data-vui="launcher-task-detail"]')).toBeNull();
     expect((operationCalls("previewTaskCleanup")[0][0] as unknown as { targets: unknown[] }).targets)
       .toEqual([{ kind: "dispatch", projectId: "project-1", dispatchId: "unknown", localOnly: true }]);
-    expect(document.body.textContent).toContain("任务尚未结束");
+    expect(cleanupDialog().textContent).toContain("任务尚未结束");
+    expect(button("确认清理", cleanupDialog()).disabled).toBe(true);
     expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
-    await click("关闭"); await click("进行中 1");
+    await click("取消", cleanupDialog()); await click("进行中 1");
     expect(container.querySelector("article")!.querySelectorAll("button")).toHaveLength(1);
     expect(button("清理", await openTask()).disabled).toBe(true);
   });
@@ -331,28 +352,41 @@ describe("task card facts and direct cleanup", () => {
   it.each(["zh", "en"] as const)("requests local-only removal of an unknown team association without native run IDs in %s", async lang => {
     rows = []; status.teamRunsVersion = 1;
     teamReply = async () => teamPage([teamRun({ teamId: null, flowId: null, runId: null, status: null, observedAt: null, readState: "unknown" })], { state: "partial" });
-    await render(lang); await click(lang === "zh" ? "移除记录“团队周报”" : "Remove record “团队周报”");
+    await render(lang);
+    const detail = await openTask();
+    await click(lang === "zh" ? "移除记录" : "Remove record", detail);
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
     expect((operationCalls("previewTaskCleanup")[0][0] as unknown as { targets: unknown[] }).targets)
       .toEqual([{ kind: "team_run", projectId: "project-1", requestId: "request-1", originAction: "team_run", localOnly: true }]);
+    await click(lang === "zh" ? "确认清理" : "Confirm cleanup", cleanupDialog());
     expect((operationCalls("executeTaskCleanup")[0][0] as unknown as { targets: unknown[] }).targets)
       .toEqual([{ kind: "team_run", projectId: "project-1", requestId: "request-1", originAction: "team_run", localOnly: true }]);
     expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
   });
 
-  it("keeps local-only removal when retrying an unknown dispatch from its detail and translates retained source resources", async () => {
+  it("keeps local-only removal when retrying an unknown dispatch from details and translates retained source resources", async () => {
     rows = [row({ lastError: { message: "offline" }, receipt: { taskId: "native-1", status: "failed" } })];
     const retained = [{ kind: "source_resources", reason: "本次仅移除本地关联。" }];
+    previewReply = async request => ({ schemaVersion: 1, fingerprint: "local-only", estimatedBytes: 0,
+      items: (request.targets as LauncherTaskCleanupTarget[]).map(target => ({ key: cleanupKey(target), title: "核对周报",
+        status: "ready", estimatedBytes: 0, resources: [], retained })) });
     executeReply = async request => ({ schemaVersion: 1, releasedBytes: 0,
       items: (request.targets as LauncherTaskCleanupTarget[]).map(target => ({ key: cleanupKey(target), status: "blocked",
         releasedBytes: 0, retained, failures: [{ code: "cleanup_source_unconfirmed", message: "尚未确认源任务的身份和状态" }] })) });
     await render();
     const detail = await openTask();
     await click("移除记录", detail);
-    const result = document.body.querySelector('[data-vui="launcher-task-cleanup"]')!;
-    expect(result.textContent).toContain("核验后仅移除本地记录，保留源任务和文件。");
-    expect(result.textContent).toContain("保留 源任务和文件 — 本次仅移除本地关联。");
-    expect(result.textContent).toContain("尚未确认源任务的身份和状态");
-    await click("重试清理", result);
+    expect(cleanupDialog().textContent).toContain("核验后仅移除本地记录，保留源任务和文件。");
+    expect(cleanupDialog().textContent).toContain("将保留 源任务和文件 — 本次仅移除本地关联。");
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    await confirmCleanup();
+    expect(cleanupDialog().textContent).toContain("保留 源任务和文件 — 本次仅移除本地关联。");
+    expect(cleanupDialog().textContent).toContain("尚未确认源任务的身份和状态");
+    await click("重试清理", cleanupDialog());
+    expect(operationCalls("previewTaskCleanup")).toHaveLength(2);
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
+    expect(cleanupDialog().textContent).toContain("将保留 源任务和文件 — 本次仅移除本地关联。");
+    await confirmCleanup();
     for (const [request] of [...operationCalls("previewTaskCleanup"), ...operationCalls("executeTaskCleanup")])
       expect((request as unknown as { targets: unknown[] }).targets)
         .toEqual([{ kind: "dispatch", projectId: "project-1", dispatchId: "dispatch-1", localOnly: true }]);
@@ -369,6 +403,8 @@ describe("task card facts and direct cleanup", () => {
     expect(card.closest('[data-task-group="ended"]')).toBeTruthy();
     await click("清理已结束");
     expect(operationCalls("previewTaskCleanup")).toHaveLength(1);
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    await confirmCleanup();
     expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
   });
 
@@ -394,8 +430,10 @@ describe("task card facts and direct cleanup", () => {
     expect(button("待处理 0")).toBeTruthy();
     const card = container.querySelector('article[data-task-state="unknown"]')!;
     expect(card.closest('[data-task-group="ended"]')).toBeTruthy();
-    expect(button("移除记录“核对周报”", card).querySelector("svg")).not.toBeNull();
-    await click("移除记录“核对周报”", card);
+    expect(card.querySelectorAll("button")).toHaveLength(1);
+    await click("移除记录", await openTask(card));
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    await confirmCleanup();
     expect((operationCalls("executeTaskCleanup")[0][0] as unknown as { targets: unknown[] }).targets)
       .toEqual([{ kind: "dispatch", projectId: "project-1", dispatchId: "dispatch-1", localOnly: true }]);
   });
@@ -415,7 +453,10 @@ describe("task card facts and direct cleanup", () => {
     expect(targets).toHaveLength(9);
     expect(targets.filter(target => target.kind === "dispatch").map(target => target.dispatchId).sort()).toEqual(["cancelled", "dispatch-1", "failed", "timed_out", "unknown"]);
     expect(targets.filter(target => target.kind === "team_run").map(target => target.requestId).sort()).toEqual(["failed-run", "request-1", "request-2", "stopped-run"]);
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    await confirmCleanup();
     expect(operationCalls("executeTaskCleanup")).toHaveLength(5);
+    expect(operationCalls("executeTaskCleanup").flatMap(([r]) => (r as unknown as {targets:unknown[]}).targets)).toEqual(targets);
   });
 
   it("collects all cursor pages beyond the visible ten cards and processes more than 32 references", async () => {
@@ -429,6 +470,13 @@ describe("task card facts and direct cleanup", () => {
     await render();
     expect(container.querySelectorAll("article")).toHaveLength(10);
     await click("清理已结束");
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    expect(cleanupDialog().textContent).toContain("另有 9 项待核对");
+    await confirmCleanup();
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(16);
+    await click("查看下一批", cleanupDialog());
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(16);
+    await confirmCleanup();
     const targets = operationCalls("executeTaskCleanup").flatMap(([request]) => (request as unknown as { targets: LauncherTaskCleanupTarget[] }).targets);
     expect(targets).toHaveLength(41);
     expect(new Set(targets.map(cleanupKey)).size).toBe(41);
@@ -482,6 +530,8 @@ describe("task card facts and direct cleanup", () => {
     await render();
     expect(button("清理已结束").disabled).toBe(false);
     await click("清理已结束");
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    await confirmCleanup();
     expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
   });
 
@@ -522,7 +572,7 @@ describe("task card facts and direct cleanup", () => {
     const originalPreview = previewReply;
     const response = await originalPreview({ targets: [{ kind: "dispatch", projectId: "project-1", dispatchId: "dispatch-1" }] });
     previewReply = () => new Promise(resolve => { resolvePreview = resolve; });
-    await render(); await click("清理“核对周报”");
+    await render(); await click("清理", await openTask());
     if (change === "identity") {
       status = { assistant: { agentId: "assistant-2", directSessionId: "session-2", displayName: "新助理" } };
       await act(async () => { client.setQueryData(["launcher-assistant", "status"], status); });
@@ -544,6 +594,8 @@ describe("task card facts and direct cleanup", () => {
     let firstTargets: LauncherTaskCleanupTarget[] = [];
     executeReply = request => { firstTargets = request.targets as LauncherTaskCleanupTarget[]; return new Promise(resolve => { resolveExecute = resolve; }); };
     await render(); await click("清理已结束");
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    await confirmCleanup();
     expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
     status = { assistant: { agentId: "assistant-2", directSessionId: "session-2", displayName: "新助理" } };
     await act(async () => { client.setQueryData(["launcher-assistant", "status"], status); }); await settle();
@@ -559,11 +611,13 @@ describe("task card facts and direct cleanup", () => {
     let resolveExecute!: (value: LauncherTaskCleanupResult) => void;
     executeReply = () => new Promise(resolve => { resolveExecute = resolve; });
     await render();
-    const single = button("清理“核对周报”"), bulk = button("清理已结束");
+    const bulk = button("清理已结束"), single = button("清理", await openTask());
     await act(async () => { single.click(); bulk.click(); single.click(); }); await settle();
     expect(operationCalls("previewTaskCleanup")).toHaveLength(1);
+    expect(operationCalls("executeTaskCleanup")).toHaveLength(0);
+    const confirm = button("确认清理", cleanupDialog());
+    await act(async () => { confirm.click(); confirm.click(); }); await settle();
     expect(operationCalls("executeTaskCleanup")).toHaveLength(1);
-    expect(button("清理“核对周报”").disabled).toBe(true);
     expect(button("清理已结束").disabled).toBe(true);
     await act(async () => { resolveExecute({ schemaVersion: 1, releasedBytes: 0,
       items: [{ key: dispatchCleanupKey, status: "deleted", releasedBytes: 0, retained: [], failures: [] }] }); }); await settle();
@@ -588,6 +642,12 @@ async function render(lang: "zh" | "en" = "zh", children?: React.ReactNode) {
   </QueryClientProvider>); });
   await settle();
 }
+const cleanupDialog = () => {
+  const dialog = document.body.querySelector<HTMLElement>('[data-vui="launcher-task-cleanup"]');
+  if (!dialog) throw new Error("Missing cleanup dialog");
+  return dialog;
+};
+async function confirmCleanup() { await click("确认清理", cleanupDialog()); }
 function button(label: string, within: ParentNode = document.body): HTMLButtonElement {
   const result = [...within.querySelectorAll<HTMLButtonElement>("button")].find(element => element.getAttribute("aria-label") === label || element.textContent === label);
   if (!result) throw new Error(`Missing button: ${label}`);

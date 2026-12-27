@@ -1349,6 +1349,7 @@ export type LauncherFreshness = {
   activeWorkState?: "idle" | "active" | "unknown" | "unobservable";
   activeWorkCount?: number;
   activeWorkKey?: string;
+  activeWorkGroups?: { conversations: number; collections: number; formal: number; evolution: number };
   activeWorkScopes?: { workbench: number | null; branches: number | null; assistant: number | null };
   releaseNotes?: {
     runningVersion?: string;

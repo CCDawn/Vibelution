@@ -69,7 +69,7 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     || (settledAfterAcceptance && hasUpdate ? (zh ? "更新未完成，Launcher 仍在运行旧版本。请重试。" : "The update did not finish. Launcher is still running the previous version. Please retry.") : "");
   const unknown = freshnessQuery.isError || (!hasUpdate && !verifiedCurrent);
   const checking = freshnessQuery.isFetching && unknown;
-  const { caution, unknown: workUnknown, range, notice } = updateImpact(freshness, zh);
+  const { caution, unknown: workUnknown, range, notice, tasks } = updateImpact(freshness, zh);
   const updatePhase = freshness?.updateInProgress === true ? freshness.updatePhase : undefined;
   const phaseStatus = updatePhase === "checking" ? (zh ? "正在检查更新" : "Checking for updates")
     : updatePhase === "desktop" ? (zh ? "正在准备桌面程序" : "Preparing the desktop app")
@@ -155,7 +155,14 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     </p> : null}
     {showRestart && !busy ? <section className={caution ? styles.warning : styles.changes} role="status" data-update-section="impact">
       <h2 className={styles.sectionTitle}>{zh ? "重启影响" : "Restart impact"}</h2>
-      <p>{range}</p><p>{notice}</p>
+      <p>{notice}</p>
+      {caution ? <details data-update-section="work-details">
+        <summary className={styles.disclosureSummary}>{zh ? "查看受影响的任务" : "Review affected tasks"}</summary>
+        <p>{range}</p>
+        {tasks.length ? <p>{zh ? "已统计的任务" : "Reported tasks"} · {tasks.join(" · ")}</p> : null}
+        <p>{zh ? "支持续算的科研任务会从最近保存的进度继续。重启后，请在任务中心核对进度。"
+          : "Research tasks that support resuming continue from their last checkpoint. Check Task Center after restart."}</p>
+      </details> : null}
     </section> : null}
     <div className={styles.pageActions} data-update-section="actions">
       {showRestart && !busy && onDefer ? <VButton variant={caution ? "primary" : "secondary"} isDisabled={validating} onPress={onDefer}>

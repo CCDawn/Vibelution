@@ -779,13 +779,14 @@ describe("Launcher freshness serves the settled state-refresh snapshot before sp
 
   it("breaks down the same snapshot without exposing task contents", async () => {
     const store = settledSnapshotStore();
-    store.projectStatus = () => ({ lifecycleProof: { activeWorkRuns: { count: 2, items: [] } } });
+    store.projectStatus = () => ({ lifecycleProof: { activeWorkRuns: { count: 2, items: [{ kind: "chat_turn", runId: "private-run" }, { kind: "private-unknown-kind" }] } } });
     const input = snapshotFreshnessHarness(store);
     input.residentAssistantActiveWork.mockResolvedValue({ state: "active", count: 1, items: [{ title: "private-run" }] });
     const result = await input.readFreshness();
     expect(result).toMatchObject({ activeWorkState: "active", activeWorkCount: 3,
+      activeWorkGroups: { conversations: 1, formal: 0, collections: 0, evolution: 0 },
       activeWorkScopes: { workbench: 2, branches: 0, assistant: 1 } });
-    expect(JSON.stringify(result)).not.toContain("private-run");
+    expect(JSON.stringify(result)).not.toMatch(/private-run|private-unknown-kind/);
   });
 
   it("answers a recent settled snapshot without spawning the launcher CLI", async () => {

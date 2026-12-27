@@ -4,7 +4,7 @@ import { RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
   getLauncherAssistantDetail, getLauncherAssistantDispatches, getLauncherAssistantSubmissionReceipt, setLauncherAssistantModel,
-  hideLauncherAssistant, sendLauncherAssistantMessage, setLauncherAssistantExpanded,
+  hideLauncherAssistant, sendLauncherAssistantMessage,
   launcherConversationApi,
   acknowledgeLauncherPatrolDelivery, markLauncherConversationReportsRead,
   getLauncherAssistantApprovals, resolveLauncherAssistantApproval,
@@ -253,10 +253,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const copy = COPY[lang];
   const taskNoticeOwner = useLauncherTasks();
   const approvalNavigation = useLauncherApprovalTarget();
-  // The Launcher control surface embeds the assistant page fully expanded; the
-  // native floating window keeps its collapsed pet stage until the operator
-  // explicitly expands it.
-  const [expanded, setExpanded] = useState(embedded);
+  // The native pet only opens the conversation hosted by Launcher.
   const [themeSyncState, setThemeSyncState] = useState<"applied" | "local" | "conflict" | "unknown" | "unavailable">("applied");
   const [themePending, setThemePending] = useState(false);
   const themeGate = useRef(false);
@@ -276,7 +273,6 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   }, []);
   const sending = useRef<{ submission: LauncherAssistantSubmission } | null>(null);
   const requestReadbackGate = useRef(false);
-  const resizing = useRef(false);
   const outstanding = useRef<LauncherAssistantSubmission | null>(null);
   const [draft, setDraft] = useState("");
   const [questionDraft, setQuestionDraft] = useState<(LauncherAssistantQuestionDraft & { sessionId: string }) | null>(null);
@@ -296,7 +292,6 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const nativeDragActiveRef = useRef(false);
   const suppressClickRef = useRef(false);
   const [sendPending, setSendPending] = useState(false);
-  const [resizePending, setResizePending] = useState(false);
   const [sendUnconfirmed, setSendUnconfirmed] = useState(false);
   const [continuationUnconfirmed, setContinuationUnconfirmed] = useState(false);
   const [continuationFeedback, setContinuationFeedback] = useState("");
@@ -348,7 +343,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         if (error && launcherAssistantInitialStatusState(error, false) !== "waiting-backend") return false;
         return launcherAssistantBackendWaitNextDelay(backendWaitStartedAt.current, Date.now());
       }
-      return expanded && visible ? 10_000 : false;
+      return embedded && visible ? 10_000 : false;
     },
   });
   const reportReadGate = useRef(false);
@@ -525,7 +520,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const budget = useLauncherAssistantBudget(sessionId, status.data?.assistant.agentId || "", lang);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
-  const reading = expanded && visible && Boolean(sessionId);
+  const reading = embedded && visible && Boolean(sessionId);
   const observingOwnSession = visible && Boolean(sessionId);
   const readingAssets = reading && status.data?.operatorAssetsVersion === 1;
   const assetQueryPrefix = ["launcher-assistant", "operator-asset"];
@@ -1057,35 +1052,6 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       return;
     }
     void openLauncher("conversation");
-  }
-
-  async function toggle() {
-    // The embedded Launcher page never resizes a host window and never collapses.
-    if (embedded || resizing.current || !status.data) return;
-    resizing.current = true;
-    setResizePending(true);
-    setFeedback("");
-    const requestEpoch = epochRef.current;
-    try {
-      await setLauncherAssistantExpanded(!expanded);
-      if (!mounted.current || requestEpoch !== epochRef.current) return;
-      epochRef.current += 1;
-      setEpoch(epochRef.current);
-      setExpanded(!expanded);
-      if (expanded) {
-        // Collapse cancels in-flight image reads and marks them stale without
-        // starting an IPC request. Reopening reads the current native choice.
-        void client.cancelQueries({ queryKey: assetQueryPrefix });
-        void client.invalidateQueries({ queryKey: assetQueryPrefix, refetchType: "none" });
-      }
-      if (!expanded) void status.refetch();
-      if (sending.current) setSendUnconfirmed(true);
-    } catch (error) {
-      if (mounted.current && requestEpoch === epochRef.current) setFeedback(errorMessage(error, lang));
-    } finally {
-      resizing.current = false;
-      if (mounted.current) setResizePending(false);
-    }
   }
 
   async function hide() {
@@ -1831,7 +1797,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     setPetMenuOpen(true);
   }
   useLayoutEffect(() => {
-    if (!petMenuOpen || expanded) return;
+    if (!petMenuOpen || embedded) return;
     const menu = petMenu.current;
     if (!menu) return;
     const bounds = menu.getBoundingClientRect();
@@ -1844,10 +1810,10 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       setPetMenuPosition(current => current.left === next.left && current.top === next.top ? current : next);
     }
     menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
-  }, [expanded, petMenuAnchor, petMenuOpen]);
+  }, [embedded, petMenuAnchor, petMenuOpen]);
   useEffect(() => {
-    if (expanded) setPetMenuOpen(false);
-  }, [expanded]);
+    if (embedded) setPetMenuOpen(false);
+  }, [embedded]);
   useEffect(() => {
     if (!petMenuOpen) return;
     const close = () => setPetMenuOpen(false);
@@ -2038,7 +2004,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     .some(key => (status.data?.patrol?.deliveryStates[key] || 0) > 0);
   const coverage = !deliveryUnavailable && !launcherNoticeReadFailed(status)
     ? patrolNotice(status.data?.patrol?.platform, lang) : undefined;
-  const notificationsHosted = usePublishLauncherNotices(expanded && !bridgeUnavailable ? launcherAssistantPageNotices({
+  const notificationsHosted = usePublishLauncherNotices(embedded && !bridgeUnavailable ? launcherAssistantPageNotices({
     lang,
     reads: [
       { label: lang === "zh" ? "状态刷新" : "Status refresh", feature: "assistant",
@@ -2090,7 +2056,9 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // The collapsed pet has no separate feedback row, so its status pill carries
   // the transient retry/restart message. The expanded header shows the same
   // message in its own polite status row and keeps its normal status line.
-  const statusText = transientStatusFeedback || normalStatusText;
+  const setupStatus = modelSetupNeeded && !feedback && !queueStatusText && !statusHardDown
+    ? (lang === "zh" ? "等待连接模型" : "Waiting for a model") : null;
+  const statusText = transientStatusFeedback || setupStatus || normalStatusText;
   const displayedStatusText = notificationsHosted && detail.data && !feedback && !queueStatusText && !transientStatusFeedback && (statusHardDown || detail.isError)
     ? `${sessionActivityStatusLabel(activity, lang)} · ${lang === "zh" ? "上次已知状态" : "Last known status"}` : normalStatusText;
 
@@ -2105,11 +2073,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     data-launcher-assistant-bridge-layout>
     <VStateSurface className={petStyles.bridgeNotice} tone="unavailable"
       data-launcher-assistant-waiting="bridge-unavailable" title={copy.bridgeUnavailableTitle}
-      actions={!embedded ? <VButton onClick={() => window.location.assign("/")}>{lang === "zh" ? "返回工作台" : "Back to Workbench"}</VButton> : undefined}>
+      actions={<VButton onClick={() => window.location.assign("/")}>{lang === "zh" ? "返回工作台" : "Back to Workbench"}</VButton>}>
       {copy.bridgeUnavailableHint}
     </VStateSurface>
   </div>;
-  if (expanded && !detail.data && (initialStatusState || status.isError)) {
+  if (embedded && !detail.data && (initialStatusState || status.isError)) {
     const diagnostic = [status.error ? launcherAssistantErrorText(status.error, lang) : "", hostRestartFeedback || statusRetryFeedback]
       .filter(Boolean).join(" ");
     if (initialStatusState === "waiting-backend") return <VStateSurface fill tone="loading"
@@ -2149,7 +2117,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
 
   const petNotice = Boolean(transientStatusFeedback)
     || feedback || attentionStatusText || firstLoadUnavailable || statusRetryPending || (!waitingForBackend && statusHardDown);
-  if (!expanded) return <main className={petStyles.root} data-vui-domain-recipe="launcher-assistant"
+  if (!embedded) return <main className={petStyles.root} data-vui-domain-recipe="launcher-assistant"
     data-expanded="false" data-tone={tone} aria-label={displayName}
     data-waiting={initialStatusState === "waiting-backend" ? "backend" : initialStatusState || undefined}
     data-retrying={statusRetryPending ? "true" : undefined}>
@@ -2252,14 +2220,20 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const showWelcome = navigationOwned && Boolean(detail.data && !detail.isError && !detail.data.messages.length
     && !detail.data.activeTurnId && !detail.data.queuedTurns?.length && !approval && !dispatchApproval && !sendUnconfirmed);
   const canChooseModel = status.data?.settings?.modelChoices?.some(launcherAssistantModelChoiceUsable);
-  const setupTitle = modelSetupState === "unbound"
-    ? (lang === "zh" ? "为个人助理选择对话模型" : "Choose a model for your assistant")
-    : (lang === "zh" ? "当前对话模型不可用" : "The current model is unavailable");
-  const setupHint = canChooseModel
-    ? (lang === "zh" ? "在输入框下方选择可用模型，也可以添加其他服务。" : "Select a model below the message box or add a service.")
-    : (lang === "zh" ? "先连接模型服务，保存后重启个人助理并选择模型。草稿会保留。" : "Connect a service, then restart the assistant and choose a model. Your draft will be kept.");
-  const setupAction = <VButton variant={canChooseModel ? "secondary" : "primary"} isDisabled={modelConfigPending || launcherPending}
-    onClick={openModelConnectionSettings}>{lang === "zh" ? "配置模型服务" : "Configure model service"}</VButton>;
+  const setupTitle = canChooseModel
+    ? (lang === "zh" ? "选择模型后即可对话" : "Choose a model to chat")
+    : modelSetupState === "unbound"
+      ? (lang === "zh" ? "连接模型后即可对话" : "Connect a model to chat")
+      : (lang === "zh" ? "当前对话模型不可用" : "The current model is unavailable");
+  const setupHint = lang === "zh" ? "已输入的草稿会保留。" : "Your draft will be kept.";
+  const modelControl = status.data ? <LauncherAssistantModelControl key={sessionId} lang={lang}
+    modelId={status.data.settings?.modelId || ""} modelDisplay={modelSetupNeeded ? (lang === "zh" ? "选择模型" : "Choose model") : modelDisplay}
+    choices={status.data.settings?.modelChoices} pending={modelConfigPending}
+    selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending}
+    onModelChange={modelId => void changeModel(modelId)}
+    onOpenSettings={openModelConnectionSettings} showSetupAction={false} /> : undefined;
+  const setupAction = canChooseModel ? modelControl : <VButton variant="primary" isDisabled={modelConfigPending || launcherPending}
+    onClick={openModelConnectionSettings}>{lang === "zh" ? "模型连接" : "Model connection"}</VButton>;
   function changeDraft(value: string) { draftRef.current = value; setDraft(value); saveComposer({ draft: value }); }
   // Assistant edit affordance: backfill the composer with a previous user
   // message's text for a NEW send. The native facade owns no edit-resubmit
@@ -2272,36 +2246,25 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   }
   const dawnActionCopy = dawnConfirmation ? LAUNCHER_DAWN_ACTION_COPY[dawnConfirmation.action] : null;
   return <VDenseOpsPage hideHeader ariaLabel={displayName}
-    className={embedded ? petStyles.launcherChatEmbedded : petStyles.launcherChatWindow} bodyClassName={`${petStyles.chatBody} ${navigationOwned ? petStyles.unifiedChatBody : ""}`} style={backgroundStyle}
-    data-vui-domain-recipe="launcher-assistant" data-assistant-chat={embedded ? "embedded" : "compact"} data-expanded="true" data-tone={tone}
-    data-assistant-embedded={embedded ? "true" : undefined}
+    className={petStyles.launcherChatEmbedded} bodyClassName={`${petStyles.chatBody} ${navigationOwned ? petStyles.unifiedChatBody : ""}`} style={backgroundStyle}
+    data-vui-domain-recipe="launcher-assistant" data-assistant-chat="embedded" data-expanded="true" data-tone={tone}
+    data-assistant-embedded="true"
     data-assistant-navigation-owned={navigationOwned ? "true" : undefined}
     data-assistant-empty={showWelcome ? "true" : undefined}
     data-operator-avatar={avatarImage ? "custom" : "default"}
     data-theme-background={backgroundImage ? "custom" : "default"}
     data-theme-background-readability={backgroundImage ? background.data?.readability : undefined}
-    toolbarSlot={embedded ? <header className={navigationOwned ? petStyles.chatHeaderUnified : petStyles.chatHeaderStatic}>
+    toolbarSlot={<header className={navigationOwned ? petStyles.chatHeaderUnified : petStyles.chatHeaderStatic}>
       <div className={petStyles.chatIdentity}>
         <h1 className={petStyles.chatTitle}>{navigationOwned ? (lang === "zh" ? "对话" : "Chat") : (lang === "zh" ? "个人助理" : "Personal assistant")}</h1>
-        <span className={petStyles.chatStatus} role={feedback ? "alert" : "status"}>{displayedStatusText}</span>
+        {!setupStatus ? <span className={petStyles.chatStatus} role={feedback ? "alert" : "status"}>{displayedStatusText}</span> : null}
       </div>
       {!navigationOwned ? <VButton density="compact" variant="ghost" aria-pressed={computerOpen}
         onClick={() => setComputerOpen(value => !value)}>{lang === "zh" ? "电脑操作" : "Computer"}</VButton> : null}
       {!navigationOwned ? <VButton density="compact" variant="ghost" icon={<RefreshCw size={14} aria-hidden="true" />}
         onClick={refreshAll}>{copy.refresh}</VButton> : null}
-    </header> : <header className={petStyles.chatHeader}>
-      <div className={petStyles.chatIdentity}>
-        <h1 className={petStyles.chatTitle} hidden={!preferences.showTitles}>{displayName}</h1>
-        <span className={petStyles.chatStatus} hidden={!preferences.showStatus && !feedback} role={feedback ? "alert" : "status"}>{displayedStatusText}</span>
-      </div>
-      <VButton density="compact" variant="ghost" aria-pressed={computerOpen}
-        onClick={() => setComputerOpen(value => !value)}>{lang === "zh" ? "电脑操作" : "Computer"}</VButton>
-      <VButton density="compact" variant="ghost" isPending={launcherPending} isDisabled={launcherPending}
-        onClick={() => void openLauncher("conversation")}>{lang === "zh" ? "打开对话" : "Open chat"}</VButton>
-      <VNativeButton className={petStyles.close} aria-label={copy.refresh} onClick={refreshAll}><RefreshCw size={14} /></VNativeButton>
-      <VNativeButton className={petStyles.close} aria-label={copy.collapse} disabled={resizePending} onClick={() => void toggle()}><X size={14} /></VNativeButton>
     </header>}>
-    {expanded && transientStatusFeedback ? <p className={petStyles.chatStatus} role="status" aria-live="polite"
+    {transientStatusFeedback ? <p className={petStyles.chatStatus} role="status" aria-live="polite"
       data-launcher-assistant-status-feedback>{transientStatusFeedback}</p> : null}
     {subscriptions?.state === "unavailable" ? <span className={petStyles.chatStatus} role="status">
       {lang === "zh" ? "托管会话状态暂不可用" : "Managed conversation status unavailable"}
@@ -2323,7 +2286,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     {themeSyncState !== "applied" ? <VStateSurface tone="error" title={themeSyncState === "unknown" ? (lang === "zh" ? "主题变更结果未确认" : "Theme change is unconfirmed") : themeSyncState === "conflict" ? (lang === "zh" ? "助理主题与全局主题不同" : "Assistant and global themes differ") : (lang === "zh" ? "主题尚未同步" : "Theme is not synchronized")}
       actions={<><VButton isDisabled={themePending} onClick={() => { if (themeGate.current) return; themeGate.current = true; setThemePending(true); void requestWorkbenchTheme(readStoredWorkbenchTheme()).then(result => { if (result !== "superseded") setThemeSyncState(result); }).finally(() => { themeGate.current = false; setThemePending(false); }); }}>{lang === "zh" ? "使用助理主题" : "Use assistant theme"}</VButton>
         <VButton isDisabled={themePending} onClick={() => { if (themeGate.current) return; themeGate.current = true; setThemePending(true); void useAuthorityTheme().then(result => { if (result !== "superseded") setThemeSyncState(result); }).finally(() => { themeGate.current = false; setThemePending(false); }); }}>{lang === "zh" ? "使用全局主题" : "Use global theme"}</VButton></>} /> : null}
-    {expanded && status.data && status.isError && statusDegradeTone !== "quiet" ? <VStateSurface density="compact"
+    {status.data && status.isError && statusDegradeTone !== "quiet" ? <VStateSurface density="compact"
       tone={statusDegradeTone === "error" && !notificationsHosted ? "error" : "unavailable"}
       title={statusDegradeTone === "error" ? copy.statusStale : copy.statusDelayed}
       data-launcher-assistant-status-retry
@@ -2355,7 +2318,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       showHeader={false} showSessionOverview={false} showMentalSnapshots={false}
       // The embedded page reads at standard density; the compact surface
       // paddings stay exclusive to the 400px floating window.
-      density={embedded ? "default" : "compact"} composerVariant="codex"
+      density="default" composerVariant="codex"
       composerValue={draft} composerPlaceholder={copy.placeholder} composerDisabled={sendPending || sendUnconfirmed || controlPending || dawnPending || Boolean(pendingQuestion)}
       composerHidden={Boolean(pendingQuestion)}
       composerPending={sendPending || controlPending || stopping || dawnPending} composerActionMode={actionMode}
@@ -2407,12 +2370,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         secretRequest={secretRequest} onSecretRequestDismiss={dismissSecretRequest}
         attachmentDisabled={status.data?.attachmentVersion !== 1 || sendPending || sendUnconfirmed || controlPending || dawnPending} />
         <LauncherManagementPermissionControl state={managementPermission} lang={lang} /></>}
-      composerModelControl={status.data ? <LauncherAssistantModelControl key={sessionId} lang={lang}
-        modelId={status.data.settings?.modelId || ""} modelDisplay={modelDisplay}
-        choices={status.data.settings?.modelChoices} pending={modelConfigPending}
-        selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending}
-        onModelChange={modelId => void changeModel(modelId)}
-        onOpenSettings={openModelConnectionSettings} showSetupAction={false} /> : undefined}
+      composerModelControl={modelSetupNeeded ? undefined : modelControl}
       composerPrecedingContent={<>
       {modelSetupNeeded && !showWelcome ? <VStateSurface density="compact" tone="unavailable"
         data-launcher-assistant-model-setup={modelSetupState} title={setupTitle} actions={setupAction}>

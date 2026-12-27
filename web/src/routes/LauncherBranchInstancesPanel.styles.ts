@@ -63,7 +63,6 @@ const styles = {
   actionButtons: "flex flex-wrap items-center justify-end gap-2 [&_button]:!min-h-8",
   actionButtonsList: "flex w-full flex-wrap items-center justify-start gap-2 [&_button]:!min-h-10",
   actionStackList: "grid min-w-0 w-full justify-items-start gap-1",
-  forceAction: "ml-2",
   pendingIcon: "animate-spin motion-reduce:animate-none",
   actionStack: "grid min-w-0 justify-items-end gap-0.5",
   rowFeedback: "mt-0.5 block max-w-[18rem] truncate text-left [font-size:var(--vui-font-2xs)] text-vui-fg-tertiary",

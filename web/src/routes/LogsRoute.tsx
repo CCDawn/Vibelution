@@ -776,7 +776,6 @@ export function LogsRoute() {
   const packageIndexLabel = lang === "zh" ? "日志包索引" : "Log Package Index";
   const packageFilesLabel = lang === "zh" ? "包内日志" : "Package Logs";
   const rootPathLabel = lang === "zh" ? "根目录" : "Root";
-  const logsCompactSubtitle = lang === "zh" ? "运行现场、日志包和原文预览。" : "Runtime scenes, log bundles, and raw preview.";
   const selectPackageFileLabel = lang === "zh" ? "选择文件" : "Select file";
   const deselectPackageFileLabel = lang === "zh" ? "取消选择文件" : "Deselect file";
   const severityFilterControl = (
@@ -836,9 +835,7 @@ export function LogsRoute() {
       headerClassName={`${styles.header} ${VUI_WORKBENCH_TOOLBAR_CLASS}`}
       data-vui-domain-recipe="logs-workbench"
       ariaLabel={t("logsSubtitle")}
-      eyebrow={t("navLogs")}
-      title={t("logsTitle")}
-      meta={logsCompactSubtitle}
+      title={lang === "zh" ? "运行日志" : "Runtime logs"}
       actions={(
         <div className={styles.headerMeta}>
           <VRouteLinkButton to="/kernel" variant="secondary" density="compact">
@@ -898,7 +895,7 @@ export function LogsRoute() {
                   </div>
                 </div>
                 <div className={styles.selectionToolbar}>
-                  <span className={styles.selectionPill}>{selectedCountLabel}</span>
+                  {selectedLogPaths.length > 0 ? <span className={styles.selectionPill}>{selectedCountLabel}</span> : null}
                   <div className={styles.selectionActions}>
                     <VButton
                       type="button"
@@ -911,31 +908,33 @@ export function LogsRoute() {
                     >
                       <span>{t("selectVisibleLogs")}</span>
                     </VButton>
-                    <VButton
-                      type="button"
-                      variant="secondary"
-                      className={styles.toolbarButton}
-                      onPress={handleClearSelection}
-                      isDisabled={selectedLogPaths.length === 0}
-                      disabledReason={lang === "zh" ? "当前没有已选日志文件。" : "No log files are selected."}
-                      icon={<X size={15} />}
-                    >
-                      <span>{t("clearSelection")}</span>
-                    </VButton>
-                    <VActionGroup ariaLabel={t("deleteSelectedLogs")} className={styles.cleanupActionGroup}>
-                      <VButton
+                    {selectedLogPaths.length > 0 ? <>
+  <VButton
                         type="button"
-                        variant="danger"
-                        className={styles.deleteButton}
-                        onPress={handleDeleteSelected}
-                        isDisabled={selectedLogPaths.length === 0 || destructiveBusy}
-                        disabledReason={destructiveBusy ? t("deletingSelectedLogs") : t("deleteSelectedDisabled")}
-                        tooltip={t("deleteSelectedLogs")}
-                        icon={<Trash2 size={15} />}
+                        variant="secondary"
+                        className={styles.toolbarButton}
+                        onPress={handleClearSelection}
+                        isDisabled={selectedLogPaths.length === 0}
+                        disabledReason={lang === "zh" ? "当前没有已选日志文件。" : "No log files are selected."}
+                        icon={<X size={15} />}
                       >
-                        <span>{destructiveBusy ? t("deletingSelectedLogs") : t("deleteSelectedLogs")}</span>
+                        <span>{t("clearSelection")}</span>
                       </VButton>
-                    </VActionGroup>
+                      <VActionGroup ariaLabel={t("deleteSelectedLogs")} className={styles.cleanupActionGroup}>
+                        <VButton
+                          type="button"
+                          variant="danger"
+                          className={styles.deleteButton}
+                          onPress={handleDeleteSelected}
+                          isDisabled={selectedLogPaths.length === 0 || destructiveBusy}
+                          disabledReason={destructiveBusy ? t("deletingSelectedLogs") : t("deleteSelectedDisabled")}
+                          tooltip={t("deleteSelectedLogs")}
+                          icon={<Trash2 size={15} />}
+                        >
+                          <span>{destructiveBusy ? t("deletingSelectedLogs") : t("deleteSelectedLogs")}</span>
+                        </VButton>
+                      </VActionGroup>
+                    </> : null}
                   </div>
                 </div>
                 {actionNotice ? (

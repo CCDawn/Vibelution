@@ -72,7 +72,7 @@ function launcherAssistantModelDisabledReason(
     return lang === "zh" ? "未收到服务商状态，请更新并重启个人助理" : "Provider status missing. Update and restart the assistant.";
   }
   if (choice.providerEnabled !== true) {
-    return lang === "zh" ? "此服务未启用，请在模型设置中开启" : "This provider is disabled; enable it in model settings";
+    return lang === "zh" ? "此服务未启用，请在模型连接中开启" : "This provider is disabled; enable it in model connection";
   }
   if (choice.missingApiKey) {
     return lang === "zh" ? "此服务尚未配置 API Key" : "This provider has no API key";
@@ -294,7 +294,7 @@ export function LauncherAssistantModelControl({
     : (zh ? "还没有启用的模型服务" : "No enabled model services");
   const emptyDescription = normalizedQuery
     ? (zh ? "换个关键词，或检查对应服务是否已经启用。" : "Try another keyword, or check whether the corresponding service is enabled.")
-    : (zh ? "在「模型设置」中启用至少一个服务并配置 API Key 后，这里会列出可用模型。" : "Enable at least one service and configure an API key in Model settings; available models will appear here.");
+    : (zh ? "在「模型连接」中启用至少一个服务并配置 API Key 后，这里会列出可用模型。" : "Enable at least one service and configure an API key in Model connection; available models will appear here.");
   const emptyAction = normalizedQuery ? (
     <VButton
       type="button"
@@ -364,7 +364,7 @@ export function LauncherAssistantModelControl({
           className={styles.settingsButton}
           onClick={() => { setOpen(false); setQuery(""); onOpenSettings(); }}
         >
-          {zh ? "模型设置" : "Model settings"}
+          {zh ? "模型连接" : "Model connection"}
         </VButton>
       </div> : null}
     </VPopover>
@@ -377,7 +377,7 @@ export function LauncherAssistantModelControl({
       title={zh ? "打开模型连接，添加可用服务并完成个人助理绑定" : "Open Model connection to add a usable service and bind the assistant"}
       onClick={() => { setOpen(false); setQuery(""); onOpenSettings?.(); }}
     >
-      {zh ? "配置模型服务" : "Configure model service"}
+      {zh ? "模型连接" : "Model connection"}
     </VButton> : null}
   </div>;
 }

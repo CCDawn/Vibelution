@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { normalizeDictionaryDomains } from "./dictionaryDomainIds";
 import { loadDictionaryDomains } from "./loadDictionaryDomains";
@@ -45,4 +45,20 @@ describe("loadDictionaryDomains (D1)", () => {
     const tools = await loadDictionaryDomains(["tools"]);
     expect(tools.zh.appTitle || Object.keys(tools.zh).length > 0).toBeTruthy();
   });
+});
+
+it("a failed dictionary import does not poison a later retry", async () => {
+  vi.resetModules();
+  let attempts = 0;
+  vi.doMock("./domains/dictionaryChat", () => {
+    return { get dictionaryChat() { if (attempts++ === 0) throw new Error("import unavailable"); return { zh: { retryText: "就绪" }, en: { retryText: "Ready" } }; } };
+  });
+  try {
+    const loader = await import("./loadDictionaryDomains");
+    await expect(loader.loadDictionaryDomains(["chat"])).rejects.toThrow();
+    await expect(loader.loadDictionaryDomains(["chat"])).resolves.toMatchObject({ zh: { retryText: "就绪" } });
+  } finally {
+    vi.doUnmock("./domains/dictionaryChat");
+    vi.resetModules();
+  }
 });

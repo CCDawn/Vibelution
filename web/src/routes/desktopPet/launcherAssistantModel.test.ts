@@ -1607,7 +1607,7 @@ describe("Launcher assistant composer surface model", () => {
       expect(row?.textContent).toContain("test-model-x");
       await act(async () => row?.querySelector<HTMLButtonElement>("button")?.click());
       const settingsButton = [...document.querySelectorAll<HTMLButtonElement>("button")]
-        .find(button => button.textContent?.includes("模型设置"));
+        .find(button => button.textContent?.includes("模型连接"));
       expect(settingsButton).toBeTruthy();
       await act(async () => settingsButton?.click());
       await settle();

@@ -111,6 +111,7 @@ import type { TranslationKey } from "../../i18n/dictionary";
 import { PaneResizeHandle } from "../../components/layout/PaneResizeHandle";
 import { PaneCollapseHandle } from "../../components/layout/PaneCollapseHandle";
 import { useAppI18n } from "../../i18n/useAppI18n";
+import { ChatCodingRouteWorkbenchI18nGate } from "./ChatCodingRouteWorkbenchI18nGate";
 import { useChatWorkbenchStore } from "../../store/chatWorkbenchStore";
 import {
   deriveSessionDetailQueryErrorState,
@@ -420,7 +421,14 @@ const EMPTY_FINANCIAL_MESSAGES: ConversationMessage[] = [];
 
 export function ChatCodingRouteWorkbench() {
   // evolution: the companion rail shows evolution labels (otherwise raw keys leak).
-  const { lang, t, statusLabel } = useAppI18n({ domains: ["chat", "agents", "evolution"] });
+  const {
+    lang,
+    t,
+    statusLabel,
+    dictionaryReady,
+    dictionaryLoadState,
+    retryDictionary,
+  } = useAppI18n({ domains: ["chat", "agents", "evolution"] });
   const queryClient = useQueryClient();
   const chatWorkspaceCache = useMemo(() => createChatWorkspaceCache(queryClient), [queryClient]);
   const navigate = useNavigate();
@@ -3327,6 +3335,16 @@ export function ChatCodingRouteWorkbench() {
             onRailRowTabClose={closeRailRowTab}
           />
   );
+
+  if (!dictionaryReady) {
+    return (
+      <ChatCodingRouteWorkbenchI18nGate
+        lang={lang}
+        state={dictionaryLoadState}
+        onRetry={retryDictionary}
+      />
+    );
+  }
 
   return (
     <ActiveTurnLayersStoreProvider store={activeTurnLayersStore}>

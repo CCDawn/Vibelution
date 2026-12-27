@@ -1136,10 +1136,10 @@ describe("ConfigRoute layout contract", () => {
     expect(routeSource).toContain("<ConfigSettingsSidebar");
     expect(routeSource).toContain("VSettingsFormPage");
     expect(routeSourceRaw).toContain('title={modelConnectionOnly ? modelConnectionTitle : isSectionVisible("models") ? MODEL_SETTINGS_COPY[');
-    expect(routeSourceRaw).toContain('].title : showingSettingsIndex ? copy.pageTitle : activePage?.title ?? copy.pageTitle}');
+    expect(routeSourceRaw).toContain('].title : showingSettingsIndex ? (currentLanguage === "zh" ? "功能分类" : "Categories") : activePage?.title ?? copy.pageTitle}');
     expect(routeSource).toContain("<ConfigSettingsIndex");
     expect(routeSource).not.toContain("返回设置列表");
-    expect(routeSource).toContain('onShowAll={() => showSettingsIndex()}');
+    expect(routeSource).toContain('onShowAll={showingSettingsIndex ? undefined : () => showSettingsIndex()}');
     // The retired floating-window toggle no longer mounts in the config route.
     expect(routeSource).not.toContain("ConfigDesktopPetSettings");
     expect(routeSource).toContain('pageId: "personal-assistant", sectionId: "pet"');

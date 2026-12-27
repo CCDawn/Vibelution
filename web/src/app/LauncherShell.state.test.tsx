@@ -33,7 +33,7 @@ const launcherBridge = vi.hoisted(() => {
 vi.mock("../api/launcher", () => launcherBridge);
 vi.mock("react-router-dom", () => ({ Outlet: () => null, useNavigate: () => vi.fn(), useLocation: () => ({pathname:"/launcher/assistant"}) }));
 vi.mock("./LauncherUpdateTopbar", () => ({ LauncherUpdateTopbar: () => null }));
-vi.mock("./LauncherNavigation", () => ({ LauncherNavigation: ({ updateFailed }: { updateFailed: boolean }) => <output data-testid="update-failed">{String(updateFailed)}</output> }));
+vi.mock("./LauncherNavigation", () => ({ LauncherNavigation: ({ updateFailed, updateInProgress }: { updateFailed: boolean; updateInProgress?: boolean }) => <><output data-testid="update-failed">{String(updateFailed)}</output><output data-testid="update-in-progress">{String(Boolean(updateInProgress))}</output></> }));
 vi.mock("./browserTelemetry", () => ({
   collectBrowserPageSnapshot: () => ({}),
   postBrowserTelemetry: vi.fn(),
@@ -91,11 +91,12 @@ describe("LauncherShell launcher state synchronization", () => {
       await failure.execute(undefined).catch(() => undefined);
     });
     await act(async () => { await vi.waitFor(() => expect(container?.querySelector('[data-testid="update-failed"]')?.textContent).toBe("true")); });
+    expect(container.querySelector('[data-testid="update-in-progress"]')?.textContent).toBe("false");
     await act(async () => {
       const retry = queryClient.getMutationCache().build(queryClient, { mutationKey: LAUNCHER_UPDATE_MUTATION_KEY, mutationFn: () => new Promise(() => {}) });
       void retry.execute(undefined);
     });
-    await act(async () => { await vi.waitFor(() => expect(container?.querySelector('[data-testid="update-failed"]')?.textContent).toBe("false")); });
+    await act(async () => { await vi.waitFor(() => { expect(container?.querySelector('[data-testid="update-failed"]')?.textContent).toBe("false"); expect(container?.querySelector('[data-testid="update-in-progress"]')?.textContent).toBe("true"); }); });
   });
 
   it("refetches the shared branch query when a launcher state event arrives", async () => {

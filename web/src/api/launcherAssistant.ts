@@ -234,8 +234,7 @@ export type LauncherAssistantRequest =
   | { operation: "computerControl"; grantId: string; action: "pause" | "resume" | "takeover" | "return" | "end" }
   | { operation: "computerConfirm"; grantId: string; pendingId: string; approved: boolean }
   | { operation: "curation"; sessionId: string }
-  | { operation: "curate"; sessionId: string; messageId: string; action: SessionMessageCurationAction }
-  | { operation: "setExpanded"; expanded: boolean };
+  | { operation: "curate"; sessionId: string; messageId: string; action: SessionMessageCurationAction };
 
 type LauncherAssistantBridge = { invoke: (payload: LauncherAssistantRequest) => Promise<unknown> };
 
@@ -1174,11 +1173,6 @@ export async function declineLauncherDispatchSummary(row: LauncherAssistantDispa
   if (!record(result) || result.dispatchId !== row.dispatchId || result.nativeTaskId !== row.nativeTaskId) {
     throw new Error("审批结果未确认，请刷新回执核对。");
   }
-}
-
-export async function setLauncherAssistantExpanded(expanded: boolean): Promise<void> {
-  const result = await launcherAssistantBridge().invoke({ operation: "setExpanded", expanded });
-  if (!record(result) || result.expanded !== expanded) throw new Error("未能调整个人助理窗口。");
 }
 
 export async function hideLauncherAssistant(): Promise<void> {

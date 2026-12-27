@@ -1454,7 +1454,10 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
           <div className={styles.collapseHeaderRow}>
             <div className={styles.collapseHeaderTitle}>
               <h2 className={styles.sidebarTitle} title={t("runtimeScenesSubtitle")}>{t("logsRootRuntimeScenes")}</h2>
-              <p className={styles.sidebarPath}>{activeRoot.path}</p>
+              <details className={styles.sidebarPath}>
+                <summary className={styles.disclosureSummary}>{lang === "zh" ? "日志目录" : "Log directory"}</summary>
+                <span className={styles.disclosedPath}>{activeRoot.path}</span>
+              </details>
             </div>
             <div className={styles.collapseHeaderActions}>
               <VIconButton
@@ -1468,7 +1471,7 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
             </div>
           </div>
           <div className={styles.selectionToolbar}>
-            <span className={styles.selectionPill}>{selectedCountLabel}</span>
+            {selectedSceneIds.length > 0 ? <span className={styles.selectionPill}>{selectedCountLabel}</span> : null}
             <div className={styles.selectionActions}>
               <VButton
                 type="button"
@@ -1480,31 +1483,33 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
               >
                 <span>{t("selectVisibleRuntimeScenes")}</span>
               </VButton>
-              <VButton
-                type="button"
-                variant="secondary"
-                className={styles.toolbarButton}
-                onPress={handleClearSelection}
-                isDisabled={selectedSceneIds.length === 0}
-                icon={<X size={15} />}
-              >
-                <span>{t("clearSelection")}</span>
-              </VButton>
-              <VButton
-                type="button"
-                variant="danger"
-                className={styles.deleteButton}
-                onPress={handleDeleteSelected}
-                isDisabled={selectedSceneIds.length === 0 || deleteRuntimeScenesMutation.isPending}
-                title={selectedSceneIds.length === 0 ? t("deleteSelectedRuntimeScenesDisabled") : undefined}
-                icon={<Trash2 size={15} />}
-              >
-                <span>
-                  {deleteRuntimeScenesMutation.isPending
-                    ? t("deletingSelectedRuntimeScenes")
-                    : t("deleteSelectedRuntimeScenes")}
-                </span>
-              </VButton>
+              {selectedSceneIds.length > 0 ? <>
+  <VButton
+                  type="button"
+                  variant="secondary"
+                  className={styles.toolbarButton}
+                  onPress={handleClearSelection}
+                  isDisabled={selectedSceneIds.length === 0}
+                  icon={<X size={15} />}
+                >
+                  <span>{t("clearSelection")}</span>
+                </VButton>
+                <VButton
+                  type="button"
+                  variant="danger"
+                  className={styles.deleteButton}
+                  onPress={handleDeleteSelected}
+                  isDisabled={selectedSceneIds.length === 0 || deleteRuntimeScenesMutation.isPending}
+                  title={selectedSceneIds.length === 0 ? t("deleteSelectedRuntimeScenesDisabled") : undefined}
+                  icon={<Trash2 size={15} />}
+                >
+                  <span>
+                    {deleteRuntimeScenesMutation.isPending
+                      ? t("deletingSelectedRuntimeScenes")
+                      : t("deleteSelectedRuntimeScenes")}
+                  </span>
+                </VButton>
+              </> : null}
             </div>
           </div>
           {actionNotice ? (

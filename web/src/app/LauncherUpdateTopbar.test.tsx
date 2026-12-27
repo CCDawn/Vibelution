@@ -95,6 +95,18 @@ describe("shared Launcher update topbar", () => {
     await click("取消");
     expect(api.restartLatestLauncher).not.toHaveBeenCalled();
   });
+  it("keeps unclassified tasks and uncertain recovery visible", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkCount: 10, activeWorkState: "active",
+      activeWorkScopes: { workbench: 9, branches: 1, assistant: 0 },
+      activeWorkGroups: { conversations: 7, collections: 0, formal: 1, evolution: 0 } });
+    await mount();
+    expect(host.textContent).toContain("自动恢复情况尚未确认");
+    const details = host.querySelector<HTMLDetailsElement>('[data-update-section="work-details"]')!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("对话 7 · 正式运行 1 · 类型未确认 2");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
   it("distinguishes a busy assistant from exact task counts", async () => {
     api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkCount: 2,
       activeWorkState: "active", activeWorkScopes: { workbench: 1, branches: 0, assistant: 1 } });

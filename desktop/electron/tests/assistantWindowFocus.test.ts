@@ -89,4 +89,21 @@ describe("assistant float launcher entry", () => {
     expect(openLauncherModelConnection).toHaveBeenCalledExactlyOnceWith();
     expect(openLauncher).toHaveBeenCalledExactlyOnceWith();
   });
+
+  it("rejects the retired in-place expand verb without touching launcher callbacks or the host", async () => {
+    const openLauncher = vi.fn(async () => ({ opened: true }));
+    const openLauncherConversation = vi.fn(async () => ({ opened: true }));
+    const mainFrame = { url: LAUNCHER_ASSISTANT_URL };
+    const contents = { mainFrame, isDestroyed: () => false };
+    const window = { ...floatWindow(), webContents: contents };
+    const assistant = new AssistantWindow({} as DesktopPaths, {} as AssistantHost,
+      () => false, openLauncher, undefined, openLauncherConversation);
+    (assistant as unknown as { window: unknown }).window = window;
+    const event = { sender: contents, senderFrame: mainFrame };
+    expect("setFloatExpanded" in assistant).toBe(false);
+    await expect(assistant.invoke(event, { operation: "setExpanded", expanded: true }))
+      .rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    expect(openLauncher).not.toHaveBeenCalled();
+    expect(openLauncherConversation).not.toHaveBeenCalled();
+  });
 });

@@ -206,7 +206,9 @@ export function GitStatusSummaryState({
           { id: "changed", label: labels.changed, value: value(status?.counts.total ?? unavailableLabel) },
           { id: "upstream", label: labels.upstream, value: value(upstream?.name || upstream?.remote || noUpstreamLabel) },
           { id: "ahead-behind", label: labels.aheadBehind, value: value(aheadBehind) },
-          { id: "local-commits", label: labels.localCommits, value: value(status?.localCommits?.total ?? upstream?.ahead ?? unavailableLabel) },
+          ...(!upstream?.hasUpstream || (status?.localCommits && status.localCommits.total !== upstream.ahead)
+            ? [{ id: "local-commits", label: labels.localCommits, value: value(status?.localCommits?.total ?? unavailableLabel) }]
+            : []),
           { id: "worktrees", label: labels.worktrees, value: value(status?.worktrees ? `${status.worktrees.withCommits} / ${status.worktrees.total}` : unavailableLabel) },
         ]}
       />
@@ -650,9 +652,7 @@ export function GitRoute() {
       headerClassName={`${styles.header} ${VUI_WORKBENCH_TOOLBAR_CLASS}`}
       data-vui-domain-recipe="git-workbench"
       ariaLabel={t("gitPageTitle")}
-      eyebrow={t("navGit")}
-      title={t("gitPageTitle")}
-      meta={t("gitPageSubtitle")}
+      title={lang === "zh" ? "工作区变更" : "Working tree changes"}
       actions={(
         <VIconButton
           type="button"
@@ -784,11 +784,11 @@ export function GitRoute() {
                       <p className={styles.panelEyebrow}>{t("gitUpstream")}</p>
                       <h2>{t("gitLocalCommits")}</h2>
                     </div>
-                    <span className={styles.countPill}>{localCommitCount}</span>
+                    {localCommitCount > 0 ? <span className={styles.countPill}>{localCommitCount}</span> : null}
                   </div>
                   <div className={styles.situationList}>
                     {localCommitPreview.map((commit) => renderCommitItem(commit, gitCommitSourceLabel))}
-                    {!localCommitPreview.length ? (
+                    {!localCommitPreview.length && !localCommitCount ? (
                       <VStateSurface
                         tone="empty"
                         title={lang === "zh" ? "没有本地提交待同步" : "No local commits ahead of upstream"}

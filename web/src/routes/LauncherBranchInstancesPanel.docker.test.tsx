@@ -422,12 +422,25 @@ describe("Launcher branch workspace interactions", () => {
     }
   });
 
+  it("distinguishes a healthy background instance from a disconnected window and keeps destructive actions in More", async () => {
+    const background = instance({ state: "partial", alive: true });
+    const disconnected = instance({ id: "worktree:lost", branch: "codex/lost", state: "partial", windowOpen: true, alive: false });
+    await renderPanel([background, disconnected]);
+    expect(host.textContent).toContain("后台运行");
+    expect(host.textContent).toContain("连接异常");
+    expect(host.textContent).not.toContain("部分运行");
+    expect(host.textContent).not.toContain("强制停止");
+    await click(host.querySelector<HTMLButtonElement>('button[aria-label*="更多操作"]')!);
+    expect([...document.querySelectorAll('[role="menuitem"]')].some(item => item.textContent?.includes("强制停止"))).toBe(true);
+    expect(onLifecycle).not.toHaveBeenCalled();
+  });
+
   it("confirms ordinary Stop before dispatching the stop request", async () => {
     const running = instance({ id: "worktree:running", branch: "codex/running" });
     await renderPanel([running]);
 
-    const forceStopAction = button("强制停止");
-    expect(forceStopAction.getAttribute("data-variant")).toBe("danger");
+    expect(host.querySelector('button[aria-label^="强制停止"]')).toBeNull();
+    expect(host.textContent).toContain("后台运行");
     await click(button("停止"));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("确认停止这些工作台");
     await click(button("停止", document.querySelector('[role="dialog"]')!));

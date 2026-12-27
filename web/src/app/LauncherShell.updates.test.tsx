@@ -10,7 +10,7 @@ const api = vi.hoisted(()=>({getLauncherBranchInstances:vi.fn(),getLauncherFresh
 vi.mock("../api/launcher",()=>api);
 vi.mock("../i18n/useLauncherLanguage",()=>({useLauncherLanguage:()=>"zh"}));
 vi.mock("./LauncherTitlebar",()=>({LauncherTitlebar:({onOpenNavigation}:{onOpenNavigation?:()=>void})=><button type="button" data-open-mobile-nav onClick={onOpenNavigation}>navigation</button>}));
-vi.mock("./LauncherNavigation",()=>({LauncherNavigation:({updateAvailable,updateFailed,updateNeedsCheck,onNavigate}:{updateAvailable:boolean;updateFailed:boolean;updateNeedsCheck:boolean;onNavigate?:()=>void})=><output data-update-badge={String(updateAvailable)} data-update-navigation={onNavigate?"mobile":"desktop"} data-update-needs-check={String(Boolean(updateNeedsCheck))} data-update-failed={String(Boolean(updateFailed))}>{String(updateAvailable)}</output>}));
+vi.mock("./LauncherNavigation",()=>({LauncherNavigation:({updateAvailable,updateFailed,updateInProgress,onNavigate}:{updateAvailable:boolean;updateFailed:boolean;updateInProgress?:boolean;onNavigate?:()=>void})=><output data-update-badge={String(updateAvailable)} data-update-navigation={onNavigate?"mobile":"desktop"} data-update-in-progress={String(Boolean(updateInProgress))} data-update-failed={String(Boolean(updateFailed))}>{String(updateAvailable)}</output>}));
 vi.mock("./browserTelemetry",()=>({collectBrowserPageSnapshot:()=>({}),postBrowserTelemetry:vi.fn()}));
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
 let root:Root, host:HTMLDivElement, client:QueryClient;
@@ -55,24 +55,43 @@ describe("Launcher sidebar update watcher",()=>{
   });
 });
 
-describe("Launcher sidebar pending version checks",()=>{
+describe("Launcher sidebar update attention",()=>{
   async function renderShell(getFreshness: ()=>Promise<unknown>) {
     api.getLauncherFreshness.mockImplementation(getFreshness);
     const router=createMemoryRouter([{path:"/launcher",element:<LauncherShell/>,children:[{path:"assistant",element:<div>chat</div>},{path:"updates",element:<div>updates</div>}]}],{initialEntries:["/launcher/assistant"]});
     await act(async()=>root.render(<QueryClientProvider client={client}><RouterProvider router={router}/></QueryClientProvider>));await settle();
   }
-  it("shows a pending-check entry in desktop and narrow navigation when the query fails",async()=>{
-    await renderShell(()=>Promise.reject(new Error("offline")));
-    expect(host.querySelector('[data-update-navigation="desktop"]')?.getAttribute("data-update-needs-check")).toBe("true");
-    const open=host.querySelector("[data-open-mobile-nav]") as HTMLButtonElement;
-    await act(async()=>open.click());await settle();
-    expect(document.body.querySelector('[data-update-navigation="mobile"]')?.getAttribute("data-update-needs-check")).toBe("true");
+  it("reports a native update failure even after the request was accepted", async () => {
+    await renderShell(async () => ({ current: false, updateAvailable: true, refreshError: "replacement failed" }));
+    expect(host.querySelector('[data-update-navigation="desktop"]')?.getAttribute("data-update-failed")).toBe("true");
   });
-  it("shows a pending-check entry in desktop and narrow navigation when the current build cannot be verified",async()=>{
-    await renderShell(()=>Promise.resolve({current:true,updateAvailable:false}));
-    expect(host.querySelector('[data-update-navigation="desktop"]')?.getAttribute("data-update-needs-check")).toBe("true");
+  it("keeps unresolved checks quiet in desktop and narrow navigation when the query fails",async()=>{
+    await renderShell(()=>Promise.reject(new Error("offline")));
+    const desktop=host.querySelector('[data-update-navigation="desktop"]');
+    expect(desktop?.getAttribute("data-update-in-progress")).toBe("false");
+    expect(desktop?.getAttribute("data-update-failed")).toBe("false");
     const open=host.querySelector("[data-open-mobile-nav]") as HTMLButtonElement;
     await act(async()=>open.click());await settle();
-    expect(document.body.querySelector('[data-update-navigation="mobile"]')?.getAttribute("data-update-needs-check")).toBe("true");
+    const mobile=document.body.querySelector('[data-update-navigation="mobile"]');
+    expect(mobile?.getAttribute("data-update-in-progress")).toBe("false");
+    expect(mobile?.getAttribute("data-update-failed")).toBe("false");
+  });
+  it("keeps unresolved checks quiet in desktop and narrow navigation when the current build cannot be verified",async()=>{
+    await renderShell(()=>Promise.resolve({current:true,updateAvailable:false}));
+    const desktop=host.querySelector('[data-update-navigation="desktop"]');
+    expect(desktop?.getAttribute("data-update-in-progress")).toBe("false");
+    expect(desktop?.getAttribute("data-update-failed")).toBe("false");
+    const open=host.querySelector("[data-open-mobile-nav]") as HTMLButtonElement;
+    await act(async()=>open.click());await settle();
+    const mobile=document.body.querySelector('[data-update-navigation="mobile"]');
+    expect(mobile?.getAttribute("data-update-in-progress")).toBe("false");
+    expect(mobile?.getAttribute("data-update-failed")).toBe("false");
+  });
+  it("propagates an update in progress to desktop and narrow navigation",async()=>{
+    await renderShell(()=>Promise.resolve({current:true,updateAvailable:false,updateInProgress:true}));
+    expect(host.querySelector('[data-update-navigation="desktop"]')?.getAttribute("data-update-in-progress")).toBe("true");
+    const open=host.querySelector("[data-open-mobile-nav]") as HTMLButtonElement;
+    await act(async()=>open.click());await settle();
+    expect(document.body.querySelector('[data-update-navigation="mobile"]')?.getAttribute("data-update-in-progress")).toBe("true");
   });
 });

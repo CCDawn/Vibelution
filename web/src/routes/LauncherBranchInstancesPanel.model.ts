@@ -127,7 +127,6 @@ export const IN_FLIGHT_LIFECYCLE_STATES: ReadonlySet<string> = new Set([
 /**
  * Payload lifecycle states that still carry (or are transitioning) live
  * runtime — the full payload enum minus the two terminals closed/error.
- * Feeds force-stop tiering.
  */
 export const LIVE_LIFECYCLE_STATES: ReadonlySet<string> = new Set([
   "running",
@@ -397,6 +396,10 @@ export function instanceWindowOpen(item: LauncherBranchInstance): boolean {
 
 export type WorkbenchOpenAction = "start" | "open" | "switch" | "recover" | "retry";
 
+function isBackendReady(backend: LauncherBranchInstance["runtime"]["backend"]) {
+  return backend.alive && backend.healthy && backend.listening;
+}
+
 export function workbenchOpenAction(
   item: LauncherBranchInstance,
   state: InstanceRuntimeState,
@@ -409,7 +412,7 @@ export function workbenchOpenAction(
   // The flat item.alive field may include the workbench window. Decide from
   // the backend's own health evidence so an orphaned window cannot look healthy.
   const backend = item.runtime.backend;
-  const backendHealthy = backend.alive && backend.healthy && backend.listening;
+  const backendHealthy = isBackendReady(backend);
   if (windowOpen) {
     return backendHealthy ? "switch" : "recover";
   }
@@ -558,15 +561,35 @@ export function instanceRuntimeStateLabel(state: InstanceRuntimeState, isZh: boo
   }[state];
 }
 
+export type InstanceStatusSource = {
+  id?: string | null;
+  kind?: string | null;
+  runtime?: Partial<Pick<LauncherBranchInstance["runtime"], "backend" | "window">> & { lifecycleState?: string | null } | null;
+};
+
+// A window may outlive the host. Never infer health from the top-level alive flag.
+export function connectionStatus(item: InstanceStatusSource, state: InstanceRuntimeState) {
+  if (state !== "partial" && state !== "running") return;
+  const { backend, window } = item.runtime ?? {};
+  if (!backend || !window) return;
+  if (!isBackendReady(backend)) return "disconnected";
+  return window.open ? "connected" : "background";
+}
+
 export function instanceVisibleStatusLabel(
-  item: { kind?: string | null },
+  item: InstanceStatusSource,
   state: InstanceRuntimeState,
   isZh: boolean,
 ): string {
   if (item.kind === "retired") {
     return isZh ? "已退役" : "Retired";
   }
-  return instanceRuntimeStateLabel(state, isZh);
+  switch (connectionStatus(item, state)) {
+    case "background": return isZh ? "后台运行" : "Running in background";
+    case "disconnected": return isZh ? "连接异常" : "Connection lost";
+    case "connected": return instanceRuntimeStateLabel("running", isZh);
+    default: return instanceRuntimeStateLabel(state, isZh);
+  }
 }
 
 const buildSeenByInstance = new Map<string, true>();
@@ -596,7 +619,7 @@ function sawFrontendBuild(instanceId: string, state: InstanceRuntimeState): bool
  * been seen, the following start/restart does not return to 正在启动.
  */
 export function instanceProgressLabel(
-  item: { id?: string | null; kind?: string | null; runtime?: { lifecycleState?: string | null } | null },
+  item: InstanceStatusSource,
   state: InstanceRuntimeState,
   isZh: boolean,
 ): string {
@@ -920,41 +943,10 @@ export function canForceStopInstance(item: LauncherBranchInstance): boolean {
   return item.runtime.lifecycleState === "error";
 }
 
-export type ForceStopTier = "danger" | "secondary" | "menu" | "hidden";
-
-/**
- * Presentation tier for the force-stop affordance. Reachability (confirm
- * dialog + dispatch) stays with canForceStopInstance; the tier only decides
- * where and how loudly the row presents the action:
- * - hidden: the row is shown as stopped and has no live backend or window,
- *   so there is no process to force-stop;
- * - danger: the row still carries live runtime signals (live backend/window,
- *   an in-flight lifecycle state, or a verified match) — keep the red button;
- * - secondary: no live signal and the spawn identity was never verified or is
- *   untrusted, and the row is not shown as stopped — soften the button but
- *   keep it on the row;
- * - menu: the backend verified the spawn process is dead and the row is not
- *   shown as stopped — no inline button, the recovery action lives in the
- *   overflow menu.
- */
-export function forceStopTier(
-  item: LauncherBranchInstance,
-  pending?: LifecyclePendingInput,
-): ForceStopTier {
-  if (instanceRuntimeState(item, pending) === "stopped" && !instanceHasLiveRuntime(item)) {
-    return "hidden";
-  }
-  if (
-    instanceHasLiveRuntime(item)
-    || LIVE_LIFECYCLE_STATES.has(item.runtime.lifecycleState)
-    || item.runtime.spawnIdentityStatus === "match"
-  ) {
-    return "danger";
-  }
-  if (item.runtime.spawnIdentityStatus === "dead") {
-    return "menu";
-  }
-  return "secondary";
+/** Force stop always lives in More, and never appears on a fully stopped row. */
+export function showForceStopInMenu(item: LauncherBranchInstance, pending?: LifecyclePendingInput): boolean {
+  return canForceStopInstance(item)
+    && (instanceRuntimeState(item, pending) !== "stopped" || instanceHasLiveRuntime(item));
 }
 
 export function paginateItems<T>(items: readonly T[], page: number, pageSize = BRANCH_INSTANCE_PAGE_SIZE) {

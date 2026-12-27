@@ -16,7 +16,7 @@ import {
   canStartInstance,
   canForceStopInstance,
   canStopInstance,
-  forceStopTier,
+  showForceStopInMenu,
   formatAdmissionReason,
   isAdmissionBlocked,
   cleanupRiskLabels,
@@ -131,7 +131,7 @@ describe("LauncherBranchInstancesPanel contracts", () => {
     expect(panelSource).toContain("data-branch-instance-layout={listLayout}");
     expect(panelSource).toContain('listLayout === "table" ? (');
     expect(panelSource).toContain('renderLifecycleActions(item, "list")');
-    expect(panelSource).toContain('aria-label={`${labels.forceStop} ${launcherBranchDisplayName(item)}`}');
+    expect(panelSource).not.toContain("showForceStopInline");
     expect(panelSource).toContain('aria-label={`${labels.stop} ${launcherBranchDisplayName(item)}`}');
     expect(panelSource).toContain('<div className={styles.mobileGitStatus}>{renderGitStatus(item)}</div>');
   });
@@ -163,12 +163,7 @@ describe("LauncherBranchInstancesPanel contracts", () => {
     expect(panelSource).toContain("cleanupMetadataQuery.refetch()");
     // Stop stays a row-level control once the instance is running, never an overflow item.
     expect(panelSource).toMatch(/\{showRowStop \? \(\s*<VButton[\s\S]{0,400}?askBatchStop\(\[item\.id\], "stop"\)/);
-    // Force-stop is tiered by verified process liveness: the inline button
-    // renders for the danger/secondary tiers. A row shown as stopped with no
-    // live runtime is hidden. A verified-dead spawn that is not shown as
-    // stopped leaves the row and enters the overflow menu.
-    expect(panelSource).toMatch(/\{showForceStopInline \? \(\s*<VButton[\s\S]{0,500}?variant=\{forceStopTierValue === "danger" \? "danger" : "secondary"\}[\s\S]{0,400}?setForceStopId\(item\.id\)/);
-    expect(panelSource).toContain('title={forceStopTierValue === "danger" ? labels.forceStopHint : labels.forceStopStaleHint}');
+    expect(panelSource).toContain("showForceStopInMenu(item, pendingOperation)");
     expect(panelSource).not.toContain('{ id: "stop"');
     expect(panelSource).toContain('{ id: "force-stop"');
     // Verified-dead rows, and in-flight rows that keep a single action button,
@@ -282,7 +277,7 @@ describe("LauncherBranchInstancesPanel contracts", () => {
     expect(panelSource).toContain("confirmPending={batchStopPending}");
     expect(panelSource).toContain("batchStopItems.filter((item) => canStopInstance(item, pendingOperation))");
     expect(panelSource).not.toContain("confirmPending={lifecyclePending}");
-    expect(panelSource).toContain("confirmDisabled={lifecyclePending || !items.some((item) => item.id === forceStopId && canForceStopInstance(item))}");
+    expect(panelSource).toContain("confirmDisabled={lifecyclePending || !items.some((item) => item.id === forceStopId && showForceStopInMenu(item, pendingOperation))}");
     expect(panelSource).toContain("metadataTargets");
     expect(panelSource).toContain("overlayCleanupMergeStatus");
     expect(panelSource).toContain("waitingCleanupConfirmMetadata");
@@ -681,18 +676,18 @@ describe("LauncherBranchInstancesPanel contracts", () => {
     expect(canForceStopInstance(stoppedUnverified)).toBe(true);
     expect(canForceStopInstance(verifiedDead)).toBe(true);
     expect(canForceStopInstance(current)).toBe(false);
-    // Live or in-flight rows keep the red button. A row shown as stopped,
+    // Live or in-flight rows keep the menu action. A row shown as stopped,
     // including a verified match or a verified-dead spawn, hides force-stop.
-    expect(forceStopTier(stale)).toBe("danger");
-    expect(forceStopTier(verifiedMatch)).toBe("hidden");
-    expect(forceStopTier(stoppedUnverified)).toBe("hidden");
-    expect(forceStopTier(suspiciousMismatch)).toBe("hidden");
-    expect(forceStopTier(verifiedDead)).toBe("hidden");
+    expect(showForceStopInMenu(stale)).toBe(true);
+    expect(showForceStopInMenu(verifiedMatch)).toBe(false);
+    expect(showForceStopInMenu(stoppedUnverified)).toBe(false);
+    expect(showForceStopInMenu(suspiciousMismatch)).toBe(false);
+    expect(showForceStopInMenu(verifiedDead)).toBe(false);
     const failedDead = instance({
       alive: false,
       runtime: { ...instance().runtime, lifecycleState: "error", spawnIdentityStatus: "dead" },
     });
-    expect(forceStopTier(failedDead)).toBe("menu");
+    expect(showForceStopInMenu(failedDead)).toBe(true);
   });
 
   it("keeps a force-stop exit for the current/main row while its lifecycle is stuck in error", () => {
@@ -1206,7 +1201,9 @@ describe("LauncherBranchInstancesPanel contracts", () => {
     expect(instanceProgressLabel(starting, "starting", false)).toBe("Opening");
     const running = instance({
       id,
-      runtime: { ...instance().runtime, lifecycleState: "running" },
+      runtime: { ...instance().runtime, lifecycleState: "running",
+        backend: { ...instance().runtime.backend, alive: true, listening: true, healthy: true },
+        window: { ...instance().runtime.window, open: true } },
     });
     expect(instanceProgressLabel(running, "running", true)).toBe("正常运行");
     const again = instance({

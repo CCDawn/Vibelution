@@ -34,7 +34,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { type BlockerFunction, useBlocker, useNavigate, useSearchParams } from "react-router-dom";
+import { type BlockerFunction, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import {
   hasAssistantHostRestartBridge,
@@ -326,6 +326,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
 } = {}) {
   const configApi = useConfigApi();
   const navigate = useNavigate();
+  const fromAssistant = useLocation().state?.returnToAssistant === true;
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const contentViewportRef = useRef<HTMLDivElement | null>(null);
@@ -2115,7 +2116,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
             groups={settingsGroups}
             activeGroupId={showingSettingsIndex && !requestedSectionId ? "" : activeGroup?.id ?? ""}
             activePageId={showingSettingsIndex ? "" : activePage?.id ?? ""}
-            onShowAll={() => showSettingsIndex()}
+            onShowAll={showingSettingsIndex ? undefined : () => showSettingsIndex()}
             onSelectGroup={handleSelectGroup}
             onNavigate={handleNavigateSettings}
             searchDocuments={settingsSearchDocuments}
@@ -2137,7 +2138,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
         data-vui-region="config-settings-main"
         headerClassName={`${styles.configHeader} ${isSectionVisible("models") ? styles.modelHeader : ""}`}
         bodyClassName="!gap-0 !overflow-hidden !content-stretch"
-        title={modelConnectionOnly ? modelConnectionTitle : isSectionVisible("models") ? MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].title : showingSettingsIndex ? copy.pageTitle : activePage?.title ?? copy.pageTitle}
+        title={modelConnectionOnly ? modelConnectionTitle : isSectionVisible("models") ? MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].title : showingSettingsIndex ? (currentLanguage === "zh" ? "功能分类" : "Categories") : activePage?.title ?? copy.pageTitle}
         meta={showingSettingsIndex || isSectionVisible("models") ? undefined : configSettingsPageDescription(activePage, currentLanguage)}
         actions={
           <div className={styles.configStatusActions}>
@@ -2210,7 +2211,12 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
           binding={assistantBridgeAvailable ? <LauncherAssistantBinding
             lang={currentLanguage === "en" ? "en" : "zh"}
             disabled={Boolean(busyAction) || assistantRestarting || assistantNeedsReload || hasLocalConfigChanges || !assistantProviderReady}
-            onBound={() => setAssistantBindingConfirmed(true)}
+            onBound={() => {
+              setAssistantBindingConfirmed(true);
+              if (fromAssistant && modelConnectionOnly && !hasLocalConfigChanges && !assistantNeedsReload) {
+                void navigate("/launcher/assistant", { replace: true });
+              }
+            }}
             onVerified={() => setAssistantBindingConfirmed(true)} /> : null} /> : null}
         {notice.text && (modelConnectionOnly || !providerSetupVisible) ? (
           <div

@@ -102,14 +102,14 @@ describe("Launcher assistant onboarding entry", () => {
     });
     const card = container.querySelector<HTMLElement>('[data-launcher-assistant-model-setup="unbound"]');
     expect(card).toBeTruthy();
-    expect(card?.textContent).toContain("为个人助理选择对话模型");
-    expect(card?.textContent).toContain("保存后重启个人助理并选择模型");
+    expect(card?.textContent).toContain("连接模型后即可对话");
+    expect(card?.textContent).toContain("已输入的草稿会保留");
     expect(document.querySelector('[role="option"]')).toBeNull();
 
-    const configure = buttonByText("配置模型服务", card!);
+    const configure = buttonByText("模型连接", card!);
     expect(configure).toBeTruthy();
     expect([...container.querySelectorAll<HTMLButtonElement>("button")]
-      .filter(node => node.textContent?.trim() === "配置模型服务")).toHaveLength(1);
+      .filter(node => node.textContent?.trim() === "模型连接")).toHaveLength(1);
     await act(async () => configure!.click());
     expect(onOpenModelSettings).toHaveBeenCalledOnce();
     expect(invoke).not.toHaveBeenCalledWith({ operation: "openLauncherModelConnection" });
@@ -128,10 +128,11 @@ describe("Launcher assistant onboarding entry", () => {
     expect(welcome?.className).toContain("[@media(max-height:560px)]:!top-2");
     expect(welcome?.querySelector("h2")?.className).toContain("[@media(max-height:560px)]:!mt-0");
     const configure = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .filter(node => node.textContent?.trim() === "配置模型服务");
+      .filter(node => node.textContent?.trim() === "模型连接");
     expect(configure).toHaveLength(1);
     expect(configure[0]?.closest('[data-launcher-assistant-model-setup="unbound"]')).toBeTruthy();
-    expect(conversation?.composerModelControl).toBeTruthy();
+    expect(conversation?.composerModelControl).toBeUndefined();
+    expect(container.textContent).not.toContain("在的。");
     await act(async () => configure[0]!.click());
     expect(onOpenModelSettings).toHaveBeenCalledOnce();
   });
@@ -147,8 +148,16 @@ describe("Launcher assistant onboarding entry", () => {
     const card = container.querySelector<HTMLElement>('[data-launcher-assistant-model-setup="no-usable-model"]');
     expect(card).toBeTruthy();
     expect(card?.textContent).toContain("当前对话模型不可用");
-    await act(async () => buttonByText("配置模型服务", card!)!.click());
+    await act(async () => buttonByText("模型连接", card!)!.click());
     expect(invoke).toHaveBeenCalledWith({ operation: "openLauncherModelConnection" });
+  });
+
+  it("offers one usable selector instead of another setup trip when a provider is ready", async () => {
+    await renderRoute({ embedded: true, statusResult: status({ modelId: "", modelChoices: [READY_CHOICE] }) });
+    expect(container.querySelectorAll("[data-launcher-assistant-model-control]")).toHaveLength(1);
+    expect(container.textContent).toContain("选择模型后即可对话");
+    expect(buttonByText("模型连接")).toBeUndefined();
+    expect(container.textContent).not.toContain("在的，随时吩咐。");
   });
 
   it("keeps the conversation clear of setup warnings when a usable model is bound", async () => {

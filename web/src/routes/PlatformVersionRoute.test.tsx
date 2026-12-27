@@ -136,6 +136,10 @@ describe("PlatformVersionRoute live reading", () => {
     expect(host.textContent).not.toContain("Ledger baseline");
     expect(host.textContent).toContain("工作台变更记录");
     expect(host.textContent).toContain("运行中的前端构建");
+    const details = host.querySelector<HTMLDetailsElement>("details[data-version-details]")!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("小版本进度");
+    expect(details.querySelector('[data-version-kind="running-frontend-build"]')).toBeNull();
     expect(host.textContent).toContain("桌面应用版本");
     expect(host.textContent).toContain("本地记录版本");
   });
@@ -261,7 +265,7 @@ describe("PlatformVersionRoute live reading", () => {
 
     await waitForStatus("Connecting to live updates");
     expect(host.textContent).toContain("Workbench change history");
-    expect(host.textContent).toContain("running frontend build");
+    expect(host.textContent).toContain("Running frontend build");
     expect(host.textContent).toContain("desktop app version");
     expect(host.textContent).toContain("Local version");
     expect(host.textContent).toContain("8.6.2");

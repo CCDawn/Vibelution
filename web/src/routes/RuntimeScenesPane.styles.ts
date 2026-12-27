@@ -32,6 +32,8 @@ const successTone =
 const scrollStack = "grid min-h-0 content-start gap-1.5 overflow-auto";
 
 const styles = {
+  disclosedPath: "break-all",
+  disclosureSummary: "cursor-pointer",
   collapseHeaderRow: "flex w-full min-w-0 items-start gap-2",
   collapseHeaderTitle: "min-w-0 flex-1",
   collapseHeaderActions: "flex shrink-0 items-center",

@@ -1,6 +1,6 @@
 import type { LauncherBranchInstance } from "../api/launcher";
 import type { LauncherProcessRow } from "./LauncherProcessMonitorPanel";
-import { instanceRuntimeState, instanceRuntimeStateLabel } from "./LauncherBranchInstancesPanel.model";
+import { instanceRuntimeState, instanceVisibleStatusLabel } from "./LauncherBranchInstancesPanel.model";
 
 export function listMonitoredInstances(items: readonly LauncherBranchInstance[]): LauncherBranchInstance[] {
   return items.filter((item) => item.kind === "main" || (item.kind === "worktree" && item.checkedOut));
@@ -29,7 +29,7 @@ export function buildAllInstanceMonitorRows(
       label: item.shortName || item.branch || item.id,
       status: options.queryFailed
         ? (options.isZh ? "状态未知" : "Status unknown")
-        : instanceRuntimeStateLabel(state, options.isZh),
+        : instanceVisibleStatusLabel(item, state, options.isZh),
       pid: backendPid > 0 ? String(backendPid) : "-",
       port: port > 0 ? String(port) : "-",
       ownership: options.isZh ? "托管" : "Owned",

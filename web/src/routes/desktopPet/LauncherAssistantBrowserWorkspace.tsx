@@ -6,6 +6,7 @@ import { PANE_RESIZE_HANDLE_WIDTH } from "../../components/layout/paneLayoutPers
 import { WORKBENCH_LAYOUT_IDS } from "../../components/layout/workbenchLayoutIds";
 import { useShellI18n } from "../../i18n/useShellI18n";
 import { VButton, VIconButton, VInput, VSplitWorkspace } from "../../components/vui";
+import { LAUNCHER_DIALOGUE_REQUEST_EVENT } from "../../app/launcherNavigationModel";
 import { LauncherAssistantRoute } from "./LauncherAssistantRoute";
 import styles from "./LauncherAssistantBrowserWorkspace.styles";
 
@@ -69,11 +70,17 @@ export function LauncherAssistantBrowserWorkspace({ revealRequested = false, ass
   const webVisible = !collapsed && (!narrow || mobilePage === "web");
   const canShowPage = webVisible && !draft && Boolean(active);
 
-  // Legacy browser URLs and native Agent requests reveal the same pane. The
-  // conversation stays mounted as the location/search changes.
+  // Legacy browser URLs and native Agent requests reveal the same pane.
+  // Explicit dialogue navigation collapses it while the conversation stays mounted.
   useEffect(() => {
     if (revealRequested) { setDraft(false); setCollapsed(false); setMobilePage("web"); }
+    else { setFull(false); setCollapsed(true); setMobilePage("chat"); }
   }, [revealRequested]);
+  useEffect(() => {
+    const returnToDialogue = () => { setFull(false); setCollapsed(true); setMobilePage("chat"); };
+    window.addEventListener(LAUNCHER_DIALOGUE_REQUEST_EVENT, returnToDialogue);
+    return () => window.removeEventListener(LAUNCHER_DIALOGUE_REQUEST_EVENT, returnToDialogue);
+  }, []);
 
   const run = useCallback(async (operation: BrowserOperation) => {
     setError("");

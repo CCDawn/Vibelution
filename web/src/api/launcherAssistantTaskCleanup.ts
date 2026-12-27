@@ -70,7 +70,7 @@ function expirePlans() {
 }
 
 /** Host-owned previews, in batches of at most 32 without dropping any aliases. */
-export async function previewLauncherTaskCleanup(scope: LauncherTaskCleanupScope, options: { signal?: AbortSignal } = {}): Promise<LauncherTaskCleanupPreview> {
+export async function previewLauncherTaskCleanup(scope: LauncherTaskCleanupScope, options: { signal?: AbortSignal; smallBatches?: boolean } = {}): Promise<LauncherTaskCleanupPreview> {
   options.signal?.throwIfAborted();
   if (!scope.agentId || !scope.directSessionId || !scope.targets.length) throw invalid();
   if (scope.targets.length > 512) throw new Error("当前清理范围超过 512 条关联，请减少范围或逐项删除。");
@@ -80,9 +80,14 @@ export async function previewLauncherTaskCleanup(scope: LauncherTaskCleanupScope
   const { agentId, directSessionId } = scope;
   const batches: CleanupPlan["batches"] = [], items: LauncherTaskCleanupPreview["items"] = [];
   let estimatedBytes = 0;
-  for (let offset = 0; offset < targets.length; offset += 32) {
+  // Host checks each source sequentially. A user review fits in 16 native
+  // plans and keeps each potentially slow request well below the IPC timeout.
+  const batchSize = options.smallBatches ? 2 : 32;
+  if (targets.length > 16 * batchSize) throw invalid();
+  const startedAt = Date.now();
+  for (let offset = 0; offset < targets.length; offset += batchSize) {
     options.signal?.throwIfAborted();
-    const batch = targets.slice(offset, offset + 32);
+    const batch = targets.slice(offset, offset + batchSize);
     const preview = previewValue(await launcherAssistantInvoke({ operation: "previewTaskCleanup", agentId, directSessionId, targets: batch }), batch);
     options.signal?.throwIfAborted();
     batches.push({ targets: batch, fingerprint: preview.fingerprint }); items.push(...preview.items);
@@ -92,7 +97,7 @@ export async function previewLauncherTaskCleanup(scope: LauncherTaskCleanupScope
   expirePlans();
   while (plans.size >= 16) plans.delete(plans.keys().next().value!);
   const fingerprint = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
-  plans.set(fingerprint, { identity, expiresAt: Date.now() + PREVIEW_TTL, batches });
+  plans.set(fingerprint, { identity, expiresAt: startedAt + PREVIEW_TTL, batches });
   return { schemaVersion: 1, fingerprint, estimatedBytes, items };
 }
 
@@ -123,50 +128,6 @@ export async function executeLauncherTaskCleanup(scope: LauncherTaskCleanupScope
     }
   }
   return { schemaVersion: 1, releasedBytes, storageDeltaBytes, items };
-}
-
-/** One operator action, with each host-owned plan executed before the next batch. */
-export async function cleanupLauncherTasks(scope: LauncherTaskCleanupScope,
-  options: { signal?: AbortSignal } = {}): Promise<LauncherTaskCleanupResult> {
-  options.signal?.throwIfAborted();
-  if (!scope.agentId || !scope.directSessionId || !scope.targets.length
-    || new Set(scope.targets.map(targetKey)).size !== scope.targets.length) throw invalid();
-  const targets = structuredClone(scope.targets);
-  const items: LauncherTaskCleanupResult["items"] = [];
-  let storageDeltaBytes = 0;
-  // Bound each native RPC even when several sources are slow. Plans remain
-  // short-lived and execution still rechecks native ownership and revision.
-  for (let offset = 0; offset < targets.length; offset += 2) {
-    options.signal?.throwIfAborted();
-    const batch = { agentId: scope.agentId, directSessionId: scope.directSessionId, targets: targets.slice(offset, offset + 2) };
-    try {
-      const preview = await previewLauncherTaskCleanup(batch, options);
-      options.signal?.throwIfAborted();
-      const blocked = new Map(preview.items.filter(item => item.status === "blocked").map(item => [item.key, item]));
-      const result = preview.items.some(item => item.status === "ready")
-        ? await executeLauncherTaskCleanup(batch, preview.fingerprint, options)
-        : { schemaVersion: 1 as const, releasedBytes: 0, storageDeltaBytes: 0, items: [] };
-      options.signal?.throwIfAborted();
-      const batchItems = batch.targets.map(target => {
-        const key = targetKey(target), unavailable = blocked.get(key);
-        if (unavailable) return { key, status: "blocked" as const, releasedBytes: 0, retained: unavailable.retained,
-          failures: [{ code: "cleanup_source_blocked", message: unavailable.reason || "任务来源或终态暂未确认，请稍后重试。" }] };
-        const item = result.items.find(row => row.key === key);
-        if (!item) throw invalid();
-        return item;
-      });
-      const nextDelta = storageDeltaBytes + (result.storageDeltaBytes ?? result.releasedBytes);
-      if (!Number.isSafeInteger(nextDelta)) throw invalid();
-      storageDeltaBytes = nextDelta;
-      items.push(...batchItems);
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      const message = `此批清理未获确认，请重试。${String(error instanceof Error ? error.message : error).slice(0, 600)}`;
-      items.push(...batch.targets.map(target => ({ key: targetKey(target), status: "blocked" as const, releasedBytes: 0,
-        retained: [], failures: [{ code: "cleanup_batch_unconfirmed", message }] })));
-    }
-  }
-  return { schemaVersion: 1, releasedBytes: Math.max(0, storageDeltaBytes), storageDeltaBytes, items };
 }
 
 const SOURCE_CONFIRMED_NOTES: Record<string, [string, string]> = {

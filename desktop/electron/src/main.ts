@@ -2098,13 +2098,10 @@ ipcMain.handle(IPC_CHANNELS.assistantInvoke, async (event, payload: unknown) => 
       isWorkbenchSender: isWorkbenchMainSender,
       isLauncherControlSender: candidate => candidate === sender && isTrustedLauncherControlFrame(event),
       hide: () => launcherAssistantWindow?.hideFloat(),
-      setExpanded: expanded => launcherAssistantWindow?.setFloatExpanded(expanded)
-        ?? { expanded, width: 0, height: 0 },
     });
   }
   if (!launcherAssistantWindow) throw new Error("ASSISTANT_NOT_READY");
-  // The pet float keeps its window-coupled path: URL-pinned admission plus its
-  // own geometry verbs on the only window that owns them.
+  // The pet keeps its own URL-pinned sender check.
   return await launcherAssistantWindow.invoke(event, payload, isWorkbenchMainSender);
 });
 

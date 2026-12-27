@@ -3,7 +3,7 @@ import {
   getLauncherAssistantDetail, getLauncherAssistantDispatches, getLauncherAssistantStatus, getLauncherAssistantSubmissionReceipt, getLauncherAssistantTeamRuns,
   acknowledgeLauncherPatrolDelivery, markLauncherConversationReportsRead,
   hideLauncherAssistant, launcherAssistantBridge, launcherConversationApi,
-  sendLauncherAssistantMessage, setLauncherAssistantExpanded, setLauncherAssistantModel,
+  sendLauncherAssistantMessage, setLauncherAssistantModel,
   getLauncherAssistantApprovals, resolveLauncherAssistantApproval,
   previewLauncherDispatchApproval, decideLauncherDispatchApproval, declineLauncherDispatchSummary,
   stopLauncherAssistantTurn, continueLauncherAssistantTurn, switchLauncherAssistantHead,
@@ -531,6 +531,10 @@ describe("Launcher window entry", () => {
       vi.stubGlobal("vibelutionLauncherAssistant", { invoke: vi.fn().mockResolvedValue(result) });
       await expect(openLauncherModelConnectionFromAssistant()).rejects.toThrow("未能打开启动器");
     });
+  it("retires the in-place expand bridge API", async () => {
+    const api = await import("./launcherAssistant");
+    expect("setLauncherAssistantExpanded" in api).toBe(false);
+  });
   it("marks a missing desktop bridge structurally and never falls back to HTTP", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("vibelutionLauncherAssistant", undefined);
@@ -826,13 +830,10 @@ describe("Launcher assistant bridge", () => {
     await expect(resolveLauncherAssistantApproval(request, "decline")).rejects.toThrow("未确认");
   });
 
-  it("uses explicit resize/hide operations and preserves native receipt status", async () => {
+  it("uses the explicit hide operation and preserves native receipt status", async () => {
     const row = { dispatchId: "d", receipt: { status: "ready" } };
-    const invoke = vi.fn().mockResolvedValueOnce({ expanded: true }).mockResolvedValueOnce({ expanded: true })
-      .mockResolvedValueOnce({ dispatches: [row] }).mockResolvedValueOnce({ hidden: true });
+    const invoke = vi.fn().mockResolvedValueOnce({ dispatches: [row] }).mockResolvedValueOnce({ hidden: true });
     vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
-    await setLauncherAssistantExpanded(true);
-    await expect(setLauncherAssistantExpanded(false)).rejects.toThrow("调整");
     await expect(getLauncherAssistantDispatches()).resolves.toEqual([row]);
     await hideLauncherAssistant();
     expect(invoke.mock.calls.at(-1)).toEqual([{ operation: "hide" }]);

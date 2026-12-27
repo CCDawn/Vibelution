@@ -75,6 +75,10 @@ function loadDomain(domain: DictionaryDomainId): Promise<LoadedDictionary> {
       en: { ...slice.en },
     } as LoadedDictionary;
   });
+  // Cache concurrent loads and successes, never a rejected import.
+  void pending.catch(() => {
+    if (domainCache.get(domain) === pending) domainCache.delete(domain);
+  });
   domainCache.set(domain, pending);
   return pending;
 }

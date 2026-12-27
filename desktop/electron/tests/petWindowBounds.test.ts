@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import * as petWindowBounds from "../src/windows/petWindowBounds.js";
 import {
   clampPetWindowBounds,
   defaultPetWindowBounds,
-  desktopPetWindowExpandedBounds,
   PET_WINDOW_HEIGHT,
   PET_WINDOW_WIDTH,
 } from "../src/windows/petWindowBounds.js";
@@ -17,13 +17,20 @@ describe("desktop pet window bounds", () => {
       height: PET_WINDOW_HEIGHT,
     });
   });
-  it("clamps the expanded preset and restores the collapsed size", () => {
-    const area = { x: -1280, y: 0, width: 1280, height: 1024 };
-    const expanded = desktopPetWindowExpandedBounds({ x: -300, y: 692 }, area, true);
-    expect(expanded).toEqual({ x: -400, y: 494, width: 400, height: 530 });
-    expect(desktopPetWindowExpandedBounds(expanded, area, false)).toEqual({ x: -400, y: 494, width: 300, height: 330 });
-    expect(desktopPetWindowExpandedBounds({ x: 900, y: 900 }, { x: 20, y: 30, width: 400, height: 300 }, true))
-      .toEqual({ x: 20, y: 30, width: 400, height: 300 });
+
+  it("keeps only the fixed float size and no expanded preset", () => {
+    expect("desktopPetWindowExpandedBounds" in petWindowBounds).toBe(false);
+    expect("PET_WINDOW_EXPANDED_WIDTH" in petWindowBounds).toBe(false);
+    expect("PET_WINDOW_EXPANDED_HEIGHT" in petWindowBounds).toBe(false);
+  });
+
+  it("shrinks and clamps the fixed float to small work areas", () => {
+    const area = { x: 20, y: 30, width: 400, height: 300 };
+    expect(defaultPetWindowBounds(area)).toEqual({ x: 102, y: 30, width: 300, height: 300 });
+    expect(clampPetWindowBounds({ x: 900, y: 900 }, area))
+      .toEqual({ x: 120, y: 30, width: 300, height: 300 });
+    expect(clampPetWindowBounds({ x: 900, y: 900 }, { x: 20, y: 30, width: 250, height: 200 }))
+      .toEqual({ x: 20, y: 30, width: 250, height: 200 });
   });
 
   it("clamps persisted coordinates back onto the selected display", () => {

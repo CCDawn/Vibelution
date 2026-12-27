@@ -20,7 +20,8 @@ describe("LauncherShell taskbar identity contract", () => {
     expect(launcherLanguageSource).not.toContain("fetchPublicConfig");
     expect(launcherShellSource).toContain("useLauncherLanguage()");
     expect(launcherShellSource).toContain("onLauncherNavigate");
-    expect(launcherShellSource.match(/updateNeedsCheck=\{updateNeedsCheck\}/g)).toHaveLength(2);
+    expect(launcherShellSource.match(/updateInProgress=\{updateInProgress\}/g)).toHaveLength(2);
+    expect(launcherShellSource).not.toContain("updateNeedsCheck");
     expect(launcherRouteSource).toContain("useLauncherLanguage()");
   });
 });

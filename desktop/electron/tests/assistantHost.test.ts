@@ -526,7 +526,7 @@ describe("AssistantHost", () => {
     const request = { operation: "send" as const, message: "arriving user", requestId: "original-lifecycle-message" };
     const contents = { mainFrame: { url: LAUNCHER_ASSISTANT_URL }, isDestroyed: () => false };
     const sent = invokeAssistant({ sender: contents, senderFrame: contents.mainFrame }, request,
-      { contents, host, setExpanded: vi.fn(), hide: vi.fn() });
+      { contents, host, hide: vi.fn() });
     await Promise.resolve();
     expect(() => admission.commit()).toThrow("ASSISTANT_LIFECYCLE_BUSY");
     expect(fetchImpl.mock.calls.filter(call => String(call[0]).endsWith("/messages"))).toHaveLength(0);
@@ -548,7 +548,7 @@ describe("AssistantHost", () => {
     const contents = { mainFrame: { url: LAUNCHER_ASSISTANT_URL }, isDestroyed: () => false };
     await expect(invokeAssistant({ sender: contents, senderFrame: contents.mainFrame },
       { operation: "send", message: "new draft", requestId: "after-commit" },
-      { contents, host, setExpanded: vi.fn(), hide: vi.fn() })).rejects.toThrow("ASSISTANT_LIFECYCLE_CLOSING");
+      { contents, host, hide: vi.fn() })).rejects.toThrow("ASSISTANT_LIFECYCLE_CLOSING");
     expect(fetchImpl.mock.calls.length).toBe(before);
     admission.release();
     await host.stop();
@@ -798,7 +798,7 @@ describe("AssistantHost", () => {
   it("passes team reads through the same owned-frame bridge gate", async () => {
     const contents = { mainFrame: { url: LAUNCHER_ASSISTANT_URL }, isDestroyed: () => false };
     const owner = { contents, host: { start: vi.fn().mockResolvedValue(undefined), request: vi.fn().mockResolvedValue({ teamRuns: [] }) },
-      setExpanded: vi.fn(), hide: vi.fn() };
+      hide: vi.fn() };
     const request = { operation: "teamRuns", cursor: "bounded" };
     await expect(invokeAssistant({ sender: contents, senderFrame: contents.mainFrame }, request, owner)).resolves.toEqual({ teamRuns: [] });
     expect(owner.host.request).toHaveBeenCalledExactlyOnceWith(request);
@@ -1266,7 +1266,7 @@ describe("AssistantHost", () => {
       pending: { id: "p", action: "click", targetLabel: "Button", text: null } };
     const idle = { available: true, status: "idle", message: "", grantId: null, window: null, pending: null };
     const frame = { url: LAUNCHER_ASSISTANT_URL }, contents = { mainFrame: frame, isDestroyed: () => false };
-    const owner = { contents, host, hide: () => {}, setExpanded: () => undefined };
+    const owner = { contents, host, hide: () => {} };
     const event = { sender: contents, senderFrame: frame };
     const queued = invokeAssistant(event, { operation: "computerGrant", selectionId: "sel", allowVision: true }, owner);
     fetchImpl.mockResolvedValueOnce(Response.json(state));
@@ -2215,7 +2215,7 @@ describe("AssistantHost", () => {
     const { host, inputs, fetchImpl } = fixture({ noReadyFirst: true, graceful: true });
     const frame = { url: LAUNCHER_ASSISTANT_URL };
     const contents = { mainFrame: frame, isDestroyed: () => false };
-    const owner = { contents, host, setExpanded: vi.fn(), hide: vi.fn() };
+    const owner = { contents, host, hide: vi.fn() };
     const event = { sender: contents, senderFrame: frame };
     let readFailure = "";
     const read = invokeAssistant(event, { operation: "status" }, owner)

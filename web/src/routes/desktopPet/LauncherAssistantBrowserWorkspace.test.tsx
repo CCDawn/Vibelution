@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { browserState, safeBrowserUrl } from "../../api/launcherAssistantBrowser";
+import { LAUNCHER_DIALOGUE_REQUEST_EVENT } from "../../app/launcherNavigationModel";
 import { LauncherAssistantBrowserWorkspace } from "./LauncherAssistantBrowserWorkspace";
 import type { LauncherControlContinuation } from "./useLauncherControlContinuation";
 const control = vi.hoisted(() => ({ capture: vi.fn(), complete: vi.fn(), cancel: vi.fn() }));
@@ -183,6 +184,40 @@ describe("Launcher browser workspace", () => {
     await act(async () => show?.());
     expect(host.querySelector('button[aria-label="打开网页"]')).toBeNull();
     expect(host.querySelector('[data-vui="split-workspace"]')?.className).not.toContain('[&>[data-vui=split-main]]:!hidden');
+  });
+  it.each([1000, 600])("leaves the browser and full view on an explicit dialogue request at %spx", async width => {
+    window.innerWidth = width;
+    await render(false);
+    const draft = host.querySelector<HTMLInputElement>('input[aria-label="对话草稿"]')!;
+    draft.value = "保留未发送草稿";
+    await act(async () => button("打开网页").click());
+    const address = host.querySelector<HTMLInputElement>('input[aria-label="网页地址"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setter.call(address, "https://example.com/draft"); address.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => button("展开网页").click());
+    expect(button("回到对话")).toBeTruthy();
+    await act(async () => { window.dispatchEvent(new Event(LAUNCHER_DIALOGUE_REQUEST_EVENT)); });
+    expect(button("打开网页")).toBeTruthy();
+    expect(button("展开网页")).toBeTruthy();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="对话草稿"]')).toBe(draft);
+    expect(draft.value).toBe("保留未发送草稿");
+    expect(invoke.mock.calls.some(([payload]) => payload.operation === "close")).toBe(false);
+    await act(async () => button("打开网页").click());
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="网页地址"]')).toBe(address);
+    expect(address.value).toBe("https://example.com/draft");
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="对话草稿"]')).toBe(draft);
+  });
+  it("collapses into chat when an explicit dialogue route replaces browser reveal", async () => {
+    await render(true);
+    const draft = host.querySelector<HTMLInputElement>('input[aria-label="对话草稿"]')!;
+    draft.value = "路由切换保留";
+    await act(async () => button("展开网页").click());
+    await render(false);
+    expect(button("打开网页")).toBeTruthy();
+    expect(button("展开网页")).toBeTruthy();
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="对话草稿"]')).toBe(draft);
+    expect(draft.value).toBe("路由切换保留");
+    expect(invoke.mock.calls.some(([payload]) => payload.operation === "close")).toBe(false);
   });
   it("keeps valid bounds when the host document is occluded", async () => {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");

@@ -17,7 +17,7 @@ import { createLauncherApprovalTarget, type LauncherApprovalTarget } from "../la
 
 const PAGE_SIZE=10;
 type Props={lang?:"zh"|"en";routePath?:string;children?:ReactNode;onReview?:(task:AssistantTask)=>void;onApproval?:(task:AssistantDispatchTask,target:LauncherApprovalTarget)=>void;onOpenConversation?:()=>void};
-type TaskFocus = { identity: string; id: string | null; action: "open" | "cleanup"; prior: HTMLElement | null };
+type TaskFocus = { identity: string; id: string | null; prior: HTMLElement | null };
 
 /** One Launcher owner for identity-scoped reads, selection and guarded cleanup.
  * Desktop/mobile navigation share this provider; native stores remain authoritative. */
@@ -207,7 +207,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
   const cleanable = tasks.filter(task => taskCleanupTargets(task).length > 0);
   const cleanCompleted = () => {
     if (!reading) return;
-    cleanupFocus.current = { identity, id: null, action: "cleanup", prior: document.activeElement instanceof HTMLElement ? document.activeElement : null };
+    cleanupFocus.current = { identity, id: null, prior: document.activeElement instanceof HTMLElement ? document.activeElement : null };
     void cleanup.open(async signal => {
       const assertCurrent = () => {
         signal.throwIfAborted();
@@ -254,7 +254,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
  const selected=identityConfirmed && selection?.identity===identity ? tasks.find(task=>task.id===selection.id) : undefined;
  const openTask=(task:AssistantTask,trigger?:HTMLElement)=>{
   if(!activeView.current.mounted || !activeView.current.canAct || activeView.current.identity!==identity)return;
-  returnFocus.current={identity,id:task.id,action:"open",prior:trigger??null};setSelection({id:task.id,identity});
+  returnFocus.current={identity,id:task.id,prior:trigger??null};setSelection({id:task.id,identity});
  };
  const closeTask=()=>setSelection(null);
  const review=(task:AssistantTask)=>{
@@ -268,7 +268,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
   setReviewRequest(null);closeTask();onApproval?.(task,target);onOpenConversation?.();
  };
  const remove=(task:AssistantTask)=>{if(reading&&!cleanup.busy){
-  cleanupFocus.current={identity,id:task.id,action:"cleanup",prior:document.activeElement instanceof HTMLElement?document.activeElement:null};
+  cleanupFocus.current={identity,id:task.id,prior:document.activeElement instanceof HTMLElement?document.activeElement:null};
   closeTask();void cleanup.open([task]);}};
  const restoreFocus=(event:Event,anchor:TaskFocus|null)=>{
   event.preventDefault();
@@ -278,12 +278,11 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
     ||document.visibilityState==="hidden"||document.querySelector('[role="dialog"][data-state="open"]'))return;
    const visible=(node:HTMLElement|null|undefined):node is HTMLElement=>Boolean(node&&node!==document.body&&node!==document.documentElement&&node.isConnected&&node.getClientRects().length
     &&!node.closest('[hidden],[inert],[aria-hidden="true"]')&&!(node instanceof HTMLButtonElement&&node.disabled));
-   const rows=Array.from(document.querySelectorAll<HTMLElement>('[data-assistant-task-id]')).filter(row=>row.dataset.assistantTaskId===anchor.id);
-   const currentButtons=rows.map(row=>row.querySelector<HTMLElement>(anchor.action==="cleanup"?'[data-assistant-task-cleanup]':'[data-assistant-task-open]'));
-   const otherButtons=rows.map(row=>row.querySelector<HTMLElement>('[data-assistant-task-open]'));
+   const rows=anchor.id?Array.from(document.querySelectorAll<HTMLElement>('[data-assistant-task-id]')).filter(row=>row.dataset.assistantTaskId===anchor.id):[];
+   const rowTargets=rows.flatMap(row=>[row.querySelector<HTMLElement>('[data-assistant-task-open]'),row]);
    const categories=Array.from(document.querySelectorAll<HTMLElement>('[data-assistant-task-cards] [role="tab"][aria-selected="true"]'));
    const navigation=Array.from(document.querySelectorAll<HTMLElement>('button[aria-label="打开功能导航"],button[aria-label="Open navigation"]'));
-   [...currentButtons,...otherButtons,...rows,anchor.prior,...categories,...navigation].find(visible)?.focus();
+   (anchor.id?[...rowTargets,anchor.prior,...categories,...navigation]:[anchor.prior,...categories,...navigation]).find(visible)?.focus();
   });
  };
  const context={identity,tasks,loading,unavailable,refreshing,teamUnavailable:teamSupported&&teamRuns.isError,
@@ -331,7 +330,7 @@ usePublishLauncherTaskNotices({...context,
   {selected?<LauncherAssistantTaskDetail key={JSON.stringify([identity,selected.id])} task={selected} lang={lang}
    actionsEnabled={reading} cleanupBusy={cleanup.busy} onClose={closeTask} onReview={review} onApproval={approve} onDelete={remove}
    onCloseAutoFocus={event=>restoreFocus(event,returnFocus.current)}/>:null}
-  <LauncherTaskCleanupDialog state={cleanup.state} lang={lang} onClose={cleanup.close} onRetry={()=>{void cleanup.retry();}}
+  <LauncherTaskCleanupDialog state={cleanup.state} lang={lang} onClose={cleanup.close} onConfirm={()=>{void cleanup.confirm();}} onRetry={()=>{void cleanup.retry();}}
    onCloseAutoFocus={event=>restoreFocus(event,cleanupFocus.current)}/>
  </LauncherTaskContext.Provider>;
 }

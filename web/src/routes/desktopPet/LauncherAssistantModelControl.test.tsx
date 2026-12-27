@@ -238,7 +238,7 @@ describe("Launcher model toolbar control", () => {
     expect(recentSection()).toBeUndefined();
   });
 
-  it("shows the enabled service count and keeps model settings reachable while switching is locked", async () => {
+  it("shows the enabled service count and keeps model connection reachable while switching is locked", async () => {
     const choices: LauncherAssistantModelChoice[] = [
       { ...CHOICES[0], providerLabel: "官方服务" },
       { ...CHOICES[1], modelId: "other", label: "其他模型", providerLabel: "备用服务" },
@@ -258,7 +258,7 @@ describe("Launcher model toolbar control", () => {
     expect(document.body.textContent).not.toContain("停用模型");
 
     const settings = [...document.querySelectorAll<HTMLButtonElement>("button")]
-      .find(row => row.textContent === "模型设置")!;
+      .find(row => row.textContent === "模型连接")!;
     expect(settings.disabled).toBe(false);
     await act(async () => settings.click());
     expect(onOpenSettings).toHaveBeenCalledOnce();
@@ -269,7 +269,7 @@ describe("Launcher model toolbar control", () => {
   it("omits the footer when no settings action is supplied", async () => {
     const { trigger } = await renderControl({ omitSettings: true });
     await act(async () => trigger.click());
-    expect(document.body.textContent).not.toContain("模型设置");
+    expect(document.body.textContent).not.toContain("模型连接");
     expect(document.body.textContent).not.toContain("个服务已启用");
   });
 
@@ -366,12 +366,12 @@ describe("Launcher model toolbar control", () => {
     });
     await act(async () => trigger.click());
     expect(document.body.textContent).toContain("还没有启用的模型服务");
-    expect(document.body.textContent).toContain("在「模型设置」中启用至少一个服务并配置 API Key 后，这里会列出可用模型。");
+    expect(document.body.textContent).toContain("在「模型连接」中启用至少一个服务并配置 API Key 后，这里会列出可用模型。");
     expect(options()).toHaveLength(0);
     expect(searchInput()).toBeNull();
     expect(document.body.textContent).toContain("未启用服务");
     const settings = [...document.querySelectorAll<HTMLButtonElement>("button")]
-      .find(row => row.textContent === "模型设置")!;
+      .find(row => row.textContent === "模型连接")!;
     await act(async () => settings.click());
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
@@ -402,7 +402,7 @@ describe("Launcher model toolbar control", () => {
       choices: [], modelId: "", modelDisplay: "未绑定模型",
     });
     const setup = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(node => node.textContent?.trim() === "配置模型服务");
+      .find(node => node.textContent?.trim() === "模型连接");
     expect(setup).toBeTruthy();
     expect(setup?.closest("[data-launcher-assistant-model-control]")).toBe(container.firstElementChild);
     expect(container.querySelector('[role="option"]')).toBeNull();
@@ -419,7 +419,7 @@ describe("Launcher model toolbar control", () => {
       choices: [CHOICES[2]!], modelId: "unavailable", modelDisplay: "缺少密钥", lang: "en",
     });
     const setup = [...container.querySelectorAll<HTMLButtonElement>("button")]
-      .find(node => node.textContent?.trim() === "Configure model service");
+      .find(node => node.textContent?.trim() === "Model connection");
     expect(setup).toBeTruthy();
     expect(setup?.title).toBe("Open Model connection to add a usable service and bind the assistant");
     await act(async () => setup!.click());
@@ -428,21 +428,21 @@ describe("Launcher model toolbar control", () => {
 
   it("omits the setup entry for a ready binding or when no navigation callback exists", async () => {
     await renderControl();
-    expect([...container.querySelectorAll("button")].some(node => node.textContent?.trim() === "配置模型服务")).toBe(false);
+    expect([...container.querySelectorAll("button")].some(node => node.textContent?.trim() === "模型连接")).toBe(false);
     await unmountControl();
     await renderControl({ choices: [], modelId: "", modelDisplay: "未绑定模型", omitSettings: true });
-    expect([...container.querySelectorAll("button")].some(node => node.textContent?.trim() === "配置模型服务")).toBe(false);
+    expect([...container.querySelectorAll("button")].some(node => node.textContent?.trim() === "模型连接")).toBe(false);
   });
 
-  it("hides only the external setup entry when the route already owns it and keeps model settings reachable", async () => {
+  it("hides only the external setup entry when the route already owns it and keeps model connection reachable", async () => {
     const { trigger, onOpenSettings } = await renderControl({
       choices: [], modelId: "", modelDisplay: "未绑定模型", showSetupAction: false,
     });
     expect([...container.querySelectorAll("button")]
-      .some(node => node.textContent?.trim() === "配置模型服务")).toBe(false);
+      .some(node => node.textContent?.trim() === "模型连接")).toBe(false);
     await act(async () => trigger.click());
     const settings = [...document.querySelectorAll<HTMLButtonElement>("button")]
-      .find(row => row.textContent === "模型设置");
+      .find(row => row.textContent === "模型连接");
     expect(settings).toBeTruthy();
     await act(async () => settings!.click());
     expect(onOpenSettings).toHaveBeenCalledOnce();

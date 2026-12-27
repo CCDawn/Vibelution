@@ -25,6 +25,22 @@ function preparationOwnedByAnotherRefresh(prepared: unknown): boolean {
 }
 
 type UpdateWork = ActiveWorkStatus & { scopes?: { workbench: number | null; branches: number | null; assistant: number | null } };
+// Categorize only the bounded sample. Never expose titles, ids or paths to the renderer.
+function updateTaskGroups(work: UpdateWork) {
+  const counts = { conversations: 0, collections: 0, formal: 0, evolution: 0 };
+  if (work.state !== "active") return counts;
+  for (const item of (work.items ?? []).slice(0, Math.min(8, work.count ?? 8))) {
+    switch (item.kind) {
+      case "chat_turn": case "chat_room_round": counts.conversations++; break;
+      case "source_collection_run": counts.collections++; break;
+      case "formal_run": counts.formal++; break;
+      case "supervised_worktree_evolution_run": case "self_evolution_run":
+      case "supervised_evolution_run": counts.evolution++; break;
+    }
+  }
+  return counts;
+}
+
 export type UpdateReview = { work: string; head: string };
 
 // Compare the observed identities without sending run/session ids to the renderer.
@@ -209,6 +225,7 @@ export function projectLauncherUpdateFreshness(input: {
     updateAvailable: nativeUpdate || buildsDiffer || (hasBuildSnapshot && availableBuildState === "not_built"),
     activeWorkState: input.activeWork.state,
     activeWorkScopes: input.activeWork.scopes,
+    activeWorkGroups: updateTaskGroups(input.activeWork),
     activeWorkKey: updateWorkKey(input.activeWork),
     activeWorkCount: input.activeWork.count ?? input.activeWork.items?.length ?? 0,
     updateInProgress: input.updating,

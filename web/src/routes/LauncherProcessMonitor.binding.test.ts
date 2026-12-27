@@ -130,7 +130,7 @@ describe("process monitor auto-bind", () => {
     const active = instance({
       id: "main", kind: "main", current: true, alive: true,
       pids: { backend: 12, window: 34, manager: 0 },
-      runtime: { ...main.runtime, lifecycleState: "running", backend: { ...main.runtime.backend, alive: true, listening: true, pid: 12 }, window: { ...main.runtime.window, open: true, pid: 34 } },
+      runtime: { ...main.runtime, lifecycleState: "running", backend: { ...main.runtime.backend, alive: true, healthy: true, listening: true, pid: 12 }, window: { ...main.runtime.window, open: true, pid: 34 } },
     });
     const [row] = buildAllInstanceMonitorRows([active], { isZh: true });
     expect(row.status).toBe("正常运行");

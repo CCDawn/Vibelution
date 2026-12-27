@@ -21,7 +21,7 @@ function setup() {
   const mainFrame = { url: LAUNCHER_ASSISTANT_URL };
   const contents = { mainFrame, isDestroyed: () => false };
   const owner = { contents, host: { start: vi.fn(async () => ({})), request: vi.fn(async (_payload: unknown) => ({ accepted: true })) },
-    hide: vi.fn(), setExpanded: vi.fn((expanded: boolean) => ({ expanded })), openLauncher: vi.fn(async () => ({ opened: true })),
+    hide: vi.fn(), openLauncher: vi.fn(async () => ({ opened: true })),
     openLauncherConversation: vi.fn(async () => ({ opened: true })),
     openLauncherProjects: vi.fn(async () => ({ opened: true })),
     openLauncherModelConnection: vi.fn(async () => ({ opened: true })) };
@@ -316,11 +316,15 @@ describe("Launcher assistant private bridge", () => {
     expect(owner.host.start).not.toHaveBeenCalled();
     expect(owner.host.request).not.toHaveBeenCalled();
   });
-  it("hides or resizes without changing native owner lifecycle", async () => {
+  it("hides without changing native owner lifecycle and rejects the retired expand verb", async () => {
     const { owner, event } = setup();
     expect(await invokeAssistant(event, { operation: "hide" }, owner)).toEqual({ hidden: true });
-    expect(await invokeAssistant(event, { operation: "setExpanded", expanded: true }, owner)).toEqual({ expanded: true });
+    expect(owner.hide).toHaveBeenCalledExactlyOnceWith();
+    await expect(invokeAssistant(event, { operation: "setExpanded", expanded: true }, owner))
+      .rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    expect(ASSISTANT_BRIDGE_OPERATIONS).not.toContain("setExpanded");
     expect(owner.host.start).not.toHaveBeenCalled();
+    expect(owner.host.request).not.toHaveBeenCalled();
     await expect(invokeAssistant(event, { operation: "hide", path: "private" }, owner)).rejects.toThrow("REQUEST_INVALID");
     await expect(invokeAssistant(event, { operation: "shutdown" }, owner)).rejects.toThrow("REQUEST_INVALID");
   });
@@ -387,7 +391,7 @@ describe("Workbench main window sender admission", () => {
     const workbenchFrame = { url: "http://127.0.0.1:8642/launcher-assistant" };
     const workbenchContents = { mainFrame: workbenchFrame, isDestroyed: () => false };
     const owner = { contents, host: { start: vi.fn(async () => ({})), request: vi.fn(async (_payload: unknown) => ({ accepted: true })) },
-      hide: vi.fn(), setExpanded: vi.fn((expanded: boolean) => ({ expanded })),
+      hide: vi.fn(),
       // Mirrors the main-held WeakSet registry: exact identity, nothing else.
       isWorkbenchSender: (sender: unknown) => sender === workbenchContents };
     return { owner, workbenchContents, event: { sender: workbenchContents as unknown, senderFrame: workbenchFrame as { url: string } | null } };
@@ -421,7 +425,7 @@ describe("Workbench main window sender admission", () => {
     const mainFrame = { url: LAUNCHER_ASSISTANT_URL };
     const contents = { mainFrame, isDestroyed: () => false };
     const owner = { contents, host: { start: vi.fn(async () => ({})), request: vi.fn(async () => ({})) },
-      hide: vi.fn(), setExpanded: vi.fn() };
+      hide: vi.fn() };
     const workbenchFrame = { url: "http://127.0.0.1:8642/launcher-assistant" };
     const workbenchContents = { mainFrame: workbenchFrame, isDestroyed: () => false };
     await expect(invokeAssistant({ sender: workbenchContents, senderFrame: workbenchFrame }, { operation: "status" }, owner))
@@ -439,7 +443,7 @@ describe("Launcher control window sender admission", () => {
     const controlFrame = { url: "vibelution-launcher://launcher/launcher" };
     const controlContents = { mainFrame: controlFrame, isDestroyed: () => false };
     const owner = { contents, host: { start: vi.fn(async () => ({})), request: vi.fn(async (_payload: unknown) => ({ accepted: true })) },
-      hide: vi.fn(), setExpanded: vi.fn((expanded: boolean) => ({ expanded })),
+      hide: vi.fn(),
       // Mirrors the main-held WeakSet registry: exact identity, nothing else.
       isLauncherControlSender: (sender: unknown) => sender === controlContents };
     return { owner, controlContents, event: { sender: controlContents as unknown, senderFrame: controlFrame as { url: string } | null } };

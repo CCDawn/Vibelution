@@ -45,9 +45,9 @@ function assistantInvocationHarness(role: "workbench" | "launcher" | "pet", opti
   const host = { start: vi.fn(async () => undefined), request: vi.fn(async () => ({ accepted: true })) };
   const float = {
     invoke: vi.fn((incoming: typeof event, payload: unknown) => invokeAssistant(incoming, payload, {
-      host, contents: sender, hide: () => undefined, setExpanded: () => undefined,
+      host, contents: sender, hide: () => undefined,
     })),
-    hideFloat: vi.fn(), setFloatExpanded: vi.fn(),
+    hideFloat: vi.fn(),
   };
   let handler!: (incoming: typeof event, payload: unknown) => Promise<unknown>;
   runInNewContext(compiled, {

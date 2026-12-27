@@ -127,6 +127,8 @@ export type UseAppI18nOptions = {
 
 const EMPTY_TABLE: DictionaryLangTable = {};
 
+export type DictionaryLoadState = "loading" | "ready" | "error";
+
 export function useAppI18n(options?: UseAppI18nOptions) {
   const domains = useMemo(
     () => normalizeDictionaryDomains(options?.domains),
@@ -199,6 +201,16 @@ export function useAppI18n(options?: UseAppI18nOptions) {
     return key ? t(key) : source.replaceAll("_", " ");
   }, [t]);
 
+  const dictionaryLoadState: DictionaryLoadState = dictionaryQuery.data
+    ? "ready"
+    : dictionaryQuery.isError && !dictionaryQuery.isFetching
+      ? "error"
+      : "loading";
+  const retryDictionary = useCallback(
+    () => dictionaryQuery.refetch(),
+    [dictionaryQuery.refetch],
+  );
+
   return {
     lang,
     t,
@@ -211,6 +223,8 @@ export function useAppI18n(options?: UseAppI18nOptions) {
     proposalActionLabel,
     sourceKindLabel,
     dictionaryDomains: domains,
-    dictionaryReady: Boolean(dictionaryQuery.data),
+    dictionaryLoadState,
+    dictionaryReady: dictionaryLoadState === "ready",
+    retryDictionary,
   };
 }

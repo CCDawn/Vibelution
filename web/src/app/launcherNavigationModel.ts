@@ -12,3 +12,10 @@ export function launcherAssistantPanelLabel(panel: LauncherAssistantPanel, lang:
 export function launcherAssistantPanelPath(panel: LauncherAssistantPanel): string {
   return panel === "dialogue" ? "/launcher/assistant" : `/launcher/assistant?panel=${panel}`;
 }
+
+export const LAUNCHER_DIALOGUE_REQUEST_EVENT = "vibelution:launcher-dialogue-request";
+
+/** Ask the mounted assistant workspace to leave the web pane, including on a same-route link click. */
+export function requestLauncherDialogue() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(LAUNCHER_DIALOGUE_REQUEST_EVENT));
+}
