@@ -27,8 +27,9 @@ it("requires another decision if the work count changed during confirmation", as
   document.body.appendChild(host);
   const root = createRoot(host);
   let workbench = 0;
+  let research = 0;
   vi.mocked(getLauncherFreshness).mockImplementation(async () => (
-    { activeWorkScopes: { workbench, branches: 7, assistant: 1 } } as Awaited<ReturnType<typeof getLauncherFreshness>>
+    { activeWorkGroups: { research }, activeWorkScopes: { workbench, branches: 7, assistant: 1 } } as Awaited<ReturnType<typeof getLauncherFreshness>>
   ));
   const confirm = vi.fn();
   const click = async () => {
@@ -46,6 +47,10 @@ it("requires another decision if the work count changed during confirmation", as
     expect(document.body.textContent).toContain("2 项任务在运行");
     expect(document.body.textContent).toContain("尚未重启");
     expect(confirm).not.toHaveBeenCalled();
+    research = 1;
+    await click();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("科研轮次正在执行或收尾");
     await click();
     expect(confirm).toHaveBeenCalledOnce();
   } finally {

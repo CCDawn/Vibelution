@@ -96,6 +96,12 @@ def resolve_research_ledger_database_path(
         if config is not None
         else research_r3_runtime.load_research_r3_runtime_config()
     )
+    team_component = safe_storage_component(normalized_team, fallback="team")
+    return research_teams_root(selected) / team_component / "research_r3" / "ledger.sqlite3"
+
+
+def research_teams_root(selected: Any) -> Path:
+    """Resolve the same team namespace for workflow and lifecycle reads."""
     project_root = Path(research_r3_runtime.PROJECT_ROOT).resolve()
     raw_data_dir = str(getattr(selected, "data_dir", "") or "").strip()
     if raw_data_dir:
@@ -105,8 +111,7 @@ def resolve_research_ledger_database_path(
         data_base = data_base.resolve(strict=False)
     else:
         data_base = formal_workspace_path(project_root).resolve(strict=False)
-    team_component = safe_storage_component(normalized_team, fallback="team")
-    return data_base / "teams" / team_component / "research_r3" / "ledger.sqlite3"
+    return data_base / "teams"
 
 
 def resolve_r4_enabled(team_id: str, research_r4: Any | None) -> bool:
@@ -294,18 +299,18 @@ def _read_automation(
     }
 
 
-def _open_readonly_snapshot(path: Path) -> sqlite3.Connection:
+def _open_readonly_snapshot(path: Path, *, timeout: float = _BUSY_TIMEOUT_SECONDS) -> sqlite3.Connection:
     uri_path = quote(path.resolve().as_posix(), safe="/:")
     connection = sqlite3.connect(
         f"file:{uri_path}?mode=ro",
         uri=True,
-        timeout=_BUSY_TIMEOUT_SECONDS,
+        timeout=timeout,
         isolation_level=None,
     )
     connection.row_factory = sqlite3.Row
     try:
         connection.execute(
-            f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_SECONDS * 1000)}"
+            f"PRAGMA busy_timeout={int(timeout * 1000)}"
         )
         connection.execute("PRAGMA query_only=ON")
     except BaseException:

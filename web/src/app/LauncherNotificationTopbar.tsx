@@ -70,7 +70,7 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
   const taskProgress = notices.find(notice => notice.kind === "task-progress" && notice.tone === "warning");
   const heading = zh ? "运行提醒" : "Runtime notices";
   const project = notices.find(notice => notice.kind === "project-connection");
-  const label = project?.title ?? (connection ? (zh ? "刷新没成功" : "Refresh failed")
+  const label = project?.title ?? (connection ? (zh ? "助理状态未更新" : "Assistant status unavailable")
     : taskProgress ? taskProgress.title
     : warning ? (zh ? "有异常" : "Attention needed")
       : notices.length ? heading : (zh ? "暂无异常" : "No issues reported"));

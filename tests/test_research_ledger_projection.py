@@ -1006,3 +1006,87 @@ def test_automation_rejects_invalid_values_without_echoing_text(env):
     assert response.status_code == 200, response.text
     assert response.json().get("automation") is None
     assert "SECRET_AUTOMATION_STAGE" not in response.text
+
+
+def test_research_lifecycle_guard_counts_each_round_once_across_surfaces(env, monkeypatch):
+    from core.launcher import service as launcher
+    from core.runtime_manager import daemon, work_run_store
+    from core.web.services import runtime_service
+
+    monkeypatch.setattr(work_run_store, "WORK_RUNS_DIR", env.tmp_path / "runs")
+    ledger = _ledger(env)
+    project = _create_project(ledger, env.team_id, title="private project")
+    rid = _create_round(ledger, env.team_id, project, title="private round")
+    eid = _propose_experiment(ledger, env.team_id, rid, title="private experiment")
+
+    def active():
+        return launcher.get_launcher_active_work_status()["lifecycleProof"]["activeWorkRuns"]
+
+    assert "research_round" not in active()["kinds"]
+    ledger.approve_experiment(team_id=env.team_id, experiment_id=eid, actor=LEAD,
+                              idempotency_key=_key("approve"), expected_revision=1)
+    ledger.start_round(team_id=env.team_id, round_id=rid, actor=EXECUTOR,
+                       idempotency_key=_key("start"), expected_revision=2)
+    ledger.start_experiment(team_id=env.team_id, experiment_id=eid, actor=EXECUTOR,
+                            idempotency_key=_key("execute"), expected_revision=2)
+    before = env.db_path.read_bytes()
+    result = active()
+    assert result["kinds"] == ["research_round"]
+    assert result["count"] == 1
+    assert all(secret not in json.dumps(result) for secret in (rid, eid, env.team_id, "private"))
+    for rows in (runtime_service._restart_guard_active_work_runs(),
+                 daemon._runtime_manager_active_work_runs(), launcher.launcher_active_work_runs()):
+        assert [row["runId"] for row in rows if row["kind"] == "research_round"] == [result["items"][0]["runId"]]
+    assert env.db_path.read_bytes() == before
+    with sqlite3.connect(env.db_path) as db:
+        db.execute("UPDATE research_rounds SET status='reviewing'")
+        db.execute("UPDATE experiment_specs SET status='awaiting_review'")
+    assert active()["count"] == 1
+    with sqlite3.connect(env.db_path) as db:
+        db.execute("UPDATE research_rounds SET status='completed'")
+        db.execute("UPDATE experiment_specs SET status='accepted'")
+    assert active()["count"] == 0
+
+
+def test_research_lifecycle_guard_missing_vs_unreadable(env):
+    from core.launcher.service import get_launcher_active_work_status
+
+    def kinds():
+        return get_launcher_active_work_status()["lifecycleProof"]["activeWorkRuns"]["kinds"]
+
+    assert "research_unavailable" not in kinds()
+    assert not env.db_path.parent.exists()
+    env.db_path.parent.mkdir(parents=True)
+    env.db_path.write_bytes(b"not a ledger")
+    assert "research_unavailable" in kinds()
+    assert env.db_path.read_bytes() == b"not a ledger"
+
+
+def test_guard_does_not_depend_on_ledger_ui_paging_or_worker_registration(env, monkeypatch):
+    from core.runtime_manager.research_work import research_activity
+
+    ledger = _ledger(env)
+    project = _create_project(ledger, env.team_id, title="Local guard")
+    rid = _create_round(ledger, env.team_id, project, title="Local batch")
+    eid = _propose_experiment(ledger, env.team_id, rid, title="Local experiment")
+    monkeypatch.setattr(research_ledger_projection, "MAX_PROJECTS", 0)
+    batch = env.db_path.with_name("batch.sqlite3")
+    with sqlite3.connect(batch) as db:
+        db.execute("CREATE TABLE research_batch_jobs(team_id TEXT, experiment_id TEXT, status TEXT)")
+        db.execute("INSERT INTO research_batch_jobs VALUES(?,?,'running')", (env.team_id, eid))
+    assert [item["kind"] for item in research_activity()] == ["research_round"]
+    with sqlite3.connect(batch) as db:
+        db.execute("UPDATE research_batch_jobs SET status='succeeded'")
+    assert research_activity() == []
+    with sqlite3.connect(env.db_path) as db:
+        db.execute("UPDATE experiment_specs SET status='running'")
+    assert [item["kind"] for item in research_activity()] == ["research_round"]
+
+
+def test_research_guard_configured_worker_does_not_claim_idle_when_ledger_missing(env):
+    from core.runtime_manager.research_work import research_activity
+
+    env.config.enabled = True
+    env.config.team_ids = [env.team_id]
+    assert [item["kind"] for item in research_activity()] == ["research_unavailable"]
+    assert not env.db_path.exists()

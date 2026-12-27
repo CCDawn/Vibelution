@@ -1745,3 +1745,14 @@ describe("codeFreshnessCardOverride", () => {
     expect(codeFreshnessCardOverride(null)).toBeNull();
   });
 });
+
+it("counts active research alongside chats and links to the team board without leaking ids", () => {
+  const result = deriveActiveWorkIndicator({ workRuns: { active: {}, activeItems: {
+    research_round: [{ status: "running", runId: "internal-round" }],
+    chat_turn: [{ status: "running", runId: "chat" }],
+  } } });
+  expect(result?.count).toBe(2);
+  expect(result?.items).toContainEqual(expect.objectContaining({
+    label: "科研轮次", href: "/teams", detail: expect.not.stringContaining("internal-round"),
+  }));
+});

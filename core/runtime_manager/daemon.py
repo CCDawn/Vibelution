@@ -407,7 +407,7 @@ def _resolve_backend_freshness_for_open() -> dict[str, Any]:
 
 
 def _runtime_manager_active_work_runs() -> list[dict[str, str]]:
-    """Return active work that a lifecycle stop interrupts and settles."""
+    """Include independent research for deferred stops, without taking ownership."""
 
     items: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
@@ -454,7 +454,8 @@ def _runtime_manager_active_work_runs() -> list[dict[str, str]]:
     from .formal_review_work import summary as formal_review_summary
     for payload in formal_review_summary()["activeItems"]:
         _append_active_work_run(items, seen, kind="formal_review", payload=payload)
-    return items
+    from .research_work import research_activity
+    return research_activity() + items
 
 
 def _persistent_active_work_run_snapshots() -> list[dict[str, Any]]:

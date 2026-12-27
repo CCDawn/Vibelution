@@ -27,13 +27,14 @@ function preparationOwnedByAnotherRefresh(prepared: unknown): boolean {
 type UpdateWork = ActiveWorkStatus & { scopes?: { workbench: number | null; branches: number | null; assistant: number | null } };
 // Categorize only the bounded sample. Never expose titles, ids or paths to the renderer.
 function updateTaskGroups(work: UpdateWork) {
-  const counts = { conversations: 0, collections: 0, formal: 0, evolution: 0 };
+  const counts = { conversations: 0, collections: 0, formal: 0, evolution: 0, research: 0 };
   if (work.state !== "active") return counts;
   for (const item of (work.items ?? []).slice(0, Math.min(8, work.count ?? 8))) {
     switch (item.kind) {
       case "chat_turn": case "chat_room_round": counts.conversations++; break;
       case "source_collection_run": counts.collections++; break;
       case "formal_run": counts.formal++; break;
+      case "research_round": counts.research++; break;
       case "supervised_worktree_evolution_run": case "self_evolution_run":
       case "supervised_evolution_run": counts.evolution++; break;
     }
@@ -48,7 +49,7 @@ export function updateWorkKey(status: UpdateWork): string {
   const s = status.scopes;
   const ids = (status.items ?? []).map(item => JSON.stringify([item.kind, item.runId, item.sessionId, item.taskId])).sort();
   return createHash("sha256").update(JSON.stringify([status.state, status.count ?? ids.length,
-    s?.workbench, s?.branches, s?.assistant, ids])).digest("hex");
+    s?.workbench, s?.branches, s?.assistant, status.researchUnavailable, ids])).digest("hex");
 }
 
 // A window can use only its own most recent, completed review. The renderer
@@ -221,11 +222,13 @@ export function projectLauncherUpdateFreshness(input: {
     current: current === true ? true : current === false ? false : null,
     label: current === true ? "Launcher 已是最新" : current === false || shellStale ? "Launcher 落后本地代码" : "Launcher 版本未知",
     shellStale,
+    desktopKind: input.packaged ? "packaged" : "unpackaged",
     shellReason: input.packaged ? (shell?.reason ?? "inspection_failed") : raw.shellReason,
     updateAvailable: nativeUpdate || buildsDiffer || (hasBuildSnapshot && availableBuildState === "not_built"),
     activeWorkState: input.activeWork.state,
     activeWorkScopes: input.activeWork.scopes,
     activeWorkGroups: updateTaskGroups(input.activeWork),
+    researchUnavailable: input.activeWork.researchUnavailable === true,
     activeWorkKey: updateWorkKey(input.activeWork),
     activeWorkCount: input.activeWork.count ?? input.activeWork.items?.length ?? 0,
     updateInProgress: input.updating,

@@ -13,6 +13,7 @@ export type ActiveWorkStatus = {
   state: ActiveWorkProbeState;
   message: string;
   count?: number;
+  researchUnavailable?: boolean;
   items?: Record<string, unknown>[];
 };
 
@@ -225,6 +226,9 @@ export function activeWorkStatusFromLauncherStatus(payload: Record<string, unkno
   const activeWorkRuns = isRecord(lifecycleProof) && isRecord(lifecycleProof.activeWorkRuns)
     ? lifecycleProof.activeWorkRuns
     : {};
+  if (Array.isArray(activeWorkRuns.kinds) && activeWorkRuns.kinds.includes("research_unavailable")) {
+    return { state: "unknown", researchUnavailable: true, message: "Research status unavailable." };
+  }
   return {
     state: activeWorkCount > 0 ? "active" : "idle",
     message: activeWorkCount > 0 ? `${activeWorkCount} active work item(s) block lifecycle commands.` : "",

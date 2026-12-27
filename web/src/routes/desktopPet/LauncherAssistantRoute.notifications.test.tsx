@@ -283,8 +283,8 @@ describe("Launcher assistant hosted notifications", () => {
     expect(queryStatus("detail")).toEqual(["error"]);
     expect(queryStatus("task-cards")).toEqual(["error"]);
     expect(queryStatus("dispatches")).toEqual(["success"]);
-    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 1 项提醒");
-    expect(trigger().textContent?.trim()).toBe("刷新没成功");
+    expect(trigger().getAttribute("aria-label")).toContain("助理状态未更新, 1 项提醒");
+    expect(trigger().textContent?.trim()).toBe("助理状态未更新");
     await click(trigger());
     expect(panel().querySelectorAll("li")).toHaveLength(1);
     expect(panel().textContent).toContain("聊天和任务进度没刷新");
@@ -300,7 +300,7 @@ describe("Launcher assistant hosted notifications", () => {
     expect(operations()).not.toContain("decideDispatchApproval");
     expect(queryStatus("detail")).toEqual(["success"]);
     expect(queryStatus("task-cards")).toEqual(["error"]);
-    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 1 项提醒");
+    expect(trigger().getAttribute("aria-label")).toContain("助理状态未更新, 1 项提醒");
     expect(panel().querySelectorAll("li")).toHaveLength(1);
     expect(panel().textContent).toContain("暂时查不到任务进度");
     expect([...panel().querySelectorAll("dt")].map(item => item.textContent)).toEqual(["任务进度"]);
@@ -321,8 +321,8 @@ describe("Launcher assistant hosted notifications", () => {
     await act(async () => conversation!.onComposerChange("这份草稿仍要保留"));
     await failReads();
 
-    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 2 项提醒");
-    expect(trigger().textContent?.trim()).toBe("刷新没成功");
+    expect(trigger().getAttribute("aria-label")).toContain("助理状态未更新, 2 项提醒");
+    expect(trigger().textContent?.trim()).toBe("助理状态未更新");
     expect(body().querySelector('[data-vui="state-surface"][data-tone="error"]')).toBeNull();
     expect(body().querySelector('[data-testid="native-conversation"]')).toBe(originalConversation);
     expect(body().querySelector("textarea")).toBe(originalComposer);

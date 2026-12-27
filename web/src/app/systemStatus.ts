@@ -11,6 +11,7 @@ export type ActiveWorkKind =
   | "supervised"
   | "self"
   | "self_evolution_autonomous_loop"
+  | "research"
   | "formal_review"
   | "source_collection"
   | "chat"
@@ -102,6 +103,7 @@ type RuntimeWorkSnapshot = {
       supervised_evolution_run?: ActiveWorkRunSnapshot[] | null;
       supervised_worktree_evolution_run?: ActiveWorkRunSnapshot[] | null;
       source_collection_run?: ActiveWorkRunSnapshot[] | null;
+      research_round?: ActiveWorkRunSnapshot[] | null;
       formal_review?: ActiveWorkRunSnapshot[] | null;
     } | null;
   } | null;
@@ -496,6 +498,7 @@ export function deriveActiveWorkIndicator(
       runtime,
       lang,
     ),
+    ...activeWorkCandidatesFromItems("research", activeItems?.research_round, runtime, lang),
     ...activeWorkCandidatesFromItems("formal_review", activeItems?.formal_review, runtime, lang, active.formal_review),
     ...activeWorkCandidatesFromItems("source_collection", activeItems?.source_collection_run, runtime, lang, active.source_collection_run),
     ...activeWorkCandidatesFromItems("chat_room", activeItems?.chat_room_round, runtime, lang, active.chat_room_round),
@@ -746,7 +749,7 @@ function compactActiveWorkSummary(value: string, maxLength = 72): string {
   return `${normalized.slice(0, maxLength - 1).trimEnd()}…`;
 }
 
-const staleWorkLabelKeys: Record<ActiveWorkKind, ShellTranslationKey> = {
+const staleWorkLabelKeys: Record<Exclude<ActiveWorkKind, "research">, ShellTranslationKey> = {
   supervised: "activeWorkStale_supervised",
   self: "activeWorkStale_self",
   self_evolution_autonomous_loop: "activeWorkStale_self_evolution_autonomous_loop",
@@ -757,6 +760,7 @@ const staleWorkLabelKeys: Record<ActiveWorkKind, ShellTranslationKey> = {
 };
 
 function staleWorkKindLabel(kind: ActiveWorkKind, lang: "zh" | "en"): string {
+  if (kind === "research") return activeWorkKindLabel(kind, lang);
   return shellDictionary[lang][staleWorkLabelKeys[kind]];
 }
 
@@ -788,6 +792,7 @@ const activeWorkLabelKeys: Partial<Record<ActiveWorkKind, ShellTranslationKey>> 
 
 /** Kinds predating the shell-dictionary labels keep their inline copy. */
 const legacyActiveWorkLabels: Partial<Record<ActiveWorkKind, string>> = {
+  research: "科研轮次",
   supervised: "监督进化",
   self: "自进化",
   source_collection: "资料搜集",
@@ -796,6 +801,7 @@ const legacyActiveWorkLabels: Partial<Record<ActiveWorkKind, string>> = {
 };
 
 const legacyActiveWorkLabelsEn: Partial<Record<ActiveWorkKind, string>> = {
+  research: "Research round",
   supervised: "Supervised evolution",
   self: "Self evolution",
   source_collection: "Knowledge collection",
@@ -825,7 +831,7 @@ function activeWorkHref(kind: ActiveWorkKind, run: ActiveWorkRunSnapshot): strin
   }
   // Formal review is a team-workflow provider invocation; its bound session is
   // a hidden child session, so the stable entry surface is the teams board.
-  if (kind === "formal_review") {
+  if (kind === "formal_review" || kind === "research") {
     return "/teams";
   }
   if (kind === "chat") {
@@ -846,6 +852,9 @@ function activeWorkSummary(
   lang: "zh" | "en",
   options: { allowSharedRuntimeFallback?: boolean } = {},
 ): string {
+  if (kind === "research") {
+    return lang === "en" ? "Running or under review" : "执行或收尾中";
+  }
   if (kind === "supervised") {
     return firstTextValue(run, [
       "currentTask",

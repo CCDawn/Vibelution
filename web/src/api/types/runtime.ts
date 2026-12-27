@@ -1342,6 +1342,7 @@ export type LauncherFreshness = {
   headCommit?: string;
   diskHeadShort?: string;
   diskHeadCommit?: string;
+  desktopKind?: LauncherBuild["kind"];
   runningBuild?: LauncherBuild | null;
   availableBuild?: LauncherBuild | null;
   availableBuildState?: "ready" | "not_built" | "unknown";
@@ -1351,7 +1352,8 @@ export type LauncherFreshness = {
   activeWorkState?: "idle" | "active" | "unknown" | "unobservable";
   activeWorkCount?: number;
   activeWorkKey?: string;
-  activeWorkGroups?: { conversations: number; collections: number; formal: number; evolution: number };
+  researchUnavailable?: boolean;
+  activeWorkGroups?: { conversations: number; collections: number; formal: number; evolution: number; research?: number };
   activeWorkScopes?: { workbench: number | null; branches: number | null; assistant: number | null };
   releaseNotes?: {
     runningVersion?: string;

@@ -5151,7 +5151,7 @@ type UpdateWorkspace = ActiveWorkStatus & { workbench?: number; branches?: numbe
 
 function combineUpdateImpact(workspace: UpdateWorkspace, assistant: ActiveWorkStatus) {
   const result = combineAssistantActiveWork(workspace, assistant);
-  return { ...result, scopes: {
+  return { ...result, researchUnavailable: workspace.researchUnavailable, scopes: {
     workbench: workspace.workbench ?? null,
     branches: workspace.branches ?? null,
     assistant: assistant.state === "idle" ? 0 : assistant.state === "active" ? assistant.count ?? 1 : null,

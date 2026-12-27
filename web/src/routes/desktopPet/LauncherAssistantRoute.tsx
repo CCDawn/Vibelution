@@ -110,11 +110,11 @@ const COPY = {
     tooLong: "消息超出 64,000 字上限，请精简后再发送。",
     imageUnsupported: "当前模型不支持图片输入，请移除图片附件后再发送。",
     receipts: "任务状态暂不可用", checking: "正在连接个人助理…",
-    waitingBackend: "正在等待工作台后端启动…",
-    backendUnavailableTitle: "工作台后端暂未响应",
-    backendUnavailableHint: "自动等待已结束。请确认桌面应用仍在运行，然后重试。若需重启，请先等运行中的任务结束。",
-    hostUnavailableTitle: "个人助理后端不可用",
-    hostUnavailableHint: "自动恢复未成功。你可以重试连接，或确认后只重启个人助理进程；项目和其他正在运行的任务不会中断。",
+    waitingBackend: "正在连接个人助理…",
+    backendUnavailableTitle: "个人助理连接超时",
+    backendUnavailableHint: "自动等待已结束。请确认桌面应用仍在运行，然后重试。",
+    hostUnavailableTitle: "个人助理暂时无法连接",
+    hostUnavailableHint: "自动恢复未成功。可以重试，或只重启个人助理进程。其他项目会继续运行。",
     restartAssistant: "重启助理",
     restartAssistantPending: "正在重启助理…",
     restartAssistantTitle: "只重启个人助理？",
@@ -129,8 +129,8 @@ const COPY = {
     bridgeUnavailableTitle: "请在 Vibelution 桌面应用中打开助理",
     bridgeUnavailableHint: "请从系统托盘打开启动器，选择左侧「对话」。浏览器中可以继续使用工作台。",
     bridgeUnavailableStatus: "请从桌面应用打开个人助理",
-    backendUnavailableStatus: "个人助理暂不可用，请重试",
-    hostUnavailableStatus: "个人助理后端不可用，请重试",
+    backendUnavailableStatus: "助理未连接，打开对话重试",
+    hostUnavailableStatus: "助理未连接，打开对话重试",
     lifecycleClosing: "助理已随上一次退出停止，请重试。若需重启，请先等运行中的任务结束。",
     statusStale: "个人助理状态轮询暂不可用，会话内容可能未更新",
     statusDelayed: "状态刷新延迟，会话内容可能未更新",
@@ -153,11 +153,11 @@ const COPY = {
     tooLong: "Message exceeds the 64,000-character limit; shorten it before sending.",
     imageUnsupported: "The current model does not support image input; remove image attachments before sending.",
     receipts: "Task status unavailable", checking: "Connecting to Launcher…",
-    waitingBackend: "Waiting for the workbench backend…",
-    backendUnavailableTitle: "Workbench backend is not responding",
-    backendUnavailableHint: "Automatic waiting has ended. Check that the Vibelution desktop app is still running, then retry. Wait for running tasks to finish before restarting the app.",
-    hostUnavailableTitle: "Assistant backend unavailable",
-    hostUnavailableHint: "Automatic recovery did not succeed. Retry the connection, or confirm a restart of the personal assistant process only; projects and other running tasks will not be interrupted.",
+    waitingBackend: "Connecting to your assistant…",
+    backendUnavailableTitle: "Assistant connection timed out",
+    backendUnavailableHint: "Check that the desktop app is still running, then retry.",
+    hostUnavailableTitle: "Could not connect to the assistant",
+    hostUnavailableHint: "Automatic recovery failed. Retry the connection or restart just the assistant. Other projects will keep running.",
     restartAssistant: "Restart assistant",
     restartAssistantPending: "Restarting assistant…",
     restartAssistantTitle: "Restart the personal assistant only?",
@@ -172,8 +172,8 @@ const COPY = {
     bridgeUnavailableTitle: "Open the assistant in the Vibelution desktop app",
     bridgeUnavailableHint: "Open Launcher from the system tray and choose Chat. Workbench is still available in your browser.",
     bridgeUnavailableStatus: "Open the assistant from the desktop app",
-    backendUnavailableStatus: "Assistant unavailable. Try again.",
-    hostUnavailableStatus: "Assistant backend unavailable. Try again.",
+    backendUnavailableStatus: "Assistant offline. Open chat to retry.",
+    hostUnavailableStatus: "Assistant offline. Open chat to retry.",
     lifecycleClosing: "The assistant stopped with the previous exit. Retry first. Wait for running tasks to finish before restarting the app.",
     statusStale: "Assistant status polling is unavailable; conversation content may be stale",
     statusDelayed: "Status refresh is delayed; conversation content may be stale",
@@ -2058,7 +2058,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // message in its own polite status row and keeps its normal status line.
   const setupStatus = modelSetupNeeded && !feedback && !queueStatusText && !statusHardDown
     ? (lang === "zh" ? "等待连接模型" : "Waiting for a model") : null;
-  const statusText = transientStatusFeedback || setupStatus || normalStatusText;
+  const statusText = waitingForBackend ? copy.waitingBackend : transientStatusFeedback || initialStatusText || setupStatus || normalStatusText;
   const displayedStatusText = notificationsHosted && detail.data && !feedback && !queueStatusText && !transientStatusFeedback && (statusHardDown || detail.isError)
     ? `${sessionActivityStatusLabel(activity, lang)} · ${lang === "zh" ? "上次已知状态" : "Last known status"}` : normalStatusText;
 
@@ -2078,10 +2078,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     </VStateSurface>
   </div>;
   if (embedded && !detail.data && (initialStatusState || status.isError)) {
-    const diagnostic = [status.error ? launcherAssistantErrorText(status.error, lang) : "", hostRestartFeedback || statusRetryFeedback]
-      .filter(Boolean).join(" ");
+    const diagnostic = hostRestartFeedback || statusRetryFeedback || (status.error ? launcherAssistantErrorText(status.error, lang) : "");
+    const connectionHint = hostRestartEligible ? copy.hostUnavailableHint
+      : (lang === "zh" ? "请稍后重试。无需重启工作台。" : "Try again shortly. You can leave the workbench running.");
     if (initialStatusState === "waiting-backend") return <VStateSurface fill tone="loading"
-      data-launcher-assistant-waiting="backend" title={copy.waitingBackend}>{diagnostic || null}</VStateSurface>;
+      data-launcher-assistant-waiting="backend" title={copy.waitingBackend} />;
     if (initialStatusState === "lifecycle-closing") return <>
       <VStateSurface fill tone="unavailable" busy={statusRetryPending}
         data-launcher-assistant-waiting="lifecycle-closing" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
@@ -2091,13 +2092,13 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     if (initialStatusState === "backend-unavailable") return <>
       <VStateSurface fill tone="unavailable" busy={statusRetryPending}
         data-launcher-assistant-waiting="backend-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
-        title={copy.backendUnavailableTitle} actions={recoveryActions}>{[copy.backendUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>
+        title={copy.backendUnavailableTitle} actions={recoveryActions}>{copy.backendUnavailableHint}</VStateSurface>
       {hostRestartDialog}
     </>;
     if (initialStatusState === "host-unavailable") return <>
       <VStateSurface fill tone="unavailable" busy={statusRetryPending}
         data-launcher-assistant-waiting="host-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
-        title={copy.hostUnavailableTitle} actions={recoveryActions}>{[copy.hostUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>
+        title={copy.hostUnavailableTitle} actions={recoveryActions}>{hostRestartFeedback || (hostRestartEligible && statusRetryFeedback) || connectionHint}</VStateSurface>
       {hostRestartDialog}
     </>;
     return <>
