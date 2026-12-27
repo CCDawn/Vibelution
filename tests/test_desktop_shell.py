@@ -261,6 +261,7 @@ def test_source_change_during_build_is_rejected_before_publication(tmp_path, mon
 
 
 def test_build_step_failures_keep_their_own_stage_through_the_package_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_shell, "sys", types.SimpleNamespace(platform="win32"))
     def build(root, **kwargs):
         raise desktop_shell._tag_build_failure(
             RuntimeError("desktop shell package:dir failed with exit code 1: ENOENT electron/dist"),
@@ -1437,6 +1438,7 @@ def test_launch_packaged_desktop_shell_does_not_hide_gui(tmp_path, monkeypatch):
 
 
 def test_desktop_shell_package_build_uses_direct_owned_builder_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_shell, "sys", types.SimpleNamespace(platform="win32"))
     ran: dict[str, object] = {}
 
     def fake_owned(command, **kwargs):
