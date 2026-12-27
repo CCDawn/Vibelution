@@ -37,6 +37,7 @@ describe("ChatCodingRouteWorkbenchI18nGate", () => {
       );
       expect(markup).toContain('data-route-loading="chat"');
       expect(markup).toContain(expectedLabel);
+      expect(markup).not.toContain('data-chat-i18n-state="error"');
       expect(markup).not.toContain("sessionStarterHeading");
       expect(markup).not.toContain("messageInputPlaceholder");
     }
@@ -51,6 +52,7 @@ describe("ChatCodingRouteWorkbenchI18nGate", () => {
       />,
     );
     expect(zhMarkup).toContain("对话界面加载失败");
+    expect(zhMarkup).toContain('data-chat-i18n-state="error"');
     expect(zhMarkup).toContain("重试");
     expect(zhMarkup).not.toMatch(/sessionStarterHeading|messageInputPlaceholder/);
 
@@ -62,8 +64,15 @@ describe("ChatCodingRouteWorkbenchI18nGate", () => {
       />,
     );
     expect(enMarkup).toContain("Failed to load chat interface");
+    expect(enMarkup).toContain('data-chat-i18n-state="error"');
     expect(enMarkup).toContain("Retry");
     expect(enMarkup).not.toMatch(/sessionStarterHeading|messageInputPlaceholder/);
+  });
+
+  it("renders nothing once the dictionaries are ready", () => {
+    expect(renderToStaticMarkup(
+      <ChatCodingRouteWorkbenchI18nGate lang="zh" state="ready" onRetry={() => {}} />,
+    )).toBe("");
   });
 
   it("reloads the document on explicit action when the dictionary stays pending", async () => {
@@ -87,12 +96,14 @@ describe("ChatCodingRouteWorkbenchI18nGate", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(CHAT_I18N_LOAD_TIMEOUT_MS);
     });
+    expect(host.querySelector('[data-chat-i18n-state="error"]')).not.toBeNull();
     expect(host.textContent).toContain("Loading timed out. Reload the page to try again.");
     expect(host.textContent).not.toMatch(/sessionStarterHeading|messageInputPlaceholder/);
     expect(host.querySelector('[data-route-loading="chat"]')).toBeNull();
 
     const button = host.querySelector<HTMLButtonElement>("button");
     expect(button?.textContent).toBe("Reload page");
+    expect(button?.disabled).toBe(false);
     await act(async () => {
       button!.click();
     });

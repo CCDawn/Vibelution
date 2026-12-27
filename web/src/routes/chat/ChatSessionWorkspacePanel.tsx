@@ -7,7 +7,6 @@ import type {
   SessionToolApprovalRequest,
 } from "../../api/types";
 import { VStateSurface } from "../../components/vui";
-import { dictionaryChat } from "../../i18n/domains/dictionaryChat";
 import {
   ActiveTurnStreamStateContext,
   type ActiveTurnStreamState,

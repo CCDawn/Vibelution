@@ -3,12 +3,10 @@
  * The workbench keeps layout state and passes it in; this module owns the strip JSX.
  */
 import { List, PanelLeftOpen } from "lucide-react";
-import { lazy, useMemo, type Dispatch, type SetStateAction } from "react";
+import { lazy, Suspense, type Dispatch, type SetStateAction } from "react";
 
 import type { AgentInstance, ConversationMessage, SessionSummary, Team, VirtualHumanCompanion } from "../../api/types";
 import { ConversationShareExportButton } from "../../components/conversation/ConversationShareExportButton";
-import { ConversationTodoProgressButton } from "../../components/conversation/ConversationTodoProgressButton";
-import { deriveSessionTodoChecklist } from "../../components/conversation/conversationTodoChecklistModel";
 import { VButton, VIconButton } from "../../components/vui";
 import type { TranslationKey } from "../../i18n/dictionary";
 import { AgentSessionTabStrip, type AgentSessionTabStripProps, type SessionBarRailTab } from "../AgentSessionTabStrip";
@@ -22,6 +20,11 @@ import type { PaneDockPayload, SessionBarDockChip } from "./chatPaneDock";
 
 const ChatFileWorkspaceTabs = lazy(() =>
   import("./ChatFileWorkspaceTabs").then((module) => ({ default: module.ChatFileWorkspaceTabs })),
+);
+const ChatCodingTaskProgressControl = lazy(() =>
+  import("./ChatCodingTaskProgressControl").then((module) => ({
+    default: module.ChatCodingTaskProgressControl,
+  })),
 );
 
 export type ChatCodingCenterTabsProps = {
@@ -167,12 +170,8 @@ export function ChatCodingCenterTabs({
   onRailRowTabSelect,
   onRailRowTabClose,
 }: ChatCodingCenterTabsProps) {
-  const taskPlan = useMemo(() => (
-    ordinaryChangeRail && !financeSurface && !verifiedCompanionMode && !groupPanelActive
-      && activeSessionId && conversationModel?.sessionId === activeSessionId
-      ? deriveSessionTodoChecklist(conversationModel.messages)
-      : undefined
-  ), [ordinaryChangeRail, financeSurface, verifiedCompanionMode, groupPanelActive, activeSessionId, conversationModel]);
+  const showTaskProgress = ordinaryChangeRail && !financeSurface && !verifiedCompanionMode && !groupPanelActive
+    && Boolean(activeSessionId) && conversationModel?.sessionId === activeSessionId;
   return (
     <ChatCenterTabStrip
       styles={styles}
@@ -250,12 +249,14 @@ export function ChatCodingCenterTabs({
           </>
         ) : undefined
       }
-      taskProgressControl={taskPlan && activeSessionId ? (
-        <ConversationTodoProgressButton
-          key={activeSessionId}
-          plan={taskPlan}
-          lang={lang}
-        />
+      taskProgressControl={showTaskProgress && activeSessionId && conversationModel ? (
+        <Suspense fallback={null}>
+          <ChatCodingTaskProgressControl
+            key={activeSessionId}
+            conversationModel={conversationModel}
+            lang={lang}
+          />
+        </Suspense>
       ) : undefined}
       leftOverlayVisible={leftOverlayVisible}
       rightOverlayVisible={rightOverlayVisible}

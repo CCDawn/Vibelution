@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { ConversationMessage } from "../../api/types";
 import { ChatCodingCenterTabs, type ChatCodingCenterTabsProps } from "./ChatCodingCenterTabs";
@@ -57,6 +57,10 @@ async function render(input: ChatCodingCenterTabsProps) {
   await act(async () => { root!.render(<ChatCodingCenterTabs {...input} />); });
   return host;
 }
+beforeAll(async () => {
+  // React.lazy resolves this cached chunk on the next microtask.
+  await import("./ChatCodingTaskProgressControl");
+});
 afterEach(async () => {
   unsubscribe?.();
   unsubscribe = undefined;
