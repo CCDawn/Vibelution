@@ -1215,3 +1215,352 @@ def test_recorded_stop_is_invalidated_during_verification(
 
     monkeypatch.setattr(decisive, "signed", advance)
     assert cycle.run(tmp_path, fixture["team"], execute=True)["state"] == "superseded"
+
+
+def followed_draft(root: Path, *, mutate=None):
+    team, ledger, folder, control, project = seed(root)
+    rid = read(team / "automation.json")["roundId"]
+    pins = read(folder / "evidence_receipt.json")["pins"]
+    pins["protocol.json"] = put(
+        folder / "protocol.json", round=rid, training=False, rental=False, promote=False
+    )
+    signoff = put(
+        folder / "signoff.json",
+        round=rid,
+        pins=pins,
+        summary="synthetic frozen",
+        modelsUpdated=False,
+        baseUpdated=False,
+        promote=False,
+    )
+    proof = put(
+        folder / "evidence_receipt.json",
+        round=rid,
+        pins=pins,
+        summary="synthetic frozen",
+        signoff=signoff,
+        promote=False,
+    )
+    put(
+        folder / "kb-receipt.json",
+        round=rid,
+        item="k",
+        retrieved=True,
+        knowledge=proof,
+    )
+    child = ledger.create_round(
+        team_id="dawn",
+        project_id=project,
+        actor=cycle.OWNER,
+        idempotency_key="handed-draft",
+        title="successor",
+        objective="synthetic successor draft",
+    )["aggregateId"]
+    path = team / "automation.json"
+    handoff = dict(
+        read(path),
+        stage="drafted",
+        nextRoundId=child,
+        completedLanes=1,
+        totalLanes=1,
+    )
+    put(path, **handoff)
+    state = cycle.status(control)
+    put(
+        root / "dispatch/active-return.json",
+        round="rnd_" + "2" * 32,
+        revision=state["revision"],
+        batch="r000a-20260101",
+        kind="completed_training",
+    )
+    put(folder / "finish-control.json", active=None, mode="auto", revision=state["revision"])
+    proposal = cycle.plan(folder, handoff)
+    follow = {
+        "parent": rid,
+        "child": child,
+        "status": "drafted",
+        "controller": digest(canonical({"controller": "synthetic"})),
+        "workflow": digest(canonical(proposal)),
+        "knowledge": "k",
+        "proposal": proposal,
+        "execution": False,
+        "warnings": [],
+    }
+    put(folder / "follow-result.json", **follow)
+    fixture = {
+        "team": team,
+        "ledger": ledger,
+        "folder": folder,
+        "control": control,
+        "project": project,
+        "path": path,
+        "rid": rid,
+        "child": child,
+        "proposal": proposal,
+        "follow": follow,
+    }
+    if mutate is not None:
+        mutate(fixture)
+    return fixture
+
+
+def test_handed_draft_waits_for_review_without_mutation(tmp_path, monkeypatch):
+    fixture = followed_draft(tmp_path)
+    team = fixture["team"]
+    folder = fixture["folder"]
+    state = cycle.status(fixture["control"])
+    handoff = (team / "automation.json").read_bytes()
+    ticket = (tmp_path / "dispatch/active-return.json").read_bytes()
+    receipts = {p: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    child = fixture["ledger"].get_round(team_id="dawn", round_id=fixture["child"])
+    rounds = fixture["ledger"].list_rounds(
+        team_id="dawn", project_id=fixture["project"]
+    )
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("handoff recognition attempted execution")
+
+    for name in (
+        "bind",
+        "dispatch",
+        "prepared_batch",
+        "review_package",
+        "issue_package",
+    ):
+        monkeypatch.setattr(cycle, name, forbidden)
+
+    expected = {
+        "state": "waiting_review",
+        "parent": fixture["rid"],
+        "child": fixture["child"],
+    }
+    for run in (False, True):
+        assert cycle.run(tmp_path, team, execute=run, adapter_pin="unused") == expected
+    assert cycle.status(fixture["control"]) == state
+    assert (team / "automation.json").read_bytes() == handoff
+    assert (tmp_path / "dispatch/active-return.json").read_bytes() == ticket
+    assert {p: p.read_bytes() for p in folder.iterdir() if p.is_file()} == receipts
+    assert (
+        fixture["ledger"].get_round(team_id="dawn", round_id=fixture["child"])
+        == child
+    )
+    assert (
+        fixture["ledger"].list_rounds(
+            team_id="dawn", project_id=fixture["project"]
+        )
+        == rounds
+    )
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing",
+        "warnings",
+        "execution",
+        "status",
+        "proposal",
+        "knowledge",
+        "controller",
+        "workflow",
+        "protocol",
+        "finish-active",
+        "finish-mode",
+        "finish-revision",
+        "models",
+        "base",
+        "signoff-promote",
+        "receipt-promote",
+        "unsealed",
+        "ticket-kind",
+        "changed-protocol",
+    ],
+)
+def test_handed_draft_mismatch_keeps_waiting_return_ticket(tmp_path, change):
+    def mutate(fixture):
+        folder = fixture["folder"]
+        follow_path = folder / "follow-result.json"
+        follow = dict(fixture["follow"])
+        if change == "missing":
+            follow_path.unlink()
+            return
+        if change == "changed-protocol":
+            protocol = folder / "protocol.json"
+            put(protocol, **dict(read(protocol), note="unsealed edit"))
+            return
+        if change == "ticket-kind":
+            path = fixture["team"].parent / "dispatch/active-return.json"
+            put(path, **dict(read(path), kind="synthetic_other"))
+            return
+        if change == "warnings":
+            follow["warnings"] = ["synthetic warning"]
+        elif change == "execution":
+            follow["execution"] = True
+        elif change == "status":
+            follow["status"] = "ready"
+        elif change == "proposal":
+            follow["proposal"] = dict(follow["proposal"], title="changed")
+        elif change == "knowledge":
+            follow["knowledge"] = "other"
+        elif change == "controller":
+            follow["controller"] = "not-a-digest"
+        elif change == "workflow":
+            follow["workflow"] = "not-a-digest"
+        elif change == "protocol":
+            put(folder / "protocol.json", round=fixture["rid"], training=True)
+            return
+        elif change.startswith("finish-"):
+            finished = read(folder / "finish-control.json")
+            key = {
+                "finish-active": "active",
+                "finish-mode": "mode",
+                "finish-revision": "revision",
+            }[change]
+            finished[key] = {
+                "active": "synthetic-active",
+                "mode": "manual",
+                "revision": finished["revision"] + 1,
+            }[key]
+            put(folder / "finish-control.json", **finished)
+            return
+        else:
+            signoff = read(folder / "signoff.json")
+            record = read(folder / "evidence_receipt.json")
+            if change == "models":
+                signoff["modelsUpdated"] = True
+            elif change == "base":
+                signoff["baseUpdated"] = True
+            elif change == "signoff-promote":
+                signoff["promote"] = True
+            elif change == "receipt-promote":
+                record["promote"] = True
+            elif change == "unsealed":
+                put(folder / "signoff.json", **dict(signoff, summary="tampered"))
+                return
+            if change != "receipt-promote":
+                signoff_pin = put(folder / "signoff.json", **signoff)
+                record["signoff"] = signoff_pin
+            proof = put(folder / "evidence_receipt.json", **record)
+            put(
+                folder / "kb-receipt.json",
+                round=fixture["rid"],
+                item="k",
+                retrieved=True,
+                knowledge=proof,
+            )
+            return
+        put(follow_path, **follow)
+
+    fixture = followed_draft(tmp_path, mutate=mutate)
+    assert cycle.tick(tmp_path, fixture["team"], execute=True) == {
+        "state": "waiting_return_ticket",
+        "parent": fixture["rid"],
+    }
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+@pytest.mark.parametrize("kind", ["foreign_owner", "ready_child", "foreign_project"])
+def test_handed_draft_requires_owned_native_draft(tmp_path, kind):
+    fixture = followed_draft(tmp_path)
+    ledger = fixture["ledger"]
+    if kind == "foreign_owner":
+        child = ledger.create_round(
+            team_id="dawn",
+            project_id=fixture["project"],
+            actor=lead,
+            idempotency_key="foreign-child",
+            title="foreign",
+            objective="foreign successor",
+        )["aggregateId"]
+    elif kind == "ready_child":
+        child = fixture["child"]
+        transition(ledger, {"round_id": child}, "approve_round", lead)
+    else:
+        project = ledger.create_project(
+            team_id="dawn",
+            actor=lead,
+            idempotency_key="other-project",
+            title="Other",
+            research_direction="pairs",
+        )["aggregateId"]
+        child = ledger.create_round(
+            team_id="dawn",
+            project_id=project,
+            actor=cycle.OWNER,
+            idempotency_key="foreign-child",
+            title="foreign",
+            objective="foreign successor",
+        )["aggregateId"]
+    handoff = dict(read(fixture["path"]), nextRoundId=child)
+    put(fixture["path"], **handoff)
+    put(
+        fixture["folder"] / "follow-result.json",
+        **dict(fixture["follow"], child=child),
+    )
+    assert cycle.tick(tmp_path, fixture["team"], execute=True) == {
+        "state": "waiting_return_ticket",
+        "parent": fixture["rid"],
+    }
+
+
+def test_handed_draft_rejects_ambiguous_folder(tmp_path):
+    fixture = followed_draft(tmp_path)
+    other = tmp_path / "r998q-20261225"
+    put(other / "follow-result.json", **fixture["follow"])
+    with pytest.raises(ValueError, match="ambiguous"):
+        cycle.tick(tmp_path, fixture["team"], execute=True)
+
+
+def test_handed_draft_rejects_symlinked_folder(tmp_path):
+    fixture = followed_draft(tmp_path)
+    link = tmp_path / "r997q-20261225"
+    link.symlink_to(fixture["folder"], target_is_directory=True)
+    with pytest.raises(ValueError, match="unsafe"):
+        cycle.tick(tmp_path, fixture["team"], execute=True)
+
+
+@pytest.mark.parametrize("changed", ["control", "handoff", "ticket", "finish", "follow"])
+def test_handed_draft_is_invalidated_during_verification(
+    tmp_path, monkeypatch, changed
+):
+    from scripts import research_dawn_decisive as decisive
+
+    fixture = followed_draft(tmp_path)
+    signed = decisive.signed
+
+    def advance(folder):
+        proof = signed(folder)
+        if changed == "control":
+            assert fixture["control"].claim(
+                "new-task", cycle.status(fixture["control"])["revision"]
+            )
+        elif changed == "handoff":
+            put(
+                fixture["path"],
+                **dict(read(fixture["path"]), nextRoundId="rnd_" + "4" * 32),
+            )
+        elif changed == "ticket":
+            put(
+                tmp_path / "dispatch/active-return.json",
+                **dict(read(tmp_path / "dispatch/active-return.json"), round=fixture["rid"]),
+            )
+        elif changed == "finish":
+            put(
+                folder / "finish-control.json",
+                **dict(
+                    read(folder / "finish-control.json"),
+                    revision=cycle.status(fixture["control"])["revision"] + 1,
+                ),
+            )
+        else:
+            put(
+                folder / "follow-result.json",
+                **dict(read(folder / "follow-result.json"), warnings=["late"]),
+            )
+        return proof
+
+    monkeypatch.setattr(decisive, "signed", advance)
+    assert cycle.tick(tmp_path, fixture["team"], execute=True) == {
+        "state": "superseded"
+    }

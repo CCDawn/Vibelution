@@ -667,6 +667,142 @@ def recorded_stop(
     return {"state": "hold", "reason": "record_only", "parent": parent}
 
 
+def handed_draft(
+    root: Path, team: Path, handoff: dict, state: dict
+) -> dict | None:
+    """Recognize an already-bound signed successor without authorizing it."""
+    child = handoff.get("nextRoundId")
+    if (
+        handoff.get("stage") != "drafted"
+        or state.get("active") is not None
+        or not isinstance(child, str)
+        or not child
+    ):
+        return None
+    parent = handoff["roundId"]
+    if (
+        not re.fullmatch(r"rnd_[0-9a-f]{32}", parent)
+        or not re.fullmatch(r"rnd_[0-9a-f]{32}", child)
+        or child == parent
+    ):
+        return None
+
+    matches = []
+    for candidate in sorted(root.iterdir(), key=lambda path: path.name):
+        if not re.fullmatch(r"r[0-9]+[a-z]?-[0-9]{8}", candidate.name):
+            continue
+        require(not candidate.is_symlink(), "unsafe follow batch")
+        if not candidate.is_dir():
+            continue
+        result_path = candidate / "follow-result.json"
+        if not result_path.exists() and not result_path.is_symlink():
+            continue
+        require(
+            candidate.resolve().parent == root.resolve()
+            and not result_path.is_symlink(),
+            "unsafe follow batch",
+        )
+        try:
+            result = read(result_path)
+        except (OSError, ValueError):
+            continue
+        if result.get("parent") == parent:
+            matches.append((candidate, result))
+    require(len(matches) <= 1, "ambiguous follow batch")
+    if not matches:
+        return None
+    folder, follow = matches[0]
+
+    try:
+        finished = read(folder / "finish-control.json")
+        require(
+            finished.get("mode") == "auto"
+            and finished.get("active", True) is None
+            and type(finished.get("revision")) is int
+            and finished["revision"] == state["revision"],
+            "follow controller mismatch",
+        )
+        protocol = read(folder / "protocol.json")
+        require(
+            protocol.get("training") is False
+            and protocol.get("rental") is False
+            and protocol.get("promote") is False
+            and protocol.get("round") == parent,
+            "follow protocol mismatch",
+        )
+
+        from scripts import research_dawn_decisive as decisive
+
+        kb, record = decisive.signed(folder)
+        pins = record.get("pins")
+        require(
+            isinstance(pins, dict)
+            and pins
+            and all(
+                isinstance(value, str)
+                and re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in pins.values()
+            )
+            and record.get("promote") is False,
+            "follow receipt mismatch",
+        )
+        require(
+            read(folder / "protocol.json", pins["protocol.json"]) == protocol,
+            "unbound frozen protocol",
+        )
+        proof = read(folder / "signoff.json", record["signoff"])
+        require(
+            proof.get("modelsUpdated") is False
+            and proof.get("baseUpdated") is False
+            and proof.get("promote") is False,
+            "follow signoff mismatch",
+        )
+        proposal = plan(folder, handoff)
+        require(
+            proposal.get("action") == "main"
+            and isinstance(follow.get("knowledge"), str)
+            and bool(follow["knowledge"].strip())
+            and follow.get("parent") == parent
+            and follow.get("child") == child
+            and follow.get("status") == "drafted"
+            and follow.get("knowledge") == handoff.get("knowledgeId") == proposal["knowledge"]
+            and follow.get("proposal") == proposal
+            and follow.get("execution") is False
+            and follow.get("warnings") == []
+            and all(
+                isinstance(follow.get(key), str)
+                and re.fullmatch(r"[0-9a-f]{64}", follow[key])
+                for key in ("controller", "workflow")
+            ),
+            "follow evidence mismatch",
+        )
+        require(kb["round"] == parent, "follow parent mismatch")
+        db = team / "ledger.sqlite3"
+        project = parent_project(db, parent)
+        current = ResearchLedgerService(db).get_round(
+            team_id=TEAM, round_id=child
+        )
+        require(
+            current.get("roundId") == child
+            and current.get("teamId") == TEAM
+            and current.get("projectId") == project
+            and current.get("status") == "draft"
+            and current.get("createdBy") == OWNER.actor_id
+            and current.get("createdRole") == OWNER.role.value,
+            "follow draft mismatch",
+        )
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        return None
+    return {
+        "result": {"state": "waiting_review", "parent": parent, "child": child},
+        "folder": folder,
+        "finished": finished,
+        "follow": follow,
+        "proof": proof,
+        "record": record,
+    }
+
+
 def tick(
     root: Path,
     team: Path,
@@ -739,6 +875,26 @@ def tick(
             ):
                 return {"state": "superseded"}
             return held
+        drafted = (
+            handed_draft(root, team, handoff, state)
+            if ticket.get("kind") == "completed_training"
+            else None
+        )
+        if drafted is not None:
+            folder = drafted["folder"]
+            try:
+                stable = (
+                    status(control) == state
+                    and read(path) == handoff
+                    and read(pin_path) == ticket
+                    and read(folder / "finish-control.json") == drafted["finished"]
+                    and read(folder / "follow-result.json") == drafted["follow"]
+                    and read(folder / "signoff.json") == drafted["proof"]
+                    and read(folder / "evidence_receipt.json") == drafted["record"]
+                )
+            except (OSError, ValueError):
+                stable = False
+            return drafted["result"] if stable else {"state": "superseded"}
         return {"state": "waiting_return_ticket", "parent": parent}
     require(re.fullmatch(r"r[0-9]+[a-z]?-[0-9]{8}", ticket["batch"]), "invalid batch")
     folder = root / ticket["batch"]
