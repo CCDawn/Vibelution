@@ -1191,7 +1191,25 @@ def run(
     priority_pin=None,
     loop_pin=None,
     first_review_pin=None,
+    hour_pin=None,
 ) -> dict:
+    if hour_pin is not None:
+        require(not loop_pin and re.fullmatch(r"[a-f0-9]{64}", hour_pin), "invalid hour pin")
+        from scripts import research_dawn_hour as hour
+
+        try:
+            if execute:
+                with exclusive(root / "dispatch/hour.lock"):
+                    action = hour.tick(root, team, hour_pin, True)
+                    if action:
+                        publish(root / "dispatch/continuation-status.json", action, replace=True)
+                        return action
+            else:
+                action = hour.tick(root, team, hour_pin, False)
+                if action:
+                    return action
+        except BlockingIOError:
+            return {"state": "locked"}
     if first_review_pin is not None:
         require(not loop_pin and re.fullmatch(r"[a-f0-9]{64}", first_review_pin), "invalid first review pin")
     if loop_pin is not None:
@@ -1263,6 +1281,7 @@ def main() -> None:
     parser.add_argument(
         "--first-review-pin", help="Auto-review only the signed successor under this policy digest"
     )
+    parser.add_argument("--hour-pin", help="Digest of one approved hour-format execution envelope")
     args = parser.parse_args()
     print(
         json.dumps(
@@ -1275,6 +1294,7 @@ def main() -> None:
                 priority_pin=args.priority_pin,
                 loop_pin=args.loop_pin,
                 first_review_pin=args.first_review_pin,
+                hour_pin=args.hour_pin,
             )
         )
     )

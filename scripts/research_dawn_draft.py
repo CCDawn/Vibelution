@@ -240,7 +240,7 @@ def guard(control, expected, path, handoff):
     )
 
 
-def issue(root, team, batch, control, ledger, manifest, title, admission, check):
+def issue(root, team, batch, control, ledger, manifest, title, admission, check, *, operation=OPERATION, executor=EXECUTOR):
     child, revision = manifest["round"], manifest["revision"]
     release = digest(canonical(manifest))
     require(
@@ -250,8 +250,9 @@ def issue(root, team, batch, control, ledger, manifest, title, admission, check)
         and admission["verdict"] == "accept",
         "review drift",
     )
+    require(operation == OPERATION or (operation == "dawn-frozen-slot-hour-format" and manifest["operation"] == operation), "unregistered frozen operation")
     spec = {
-        "operation": OPERATION,
+        "operation": operation,
         "release": release,
         "review": admission["review"],
         "parent": read(batch / "plan.json", manifest["files"]["plan.json"])["parent"],
@@ -273,7 +274,7 @@ def issue(root, team, batch, control, ledger, manifest, title, admission, check)
         )
         cycle.publish(ticket, admission)
         exp = binding.authorize(
-            ledger, child, admission, spec, check, title=title, executor=EXECUTOR
+            ledger, child, admission, spec, check, title=title, executor=executor
         )
         record = {
             "child": child,
@@ -293,14 +294,14 @@ def issue(root, team, batch, control, ledger, manifest, title, admission, check)
         require(ledger.get_experiment(**ids) == exp, "experiment changed")
         ledger.start_round(
             **rid,
-            actor=EXECUTOR,
+            actor=executor,
             idempotency_key="draft-start-" + child,
             expected_revision=ledger.get_round(**rid)["revision"],
         )
         check(True)
         ledger.start_experiment(
             **ids,
-            actor=EXECUTOR,
+            actor=executor,
             idempotency_key="draft-run-" + child,
             expected_revision=exp["revision"],
         )
