@@ -250,11 +250,9 @@ def test_director_projects_only_stable_returns(tmp_path, monkeypatch, case):
     assert not (ctrl.parent / "continuation-status.json").exists()
 
 
-def test_hold_writes_verified_checklist_before_stopping(tmp_path, monkeypatch):
+def delivery_fixture(tmp_path, monkeypatch, alter=None):
     import sys
     from types import SimpleNamespace
-
-    from scripts import research_dawn_draft as draft
 
     b = make_hold(tmp_path)
     plan = cycle.read(b / "plan.json")
@@ -264,13 +262,29 @@ def test_hold_writes_verified_checklist_before_stopping(tmp_path, monkeypatch):
     pin = put(path, {})
 
     def receive(key, agent, prompt):
-        return cycle.read(b / key / "accepted.json")
+        accepted = b / key / "accepted.json"
+        if not accepted.exists():
+            request = put(b / key / "request.json", {"agent": agent, "content": prompt})
+            reply = {
+                "agent": agent,
+                "session": "s-" + agent,
+                "turn": "s-" + agent,
+                "request": request,
+                "answer": json.dumps({"verdict": "accept", "reason": "bound"}),
+            }
+            if alter:
+                alter(reply)
+            put(accepted, reply)
+        return cycle.read(accepted)
 
     delivery = SimpleNamespace(
-        __file__=str(path), receive=receive, accept_detail=lambda sid, *_: {"turn": sid}
+        __file__=str(path),
+        receive=receive,
+        accept_detail=lambda sid, *_: {"turn": sid},
     )
     bridge = SimpleNamespace(
         u=b,
+        reader="author",
         lead="lead",
         reviewer="review",
         ds="test",
@@ -281,7 +295,47 @@ def test_hold_writes_verified_checklist_before_stopping(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "delivery", delivery)
     monkeypatch.setattr(cycle, "installed_review", lambda *_: (adapter, bridge))
     recipe = {"delivery": pin, "adapter": "0" * 64}
+    return b, recipe, plan, manifest
+
+
+def test_hold_writes_verified_checklist_before_stopping(tmp_path, monkeypatch):
+    from scripts import research_dawn_draft as draft
+
+    b, recipe, plan, manifest = delivery_fixture(tmp_path, monkeypatch)
     assert draft.review(b, recipe, plan, manifest, lambda: None) is None
     assert cycle.read(b / "revision-request.json") == feedback.revision_request(b)
     assert not (b / "admission.json").exists()
     assert not (b / "issued.json").exists()
+
+
+@pytest.mark.parametrize("bad", [None, "turn", "request", "agent"])
+def test_native_binds_review_reply(tmp_path, monkeypatch, bad):
+    from scripts import research_dawn_loop as loop
+
+    def alter(reply):
+        if bad == "turn":
+            reply["turn"] = "other-turn"
+        elif bad == "request":
+            reply["request"] = "0" * 64
+        elif bad == "agent":
+            reply["agent"] = "other-agent"
+
+    b, recipe, _, _ = delivery_fixture(tmp_path, monkeypatch, alter if bad else None)
+    policy = {
+        **recipe,
+        "agents": {"author": "author", "lead": "lead", "review": "review"},
+    }
+    prompt = "review this prompt"
+    ask = loop.native(b, policy)
+    if bad:
+        with pytest.raises(ValueError):
+            ask("lead", prompt)
+        return
+    identity, answer = ask("lead", prompt)
+    assert identity == {
+        "agent": "lead",
+        "session": "s-lead",
+        "turn": "s-lead",
+        "request": cycle.digest(cycle.canonical({"agent": "lead", "content": prompt})),
+    }
+    assert answer == {"verdict": "accept", "reason": "bound"}

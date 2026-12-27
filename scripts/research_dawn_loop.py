@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from core.research.workflow.dawn_continuation import canonical, digest, read, require
 from scripts import research_dawn_continuation as c
 from scripts import research_dawn_depth as depth
@@ -23,38 +21,13 @@ def sha(obj):
 
 def native(batch, policy):
     """Bind all replies to the exact submitted prompt, agent and provider turn."""
-    path = batch.parent / "dawn-p0/sessions/delivery.py"
-    draft.verify_file(path, policy["delivery"])
-    adapter, bridge = c.installed_review(batch, policy["adapter"])
-    import delivery
-
+    bridge, receive = draft.review_delivery(batch, policy)
     agents = {"author": bridge.reader, "lead": bridge.lead, "review": bridge.reviewer}
-    require(
-        Path(delivery.__file__).resolve() == path
-        and bridge.u == batch
-        and agents == policy["agents"],
-        "wrong team or batch",
-    )
+    require(agents == policy["agents"], "wrong team or batch")
 
     def ask(role, prompt):
-        agent = agents[role]
         key = "loop-" + role + "-" + digest(prompt.encode())[:24]
-        require((batch / key).resolve() == batch / key, "indirect request")
-        reply = delivery.receive(key, agent, prompt)
-        sid = reply["session"]
-        live = delivery.accept_detail(
-            bridge.api("/api/sessions/" + sid), sid, agent, prompt, bridge.ds
-        )
-        require(
-            live
-            and all(reply[k] == v for k, v in live.items())
-            and reply["agent"] == agent
-            and reply["request"] == bridge.sha(batch / key / "request.json"),
-            "unverified response",
-        )
-        return {
-            k: reply[k] for k in ("agent", "session", "turn", "request")
-        }, adapter.parsed(reply)
+        return receive(key, agents[role], prompt)
 
     return ask
 
@@ -179,10 +152,12 @@ def revise(source, plan, issues, history, send, folder):
     return {"state": "revision_limit", "attempt": MAX_ATTEMPTS, "issues": len(issues)}
 
 
-def baseline(batch, release, policy):
+def baseline(batch, release, policy, *, parent=None):
     manifest = read(batch / "release.json", release)
     files = manifest["files"]
     plan = read(batch / "plan.json", files["plan.json"])
+    if parent is not None:
+        require(plan["parent"] == parent, "stale hold")
     read(batch / "questions.json", files["questions.json"])
     op = manifest.get("operation") or plan["operation"]
     boundary = manifest if "operation" in manifest else plan
@@ -220,8 +195,8 @@ def inspect(root, team, ledger, handoff, state, policy):
     target = ledger.get_round(team_id="dawn", round_id=rid)
     exps = ledger.list_experiments(team_id="dawn", round_id=rid)
     if held:
-        action = feedback.held_action(root, rid, state["revision"])
-        if not action or action["state"] != "revision_required":
+        action, issues = feedback.held_review(root, rid, state["revision"])
+        if issues is None:
             return action or {"state": "waiting_review", "child": rid}
         require(
             target["status"] == "draft"
@@ -235,14 +210,7 @@ def inspect(root, team, ledger, handoff, state, policy):
             "foreign draft",
         )
         batch = root / action["batch"]
-        request = feedback.revision_request(batch)
-        require(
-            sha(request) == action["requestDigest"]
-            and read(batch / "plan.json")["parent"] == handoff["roundId"],
-            "stale hold",
-        )
         release = action["release"]
-        issues = request["issues"]
     else:
         require(not handoff.get("nextRoundId"), "already handed off")
         [exp] = exps
@@ -297,7 +265,7 @@ def inspect(root, team, ledger, handoff, state, policy):
                 "reason": "承接已核实的测量与局限，寻找能区分解释的新实验，不得把签收解释为晋级。",
             }
         ]
-    plan = baseline(batch, release, policy)
+    plan = baseline(batch, release, policy, parent=handoff["roundId"] if held else None)
     fingerprint(plan)
     return {
         "state": "revise_plan" if held else "prepare_successor",

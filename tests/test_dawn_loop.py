@@ -293,7 +293,7 @@ def test_control_or_policy_change_stops_before_writing(tmp_path, monkeypatch):
         go()
 
 
-def test_held_round_uses_original_objections_and_never_issues(tmp_path, monkeypatch):
+def held_fixture(tmp_path, monkeypatch):
     go, ledger, team, action, provider, _ = fixture(tmp_path, monkeypatch)
     child = go()["child"]
     b = tmp_path / "r221b-20261227"
@@ -332,7 +332,43 @@ def test_held_round_uses_original_objections_and_never_issues(tmp_path, monkeypa
         votes.append({**identity, **answer})
         put(b / (key + ".json"), votes[-1])
     put(b / "hold.json", {"release": release, "votes": votes})
+    return go, ledger, team, provider, b, child
+
+
+def test_held_preview_reads_each_signed_response_once(tmp_path, monkeypatch):
+    go, *_ = held_fixture(tmp_path, monkeypatch)
+    read = loop.feedback.read
+    receipts = []
+
+    def tracked(path, *args):
+        if path.name == "accepted.json":
+            receipts.append(path.parent.name.split("-")[0])
+        return read(path, *args)
+
+    monkeypatch.setattr(loop.feedback, "read", tracked)
     assert go(False)["state"] == "revise_plan"
+    assert sorted(receipts) == ["lead", "review"]
+
+
+def test_hold_changed_during_re_review_blocks_handoff(tmp_path, monkeypatch):
+    go, ledger, team, provider, batch, child = held_fixture(tmp_path, monkeypatch)
+    before = c.read(team / "automation.json")
+
+    def change_vote(role, prompt):
+        if role == "review":
+            [receipt] = batch.glob("lead-*/accepted.json")
+            put(receipt, {**c.read(receipt), "turn": "changed"})
+        return provider(role, prompt)
+
+    monkeypatch.setattr(loop, "native", lambda *_: change_vote)
+    with pytest.raises(ValueError, match="review evidence changed"):
+        go()
+    assert c.read(team / "automation.json") == before
+    assert not ledger.list_experiments(team_id="dawn", round_id=child)
+
+
+def test_held_round_uses_original_objections_and_never_issues(tmp_path, monkeypatch):
+    go, ledger, team, provider, b, child = held_fixture(tmp_path, monkeypatch)
     result = go()
     assert result["state"] == "plan_reviewed" and not result["execution"]
     with monkeypatch.context() as replay:

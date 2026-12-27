@@ -94,7 +94,7 @@ def revision_request(batch: Path):
     }
 
 
-def held_action(root, child, revision):
+def held_review(root, child, revision):
     """Only consider live batches; archived decisions never block a new release."""
     matches = []
     for batch in root.iterdir():
@@ -109,19 +109,20 @@ def held_action(root, child, revision):
         if owner.get("round") == child:
             matches.append(batch)
     if not matches:
-        return None
+        return None, None
     conflict = {
         "state": "review_conflict",
         "child": child,
         "nextAction": "check_receipts",
     }
     if len(matches) != 1:
-        return conflict
+        return conflict, None
     batch = matches[0]
     try:
         request = revision_request(batch)
         require(
-            request["revision"] == revision
+            request["round"] == child
+            and request["revision"] == revision
             and not any(
                 (batch / name).exists()
                 for name in ("issued.json", "admission.json", "launch.json")
@@ -129,8 +130,8 @@ def held_action(root, child, revision):
             "stale or issued",
         )
     except INVALID:
-        return conflict
-    return {
+        return conflict, None
+    action = {
         "state": "revision_required",
         "nextAction": "revise_plan",
         "child": child,
@@ -140,6 +141,12 @@ def held_action(root, child, revision):
         "requestDigest": digest(canonical(request)),
         "execution": False,
     }
+    return action, request["issues"]
+
+
+def held_action(root, child, revision):
+    action, _ = held_review(root, child, revision)
+    return action
 
 
 def _post_review(root, record, summary):

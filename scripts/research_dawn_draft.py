@@ -138,17 +138,41 @@ def design(proposal, recipe, pin, source, cases):
     return files, manifest
 
 
-def review(batch, recipe, plan, manifest, check):
-    release = digest(canonical(manifest))
+def review_delivery(batch, pins):
+    """Verify the installed transport and bind replies to their session and request."""
     delivery_path = batch.parent / "dawn-p0/sessions/delivery.py"
-    verify_file(delivery_path, recipe["delivery"])
-    adapter, bridge = cycle.installed_review(batch, recipe["adapter"])
+    verify_file(delivery_path, pins["delivery"])
+    adapter, bridge = cycle.installed_review(batch, pins["adapter"])
     import delivery
 
     require(
         Path(delivery.__file__).resolve() == delivery_path and bridge.u == batch,
         "misrouted session",
     )
+
+    def receive(key, agent, prompt):
+        require((batch / key).resolve() == batch / key, "indirect request")
+        reply = delivery.receive(key, agent, prompt)
+        sid = reply["session"]
+        live = delivery.accept_detail(
+            bridge.api("/api/sessions/" + sid), sid, agent, prompt, bridge.ds
+        )
+        require(
+            live
+            and all(reply[k] == v for k, v in live.items())
+            and reply["agent"] == agent
+            and reply["request"] == bridge.sha(batch / key / "request.json"),
+            "unverified response",
+        )
+        identity = {k: reply[k] for k in ("agent", "session", "turn", "request")}
+        return identity, adapter.parsed(reply)
+
+    return bridge, receive
+
+
+def review(batch, recipe, plan, manifest, check):
+    release = digest(canonical(manifest))
+    bridge, receive = review_delivery(batch, recipe)
     votes = []
     for role, agent in (("lead", bridge.lead), ("review", bridge.reviewer)):
         check()
@@ -166,24 +190,9 @@ def review(batch, recipe, plan, manifest, check):
             + canonical(manifest).decode()
         )
         key = role + "-" + release[:16]
-        reply = delivery.receive(key, agent, prompt)
-        sid = reply["session"]
-        live = delivery.accept_detail(
-            bridge.api("/api/sessions/" + sid), sid, agent, prompt, bridge.ds
-        )
-        require(
-            live
-            and all(reply[k] == v for k, v in live.items())
-            and reply["agent"] == agent
-            and reply["request"] == bridge.sha(batch / key / "request.json"),
-            "unverified response",
-        )
-        parsed = adapter.parsed(reply)
+        identity, parsed = receive(key, agent, prompt)
         vote = {
-            "agent": agent,
-            "session": sid,
-            "turn": reply["turn"],
-            "request": reply["request"],
+            **identity,
             "verdict": parsed.get("verdict"),
             "reason": parsed.get("reason"),
             "release": parsed.get("release"),
