@@ -82,7 +82,9 @@ def panel(send, subject, *, result=False):
 
 def revise(source, plan, issues, history, send, folder):
     """New independent sessions per revision. Never reuse an execution certificate."""
-    tried = [*history, {"plan": plan, "round": source["round"], "status": "rejected"}]
+    tried = list(history)
+    if "method" in plan:
+        tried.append({"plan": plan, "round": source["round"], "status": "rejected"})
     seen = history_index(tried)
     excluded = [row["plan"]["method"][:500] for row in tried[-5:]]
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -94,10 +96,16 @@ def revise(source, plan, issues, history, send, folder):
             "boundary": BOUNDARY,
             "excluded": excluded[-5:],
         }
+        instruction = (
+            "提出一项信息增益明确的修订，不得修改冻结条件。"
+            if "method" in plan
+            else "根据上轮已签收的结论与局限设计首版对照方案。权重、样本、预算和指标已冻结。只做方案审核，不授权执行。"
+        )
         author = send(
             "author",
             task,
-            "提出一项信息增益明确的修订，不得修改冻结条件。返回method、question、falsifier和responses对象，逐条用decision摘要作键说明处理方式。",
+            instruction
+            + "返回method、question、falsifier和responses对象，逐条用decision摘要作键说明处理方式。",
         )
         a = author["answer"]
         require(
@@ -182,6 +190,69 @@ def baseline(batch, release, policy, *, parent=None):
     }
 
 
+def _claimed(root, child):
+    # A pending owner may still be preparing a release and have no hold.json.
+    for owner in root.glob("r*/owner.json"):
+        require(owner.resolve() == owner, "indirect batch owner")
+        if read(owner).get("round") == child:
+            return True
+    return False
+
+
+def first_draft(root, team, handoff, state, policy, target):
+    """Prepare one explicitly scoped proposal from the signed training handoff."""
+    scope = policy["firstDraft"]
+    parent, child = handoff["roundId"], handoff["nextRoundId"]
+    batch = scope["batch"]
+    directory = root / batch
+    require(
+        feedback.BATCH.fullmatch(batch)
+        and directory.resolve() == directory
+        and directory.is_dir()
+        and all(
+            item.name.startswith("loop-") and not item.is_symlink() and item.is_dir()
+            for item in directory.iterdir()
+        ),
+        "expected dedicated review directory",
+    )
+    proposal = returned.recorded_proposal(root, team, handoff, state)
+    require(
+        proposal
+        and target["title"] == proposal["title"]
+        and target["objective"] == c.draft_objective(proposal),
+        "not the signed successor draft",
+    )
+    operation = scope["operation"]
+    rules = policy["protocols"][operation]
+    plan = {
+        "operation": operation,
+        "sample": scope["sample"],
+        "weights": rules["weights"],
+        "metrics": rules["metrics"],
+        "budget": rules["budget"],
+        "question": proposal["question"],
+        "falsifier": proposal["falsifier"],
+    }
+    for value in plan.values():
+        feedback._text(value)
+    action = {
+        "parent": parent,
+        "child": child,
+        "batch": batch,
+        "knowledgeId": handoff["knowledgeId"],
+        "draft": sha(target),
+        "execution": False,
+    }
+    return {
+        "state": "prepare_plan",
+        "round": child,
+        "project": target["projectId"],
+        "action": action,
+        "plan": plan,
+        "issues": [{"decision": sha(action), "reason": proposal["falsifier"]}],
+    }
+
+
 def inspect(root, team, ledger, handoff, state, policy):
     """Only work from one current draft or one sealed, cross-checked return."""
     require(
@@ -190,14 +261,29 @@ def inspect(root, team, ledger, handoff, state, policy):
         "incomplete handoff",
     )
     held = handoff["stage"] == "drafted"
+    first = "firstDraft" in policy
+    if first:
+        scope = policy["firstDraft"]
+        if not (
+            held
+            and scope["parent"] == handoff["roundId"]
+            and scope["child"] == handoff["nextRoundId"]
+            and type(scope["revision"]) is int
+            and scope["revision"] == state["revision"]
+        ):
+            return {"state": "superseded", "execution": False}
     rid = handoff["nextRoundId"] if held else handoff["roundId"]
     require(returned.ROUND.fullmatch(rid), "invalid round")
     target = ledger.get_round(team_id="dawn", round_id=rid)
     exps = ledger.list_experiments(team_id="dawn", round_id=rid)
     if held:
-        action, issues = feedback.held_review(root, rid, state["revision"])
-        if issues is None:
-            return action or {"state": "waiting_review", "child": rid}
+        if first:
+            if exps or target["status"] != "draft" or _claimed(root, rid):
+                return {"state": "review_conflict", "child": rid, "execution": False}
+        else:
+            action, issues = feedback.held_review(root, rid, state["revision"])
+            if issues is None:
+                return action or {"state": "waiting_review", "child": rid}
         require(
             target["status"] == "draft"
             and not exps
@@ -205,10 +291,16 @@ def inspect(root, team, ledger, handoff, state, policy):
             and target["createdRole"] == c.Role.RESEARCH_LEAD.value
             and handoff["knowledgeId"]
             and target["projectId"]
-            == c.parent_project(team / "ledger.sqlite3", handoff["roundId"])
+            == c.parent_project(
+                team / "ledger.sqlite3",
+                handoff["roundId"],
+                created_child=rid if first else None,
+            )
             and target["objective"].startswith("承接 " + handoff["knowledgeId"] + "。"),
             "foreign draft",
         )
+        if first:
+            return first_draft(root, team, handoff, state, policy, target)
         batch = root / action["batch"]
         release = action["release"]
     else:
@@ -402,9 +494,19 @@ def tick(root, team, pin, *, execute=False):
     def check():
         draft.guard(control, state, path, handoff)
         require(read(policy_path, pin) == policy, "changed policy")
+        if source["state"] == "prepare_plan":
+            child = source["round"]
+            current = ledger.get_round(team_id="dawn", round_id=child)
+            require(
+                sha(current) == source["action"]["draft"]
+                and not ledger.list_experiments(team_id="dawn", round_id=child)
+                and not _claimed(root, child),
+                "draft changed during first review",
+            )
 
     check()
     if source["state"] not in (
+        "prepare_plan",
         "revise_plan",
         "prepare_successor",
         "review_measurement",
@@ -422,7 +524,34 @@ def tick(root, team, pin, *, execute=False):
     folder = dispatch / "loop" / token
     require(folder.resolve() == folder, "indirect loop directory")
     measurement = source["state"] == "review_measurement"
+    final = folder / "final.json"
+
+    def replay():
+        saved = read(final)
+        if source["state"] == "prepare_plan":
+            require(
+                all(saved.get(k) == v for k, v in out.items() if k != "state")
+                and all(saved[k] is False for k in BOUNDARY)
+                and saved["state"]
+                in ("safety_hold", "revision_limit", "plan_reviewed"),
+                "invalid first review receipt",
+            )
+            if saved["state"] == "plan_reviewed":
+                receipt = read(folder / "reviewed-plan.json")
+                require(
+                    sha(receipt) == saved["review"]
+                    and receipt["subject"]["task"]["source"]
+                    == {**action, "round": source["round"]}
+                    and receipt["subject"]["task"]["attempt"] == saved["attempt"]
+                    and [v["answer"]["verdict"] for v in receipt["votes"]]
+                    == ["accept", "accept"],
+                    "invalid reviewed plan",
+                )
+        return saved
+
     if not execute:
+        if source["state"] == "prepare_plan" and final.exists():
+            return replay()
         rows = [] if measurement else history(root, ledger, source, policy)
         history_index(rows)
         return {**out, "historyCount": len(rows)}
@@ -430,9 +559,8 @@ def tick(root, team, pin, *, execute=False):
     with c.exclusive(dispatch / "loop.lock"):
         check()
         require(snapshot() == source, "source changed")
-        final = folder / "final.json"
         if final.exists():
-            return read(final)
+            return replay()
         batch = root / action["batch"]
         ask = native(batch, policy)
         used = set()

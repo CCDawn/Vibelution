@@ -66,7 +66,7 @@ def publish(path: Path, value: dict, *, replace: bool = False) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def parent_project(db: Path, parent: str) -> str:
+def parent_project(db: Path, parent: str, *, created_child=None) -> str:
     connection = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.25)
     try:
         record = connection.execute(
@@ -78,9 +78,23 @@ def parent_project(db: Path, parent: str) -> str:
             (TEAM, parent),
         ).fetchone()
         require(record is not None, "parent not complete and accepted")
+        if created_child is not None:
+            receipt = connection.execute(
+                "SELECT aggregate_id FROM idempotency_records WHERE team_id=? "
+                "AND actor_id=? AND command_type='create_round' AND idempotency_key=?",
+                (TEAM, OWNER.actor_id, "dawn-next-" + parent),
+            ).fetchone()
+            require(receipt == (created_child,), "wrong draft creation receipt")
         return record[0]
     finally:
         connection.close()
+
+
+def draft_objective(proposal):
+    return (
+        f"承接 {proposal['knowledge']}。{proposal['question']} "
+        f"判负条件为{proposal['falsifier']} 仅登记草案，执行须独立审批。"
+    )
 
 
 def bind(ledger, project, proposal, handoff, path, check):
@@ -88,10 +102,7 @@ def bind(ledger, project, proposal, handoff, path, check):
     existing = ledger.list_rounds(team_id=TEAM, project_id=project)
     if any(x["title"] == title and x["createdBy"] != OWNER.actor_id for x in existing):
         return {"state": "conflicting_draft"}
-    objective = (
-        f"承接 {proposal['knowledge']}。{proposal['question']} "
-        f"判负条件为{proposal['falsifier']} 仅登记草案，执行须独立审批。"
-    )
+    objective = draft_objective(proposal)
     check()
     key = "dawn-next-" + proposal["parent"]
     record = ledger.create_round(

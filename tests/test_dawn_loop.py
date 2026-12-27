@@ -503,3 +503,165 @@ def test_history_during_review_rejects_duplicate_plan(tmp_path, monkeypatch):
     assert not (reviewed.parent / "final.json").exists()
     rounds = ledger.list_rounds(team_id="dawn", project_id=before_round["projectId"])
     assert len(rounds) == 2
+
+
+def initial_draft(root, monkeypatch):
+    from tests.test_dawn_recorded import fixture as recorded
+
+    case = recorded(root, monkeypatch, ticket="stale")
+    team = case["team"]
+    child = c.run(root, team, execute=True)["child"]
+    scope = {
+        "parent": case["handoff"]["roundId"],
+        "child": child,
+        "revision": c.status(case["control"])["revision"],
+        "batch": "r301a-20261227",
+        "operation": PLAN["operation"],
+        "sample": PLAN["sample"],
+    }
+    (root / scope["batch"]).mkdir()
+    policy = {**POLICY, "firstDraft": scope}
+    provider = Provider(["hold", "accept", "accept", "accept"])
+    monkeypatch.setattr(loop, "native", lambda *_: provider)
+
+    def go(execute=True):
+        pin = put(root / "dispatch/loop-policy.json", policy)
+        return c.run(root, team, loop_pin=pin, execute=execute)
+
+    return go, case, policy, provider
+
+
+def test_first_draft_author_panel_revision_and_replay(tmp_path, monkeypatch):
+    from tests.test_dawn_recorded import snapshot
+
+    go, case, policy, provider = initial_draft(tmp_path, monkeypatch)
+    before = snapshot(case)
+    scope = policy.pop("firstDraft")
+    assert go()["state"] == "waiting_review"
+    policy["firstDraft"] = scope
+    assert go(False)["state"] == "prepare_plan"
+    assert not provider.calls
+    result = go()
+    assert result["state"] == "plan_reviewed" and result["attempt"] == 2
+    assert result["child"] == scope["child"]
+    assert all(result[k] is False for k in loop.BOUNDARY)
+    assert provider.calls == ["author", "lead", "review"] * 2
+    folder = tmp_path / "dispatch/loop" / result["ticket"]
+    first = c.read(folder / "revision-1.json")
+    final = c.read(folder / "reviewed-plan.json")
+    assert final["subject"]["task"]["issues"] == [
+        {"decision": loop.sha(first["votes"][0]), "reason": "verify controls"}
+    ]
+    assert final["subject"]["plan"]["sample"] == scope["sample"]
+    assert go() == result and provider.invocations == 6
+    assert snapshot(case) == before
+    assert not case["ledger"].list_experiments(team_id="dawn", round_id=scope["child"])
+    assert not (tmp_path / scope["batch"] / "issued.json").exists()
+
+
+@pytest.mark.parametrize("field", ["parent", "child", "revision"])
+def test_first_draft_scope_does_not_follow_another_handoff(
+    tmp_path, monkeypatch, field
+):
+    go, _, policy, provider = initial_draft(tmp_path, monkeypatch)
+    policy["firstDraft"][field] = 123 if field == "revision" else "rnd_" + "5" * 32
+    assert go() == {"state": "superseded", "execution": False}
+    assert not provider.calls
+
+
+def test_first_draft_rejects_copied_round(tmp_path, monkeypatch):
+    go, case, policy, provider = initial_draft(tmp_path, monkeypatch)
+    scope = policy["firstDraft"]
+    ledger = case["ledger"]
+    target = ledger.get_round(team_id="dawn", round_id=scope["child"])
+    scope["child"] = ledger.create_round(
+        team_id="dawn",
+        project_id=case["project"],
+        actor=c.OWNER,
+        idempotency_key="other-parent-key",
+        title=target["title"],
+        objective=target["objective"],
+    )["aggregateId"]
+    put(case["path"], {**c.read(case["path"]), "nextRoundId": scope["child"]})
+    with pytest.raises(ValueError, match="creation receipt"):
+        go()
+    assert not provider.calls
+
+
+def test_first_draft_rejects_unverified_replay(tmp_path, monkeypatch):
+    go, _, _, provider = initial_draft(tmp_path, monkeypatch)
+    result = go()
+    assert go(False) == result
+    folder = tmp_path / "dispatch/loop" / result["ticket"]
+    path = folder / "reviewed-plan.json"
+    prior = c.read(path)
+    put(path, {**prior, "votes": []})
+    with pytest.raises(ValueError, match="reviewed plan"):
+        go()
+    put(path, prior)
+    put(folder / "final.json", {**result, "execution": True})
+    with pytest.raises(ValueError, match="review receipt"):
+        go()
+    assert provider.invocations == 6
+
+
+def test_first_draft_stop_and_concurrent_takeover(tmp_path, monkeypatch):
+    go, case, policy, provider = initial_draft(tmp_path, monkeypatch)
+    scope = policy["firstDraft"]
+    provider.verdicts = iter(["accept", "stop"])
+    result = go()
+    assert result["state"] == "safety_hold"
+    assert go() == result
+    assert len(provider.calls) == 3
+    transition(case["ledger"], {"round_id": scope["child"]}, "approve_round", lead)
+    assert go()["state"] == "review_conflict"
+    assert provider.invocations == 3
+
+
+def test_first_draft_no_foreign_batch_or_drift(tmp_path, monkeypatch):
+    go, _, policy, provider = initial_draft(tmp_path, monkeypatch)
+    batch = tmp_path / policy["firstDraft"]["batch"]
+    put(batch / "issued.json", {})
+    with pytest.raises(ValueError, match="dedicated"):
+        go()
+    assert not provider.calls
+    (batch / "issued.json").unlink()
+
+    def take_over(role, prompt):
+        if role == "lead":
+            put(batch / "owner.json", {})
+        return provider(role, prompt)
+
+    monkeypatch.setattr(loop, "native", lambda *_: take_over)
+    with pytest.raises(ValueError, match="dedicated"):
+        go()
+    assert not list((tmp_path / "dispatch/loop").glob("*/final.json"))
+
+
+def test_first_draft_stops_before_sending_again_when_taken_over(tmp_path, monkeypatch):
+    go, case, policy, provider = initial_draft(tmp_path, monkeypatch)
+
+    def take_over(role, prompt):
+        if role == "author":
+            transition(
+                case["ledger"],
+                {"round_id": policy["firstDraft"]["child"]},
+                "approve_round",
+                lead,
+            )
+        return provider(role, prompt)
+
+    monkeypatch.setattr(loop, "native", lambda *_: take_over)
+    with pytest.raises(ValueError, match="draft changed"):
+        go()
+    assert provider.calls == ["author"]
+    assert not list((tmp_path / "dispatch/loop").glob("*/reviewed-plan.json"))
+
+
+def test_first_draft_cannot_take_a_claimed_batch(tmp_path, monkeypatch):
+    go, _, policy, provider = initial_draft(tmp_path, monkeypatch)
+    put(
+        tmp_path / "r301b-20261227/owner.json", {"round": policy["firstDraft"]["child"]}
+    )
+    assert go()["state"] == "review_conflict"
+    assert not provider.calls
