@@ -80,6 +80,33 @@ def panel(send, subject, *, result=False):
     return votes
 
 
+def answers_issues(responses, issues):
+    """Check full decision IDs without rewriting the provider's signed answer."""
+    if not isinstance(responses, dict) or len(responses) != len(issues):
+        return False
+    pending = {issue["decision"] for issue in issues}
+    for key, value in responses.items():
+        decision = key
+        if isinstance(value, dict):
+            if set(value) != {"decision", "handling"}:
+                return False
+            decision, value = value["decision"], value["handling"]
+            if (
+                not isinstance(decision, str)
+                or not feedback.HEX.fullmatch(decision)
+                or key not in (decision, decision[:12])
+            ):
+                return False
+        if (
+            decision not in pending
+            or not isinstance(value, str)
+            or not (0 < len(value.strip()) <= 2400)
+        ):
+            return False
+        pending.remove(decision)
+    return not pending
+
+
 def revise(source, plan, issues, history, send, folder):
     """New independent sessions per revision. Never reuse an execution certificate."""
     tried = list(history)
@@ -110,13 +137,9 @@ def revise(source, plan, issues, history, send, folder):
         a = author["answer"]
         require(
             set(a) == {"subject", "responses", *EDIT}
-            and isinstance(a["responses"], dict)
+            and answers_issues(a["responses"], issues)
             and sum(len(feedback._text(a[k])) for k in EDIT) <= 3500
-            and set(a["responses"]) == {i["decision"] for i in issues}
-            and all(
-                len(feedback._text(v)) <= 2400
-                for v in [*a["responses"].values(), *(a[k] for k in EDIT)]
-            ),
+            and all(len(feedback._text(a[k])) <= 2400 for k in EDIT),
             "incomplete revision",
         )
         plan = {**plan, **{k: a[k].strip() for k in EDIT}}
