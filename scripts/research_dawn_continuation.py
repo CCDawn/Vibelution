@@ -1190,7 +1190,10 @@ def run(
     binding_pin=None,
     priority_pin=None,
     loop_pin=None,
+    first_review_pin=None,
 ) -> dict:
+    if first_review_pin is not None:
+        require(not loop_pin and re.fullmatch(r"[a-f0-9]{64}", first_review_pin), "invalid first review pin")
     if loop_pin is not None:
         require(re.fullmatch(r"[a-f0-9]{64}", loop_pin), "missing loop policy digest")
         from scripts import research_dawn_loop as loop
@@ -1217,7 +1220,24 @@ def run(
                 priority_pin=priority_pin,
             )
             publish(directory / "continuation-status.json", result, replace=True)
-            return result
+        # Never hold the writer lock over model calls. A pinned first review
+        # rechecks the unique child, signed source and ownership before each turn.
+        if first_review_pin and result["state"] in ("drafted", "waiting_review"):
+            from scripts import research_dawn_loop as loop
+
+            try:
+                scope = read(directory / "loop-policy.json", first_review_pin)["firstDraft"]
+                if scope["parent"] != result.get("parent"):
+                    return result
+                review = loop.tick(root, team, first_review_pin, execute=True)
+                if review.get("child") == result.get("child"):
+                    publish(directory / "loop-status.json", review, replace=True)
+                return review
+            except BlockingIOError:
+                return {"state": "locked"}
+            except _REVIEW_ERRORS:
+                return {"state": "review_conflict", "nextAction": "check_receipts"}
+        return result
     except BlockingIOError:
         return {"state": "locked"}
 
@@ -1240,6 +1260,9 @@ def main() -> None:
     parser.add_argument(
         "--loop-pin", help="SHA256 of dispatch/loop-policy.json, review only"
     )
+    parser.add_argument(
+        "--first-review-pin", help="Auto-review only the signed successor under this policy digest"
+    )
     args = parser.parse_args()
     print(
         json.dumps(
@@ -1251,6 +1274,7 @@ def main() -> None:
                 binding_pin=args.binding_pin,
                 priority_pin=args.priority_pin,
                 loop_pin=args.loop_pin,
+                first_review_pin=args.first_review_pin,
             )
         )
     )

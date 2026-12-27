@@ -317,12 +317,12 @@ def pending(root, team, handoff, state):
     return _current(root, team, _ledger(team), handoff["roundId"], "awaiting_review")
 
 
-def _require_signed_acceptance(exp, parent):
+def _require_signed_decision(exp, parent, *, rejected=False):
     require(
         exp["teamId"] == "dawn"
         and exp["roundId"] == parent
-        and exp["status"] == exp["decision"] == "accepted"
-        and exp["reviewVerdict"] == "passed"
+        and exp["status"] == exp["decision"] == ("rejected" if rejected else "accepted")
+        and exp["reviewVerdict"] == ("rejected" if rejected else "passed")
         and exp["reviewedRole"] == "independent_reviewer"
         and exp["decidedRole"] == "research_lead"
         and exp["executedRole"] == "executor"
@@ -352,7 +352,7 @@ def _signed_retry(root, team, ledger, handoff):
         for e in attempts
     ):
         return False
-    _require_signed_acceptance(exp, parent)
+    _require_signed_decision(exp, parent)
     parent_project(
         team / "ledger.sqlite3", parent, created_child=handoff["nextRoundId"]
     )
@@ -496,15 +496,68 @@ def _result_votes(batch, audit):
     require(len(subjects) == 1, "different review subjects")
 
 
-def _verify_readout(batch, hashes, result, pins, review):
-    """Two fitted action heads, no base update. Only a new proposal is permitted."""
+def _verify_slot_repair(batch, hashes, result, rejected, remote, protocol):
+    """Bind the reused lane to the original rejected run and the signed repair."""
+    evidence = read(batch / "evidence.json", hashes["evidence.json"])
+    control = feedback._bound(
+        batch / "control.json", evidence["sources"]["control.json"]
+    )
+    spec = rejected["spec"]
+    require(
+        control["experiment"] == rejected["experimentId"]
+        and control["release"] == spec["release"]
+        and feedback.HEX.fullmatch(control["failed"])
+        and rejected["reviewSummary"].endswith(control["failed"]),
+        "wrong failed experiment",
+    )
+    matches = [
+        p
+        for p in batch.parent.glob("r*/failed-slots.json")
+        if feedback.BATCH.fullmatch(p.parent.name)
+        and p.resolve() == p
+        and p.stat().st_size <= 1024 * 1024
+        and digest(p.read_bytes()) == control["failed"]
+    ]
+    require(len(matches) == 1, "missing or ambiguous rejection")
+    original = matches[0].parent
+    failure = read(matches[0], control["failed"])
+    release = feedback._bound(original / "release.json", spec["release"])
+    lanes = failure["snapshot"]["lanes"]
+    launch = read(batch / "launch.json", result["sources"]["launch.json"])
+    require(
+        original != batch
+        and failure["release"] == spec["release"]
+        and release["round"] == result["round"]
+        and release["source"] == spec["source"]
+        and release["operation"] == spec["operation"]
+        and all(
+            release["files"][k] == hashes[k] for k in ("questions.json", "weights.json")
+        )
+        and protocol["runLanes"] == [0]
+        and launch["release"] == result["release"]
+        and launch["reused"] == remote["reused"] == [1]
+        and len(lanes) == len(launch["receipts"]) == 2
+        and type(lanes[0]["exit"]) is int
+        and lanes[0]["exit"] != 0
+        and lanes[1] == remote["lanes"][1]
+        and control["receipt"] == lanes[1]["ack"] == launch["receipts"][1]
+        and launch["receipts"][0] == remote["lanes"][0]["ack"]
+        and protocol["reuseControl"]
+        == control["reused"]
+        == result["sources"]["eval1-raw.json"],
+        "unverified reused control",
+    )
+
+
+def _verify_readout(batch, hashes, result, pins, review, rejected=None):
+    """One fit per fresh lane, with no base update or execution authority."""
     from scripts.research_dawn_draft import validate_reviews
 
     sources = result["sources"]
     feedback._bound(batch / "package-verified.json", pins["package-verified.json"])
     require(
         result["baseUpdated"] is False
-        and result["updates"] == 2
+        and result["updates"] == (1 if rejected else 2)
         and {"eval0-raw.json", "eval1-raw.json", "remote-check.json", "admission.json"}
         <= sources.keys()
         and read(batch / "measurement.json", hashes["measurement.json"])
@@ -524,10 +577,12 @@ def _verify_readout(batch, hashes, result, pins, review):
         votes.append({**vote["answer"], **identity})
     validate_reviews(*votes, result["release"])
     questions = read(batch / "questions.json", hashes["questions.json"])
-    programs = read(batch / "protocol.json", hashes["protocol.json"])["sha"]
-    lanes = feedback._bound(batch / "remote-check.json", sources["remote-check.json"])[
-        "lanes"
-    ]
+    protocol = read(batch / "protocol.json", hashes["protocol.json"])
+    programs = protocol["sha"]
+    remote = feedback._bound(batch / "remote-check.json", sources["remote-check.json"])
+    lanes = remote["lanes"]
+    if rejected:
+        _verify_slot_repair(batch, hashes, result, rejected, remote, protocol)
     require(
         admission["round"] == result["round"]
         and admission["release"] == result["release"]
@@ -559,7 +614,7 @@ def _verify_readout(batch, hashes, result, pins, review):
         )
 
 
-def _evaluation_proposal(root, team, handoff, state, exp, *, readout):
+def _evaluation_proposal(root, team, handoff, state, exp, *, readout, rejected=None):
     batch, hashes, release, marker = _delivery(
         root, team, handoff["roundId"], exp, training=readout
     )
@@ -596,7 +651,9 @@ def _evaluation_proposal(root, team, handoff, state, exp, *, readout):
             "changed evaluation input",
         )
     if readout:
-        _verify_readout(batch, hashes, result, proof["pins"], exp["spec"]["review"])
+        _verify_readout(
+            batch, hashes, result, proof["pins"], exp["spec"]["review"], rejected
+        )
     else:
         require(
             result["updates"] == 0
@@ -630,13 +687,31 @@ def recorded_proposal(root, team, handoff, state):
     ) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT * FROM experiment_specs WHERE team_id='dawn' AND round_id=? LIMIT 2",
+            "SELECT * FROM experiment_specs WHERE team_id='dawn' AND round_id=? ORDER BY proposed_at LIMIT 3",
             (parent,),
         ).fetchall()
-    if len(rows) != 1:
+    if not rows or len(rows) > 2:
         return None
-    exp = _experiment_snapshot(rows[0])
+    exp = _experiment_snapshot(rows[-1])
     spec = exp["spec"]
+    rejected = None
+    if len(rows) == 2:
+        if spec.get("operation") != "dawn-idle-slot-repair":
+            return None
+        rejected = _experiment_snapshot(rows[0])
+        _require_signed_decision(rejected, parent, rejected=True)
+        old = rejected["spec"]
+        require(
+            old["operation"] == "dawn-idle-slot-policy"
+            and old["parent"] == spec["parent"]
+            and old["training"] is spec["training"] is True
+            and old["rental"] is old["promote"] is False
+            and rejected["decidedAt"] < exp["proposedAt"]
+            and digest(rows[0]["spec_json"].encode()) == rejected["specDigest"],
+            "invalid repair sequence",
+        )
+    elif spec.get("operation") == "dawn-idle-slot-repair":
+        return None
     frozen = spec.get("training") is False and str(spec.get("operation")).startswith(
         "dawn-frozen-"
     )
@@ -647,15 +722,17 @@ def recorded_proposal(root, team, handoff, state):
         and handoff["completedLanes"] == handoff["totalLanes"] == 1
         and state["mode"] == "auto"
         and state["active"] is None
-        and digest(rows[0]["spec_json"].encode()) == exp["specDigest"],
+        and digest(rows[-1]["spec_json"].encode()) == exp["specDigest"],
         "invalid recorded handoff",
     )
-    _require_signed_acceptance(exp, parent)
-    readout = (
+    _require_signed_decision(exp, parent)
+    readout = rejected is not None or (
         spec.get("operation") == "dawn-idle-policy" and spec.get("training") is True
     )
     if frozen or readout:
-        return _evaluation_proposal(root, team, handoff, state, exp, readout=readout)
+        return _evaluation_proposal(
+            root, team, handoff, state, exp, readout=readout, rejected=rejected
+        )
     batch, hashes, release, marker = _delivery(root, team, parent, exp, training=True)
     seal = hashes["result.json"]
     require(release["source"] == hashes["program.json"], "wrong training code")
