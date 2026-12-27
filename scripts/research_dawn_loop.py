@@ -6,6 +6,7 @@ from pathlib import Path
 
 from core.research.workflow.dawn_continuation import canonical, digest, read, require
 from scripts import research_dawn_continuation as c
+from scripts import research_dawn_depth as depth
 from scripts import research_dawn_draft as draft
 from scripts import research_dawn_feedback as feedback
 from scripts import research_dawn_return as returned
@@ -187,7 +188,7 @@ def baseline(batch, release, policy):
     )
     rules = policy["protocols"][op]
     weights = plan.get("weights")
-    if op == "natural-end":
+    if op in {"natural-end", *depth.SCORERS}:
         weights = read(batch / "protocol.json", files["protocol.json"])["weights"]
     require(weights == rules["weights"], "wrong weights")
     return {

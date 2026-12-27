@@ -6,6 +6,7 @@ from pathlib import Path
 from core.research.workflow.dawn_continuation import digest, read, require
 from core.web.services.research_ledger_service import ResearchLedgerService
 from scripts import dawn_interrupt_probe as probe
+from scripts import research_dawn_depth as depth
 from scripts import research_dawn_feedback as feedback
 
 ROUND = re.compile(r"rnd_[0-9a-f]{32}")
@@ -118,6 +119,30 @@ def _package(root, team, child, exp):
                 and digest(path.read_bytes()) == pin,
                 "changed package",
             )
+        if spec["operation"] in depth.SCORERS:
+            parent_batch = None
+            if spec["operation"] == depth.ORDER:
+                parent = spec["parent"]
+                require(
+                    parent != child and ROUND.fullmatch(parent), "wrong predecessor"
+                )
+                [prior] = _ledger(team).list_experiments(
+                    team_id="dawn", round_id=parent
+                )
+                require(
+                    prior["status"] == "accepted"
+                    and prior["spec"]["operation"] == depth.DEPTH,
+                    "unreviewed baseline",
+                )
+                before = _package(root, team, parent, prior)
+                require(
+                    read(batch / "references.json", hashes["references.json"])["origin"]
+                    == before["result"],
+                    "wrong parent result",
+                )
+                parent_batch = root / before["batch"]
+            summary = depth.verified(batch, hashes, spec, child, parent_batch)
+            return {**record, "protocol": spec["operation"], "summary": summary}
         if (
             spec["operation"] == "natural-end"
             and {"program.json", "references.json", "protocol.json"} <= hashes.keys()
@@ -219,8 +244,13 @@ def _current(root, team, ledger, child, status):
     rid = {"team_id": "dawn", "round_id": child}
     items = ledger.list_experiments(**rid)
     if not any(x["spec"].get("operation") == "interrupt-resume-flag" for x in items):
-        if len(items) != 1 or (status != "awaiting_review" and
-            not (status == "accepted" and items[0]["spec"].get("operation") == "natural-end")):
+        if len(items) != 1 or (
+            status != "awaiting_review"
+            and not (
+                status == "accepted"
+                and items[0]["spec"].get("operation") in {"natural-end", *depth.SCORERS}
+            )
+        ):
             return None
         spec = items[0]["spec"]
         if not spec.get("operation") or not all(

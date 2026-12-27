@@ -88,8 +88,10 @@ Dawn 调度器识别已回收的冻结评测和审核退回的草案。无执行
 策略位于 `dispatch/loop-policy.json`，部署者固定以下字段。模型输出不能改策略。
 
 * `adapter` 和 `delivery` 沿用既有审查适配器组合摘要和会话投递模块摘要。`agents` 的 author、lead、review 分别绑定团队证据核验人、负责人、独立复核人的不同账号。会话响应要匹配请求、模型、轮次和材料摘要。
-* `protocols` 按 operation 映射到 weights、metrics、budget 三个非空字符串。登记权重摘要和实际冻结的指标、额度。样本取 questions.json 摘要，方法取冻结方案。复算支持 interrupt-resume-flag 和带完整协议、程序、参照件的 natural-end。后者检查 12 题、108 次生成、零读出对照及各档 EOS。不能将延长生成后的结束当作能力提升。
+* `protocols` 按 operation 映射到 weights、metrics、budget 三个非空字符串。登记权重摘要和实际冻结的指标、额度。样本取 questions.json 摘要，方法取冻结方案。复算支持下述配对诊断、interrupt-resume-flag 和带完整协议、程序、参照件的 natural-end。后者检查 12 题、108 次生成、零读出对照及各档 EOS。不能将延长生成后的结束当作能力提升。
 * `history` 是历史补录数组，每项有 round、status、plan。plan 包含 operation、method、weights、sample、metrics、budget、question、falsifier。项目内同协议已索引的历史包自动参与，未入索引的旧实验需补录。标题、问题或判负措辞变化不构成新实验。指纹只能发现规范化后相同的干预，近义改写和科学信息增益仍由两人审核。
+
+两种配对诊断均固定 16 组。paired-recurrent-depth 核对首答、末答和完整回答的一致性，按冻结标准比较自然步数与增加步数的逐题得失。paired-order-control 还要找到已签收的前轮，复算原结果，逐组核对题目、原始标签、权重和参照来源。两种协议只读取数据和核对文件摘要，不执行包内评分代码。输出 descriptive_only，只记胜、负和净差，不触发晋级。变更协议或评分程序后须另行核验，不能套用这两种规则。
 
 审核退回时只认当前未发出的唯一批次。逐项回应异议，重复方案直接退回，修订后重新送两个独立会话。最多三次，遇安全否决立即停止。每次材料与回执保存在 `dispatch/loop/<ticket>/`。plan_reviewed 对应 reviewed-plan.json，原 hold 不变，后续执行包必须重新冻结并通过原有准入。
 

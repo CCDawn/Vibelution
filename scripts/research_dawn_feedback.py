@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 from core.research.workflow.dawn_continuation import canonical, digest, read, require
+from scripts import research_dawn_depth as depth
 
 BATCH = re.compile(r"r[0-9]+[a-z]?-[0-9]{8}")
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -169,6 +170,21 @@ def _post_review(root, record, summary):
     ):
         _bound(batch / key, official[key])
     pins = note["pins"]
+    if record.get("protocol") in depth.SCORERS:
+        tally = _bound(science / "recount.json", pins["recount.json"])
+        require(
+            tally["result"] == record["result"]
+            and canonical(tally["measurement"]) == canonical(summary),
+            "independent paired recount disagreement",
+        )
+        return _signatures(
+            science,
+            pins,
+            note,
+            kb_path,
+            note_path,
+            roles=("post-primary", "post-review"),
+        )
     if record.get("protocol") == "natural-end":
         tally = _bound(science / "recount.json", pins["recount.json"])
         require(
@@ -181,7 +197,14 @@ def _post_review(root, record, summary):
             },
             "independent recount disagreement",
         )
-        return _signatures(science, pins, note, kb_path, note_path, natural=True)
+        return _signatures(
+            science,
+            pins,
+            note,
+            kb_path,
+            note_path,
+            roles=("post-primary-2", "post-review-2"),
+        )
     audit = _bound(science / "paired-result.json", pins["paired-result.json"])
     # The independent tally omits the optional reverse-order diagnostic.
     _paired(summary, audit, official, record)
@@ -223,12 +246,9 @@ def _paired(summary, audit, official, record):
     )
 
 
-def _signatures(science, pins, note, kb_path, note_path, *, natural=False):
-    roles = (
-        ("post-primary-2", "post-review-2")
-        if natural
-        else ("post-audit-v1", "post-disambiguation-v1")
-    )
+def _signatures(science, pins, note, kb_path, note_path, *, roles=None):
+    verify_post = roles is not None
+    roles = roles or ("post-audit-v1", "post-disambiguation-v1")
     receipts = []
     for role in roles:
         key = role + "/accepted.json"
@@ -246,7 +266,7 @@ def _signatures(science, pins, note, kb_path, note_path, *, natural=False):
         receipts.append(receipt)
     _distinct(receipts)
     decisions = [json.loads(r["answer"]) for r in receipts]
-    if natural:
+    if verify_post:
         post = _bound(science / "post-review.json", pins["post-review.json"])
         require(
             post["result"] == note["official"]["result.json"]
@@ -295,6 +315,19 @@ def review_action(root, record):
         }
     summary = record["summary"]
     try:
+        if record.get("protocol") in depth.SCORERS:
+            wins, losses, net = summary["primary"]
+            status.update(
+                operation=record["protocol"],
+                pairs=16,
+                wins=wins,
+                losses=losses,
+                net=net,
+                generations=summary["generations"],
+                finding="descriptive_only",
+            )
+            status.update(_post_review(root, record, summary))
+            return status
         if record.get("protocol") == "natural-end":
             status.update(
                 primary=summary["primary"],
