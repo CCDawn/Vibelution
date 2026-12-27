@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import gi
 
@@ -74,11 +75,8 @@ def _sync():
     return screen
 
 
-def windows():
-    # Only a unique, visible match for the same local process on BOTH buses
-    # is eligible. A second display on the user's accessibility bus is not.
+def clients():
     screen = _sync()
-    visible = {}
     for w in screen.get_windows()[:256]:
         pid, title = w.get_pid(), (w.get_name() or "").strip()
         if pid <= 0 or not title or len(title) > 240 or w.is_minimized() or w.is_skip_tasklist():
@@ -90,7 +88,14 @@ def windows():
                 continue
         except OSError:
             continue
-        visible.setdefault((pid, title), []).append(w.get_xid())
+        yield {"pid": pid, "title": title, "window_id": w.get_xid(), "is_on_screen": True}
+
+
+def windows():
+    # Controls must uniquely identify the same process on both buses.
+    visible = {}
+    for w in clients():
+        visible.setdefault((w["pid"], w["title"]), []).append(w["window_id"])
     desktop = Atspi.get_desktop(0)
     desktop.clear_cache()
     matches = {}
@@ -205,8 +210,27 @@ class Driver:
     def __init__(self):
         self.expected = None
         self.activity = Activity()
+        self.pixels = None
 
     def call(self, name, args):
+        if name in ("pixel_windows", "pixel_snapshot", "pixel_action"):
+            self.expected = None
+            if name == "pixel_windows":
+                return {"status": "ok", "windows": list(clients())}
+            from linux_x11_pixels import ManualTakeover, PixelSession
+
+            try:
+                if self.pixels is None:
+                    self.pixels = PixelSession(self.activity, clients)
+                if name == "pixel_snapshot":
+                    return {"status": "ok", "snapshot": self.pixels.snapshot(args)}
+                self.pixels.act(args)
+                return {"status": "ok"}
+            except ManualTakeover:
+                return {"status": "manual"}
+            except (GLib.Error, ValueError, OSError):
+                return {"status": "pixels_blocked"}
+        self.pixels = None
         if name == "windows":
             return {"status": "ok", "windows": [w for w, _ in windows()]}
         if name == "snapshot":
@@ -258,4 +282,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     main()

@@ -281,6 +281,7 @@ def test_linux_agent_calls_bind_to_a_fresh_window_and_never_fall_back(desktop, m
         return json.loads(result)
 
     assert not invoke(action="hotkey", window="Form", text="ctrl+v")["ok"]
+    desktop.policy["networkAccess"] = "none"
     assert not invoke(action="observe", window="Form", screenshot=True)["ok"]
     before = invoke(action="observe", window="Form")
     assert before["modality"] == "atspi" and before["elements"][0]["value"] == ""
@@ -294,3 +295,67 @@ def test_linux_agent_calls_bind_to_a_fresh_window_and_never_fall_back(desktop, m
     assert result["verified"] and result["executed"] == 2 and state["text"] == "中文"
     assert not invoke(action="sequence", observation_id=ticket, steps=steps)["ok"]
     assert sent == ["entry", "save"]
+
+
+def test_linux_pixels_require_an_approved_unchanged_image_for_each_gesture(desktop, monkeypatch):
+    from core.web.services import personal_assistant_computer_vision as vision
+
+    monkeypatch.setattr(computer, "execute", desktop.real_execute)
+    monkeypatch.setattr(computer, "_use_linux_desktop", lambda access: access is not None)
+    for attr, value in {"_grant": None, "_observations": {}, "_model_windows": {}, "_active": None,
+                        "_status": "idle", "_quarantine": None, "_event": lambda *a, **kw: None}.items():
+        monkeypatch.setattr(computer, attr, value)
+    for module in (computer.adapter, computer.linux_desktop):
+        monkeypatch.setattr(module, "process_identity", lambda pid: (1, "/usr/bin/browser"))
+    state = {"fingerprint": "original", "data": "private-frame"}
+    sent = []
+
+    def call(self, name, args):
+        if name == "pixel_windows":
+            return {"status": "ok", "windows": [{"pid": 25, "window_id": 42, "title": "Canvas", "is_on_screen": True}]}
+        assert (args["pid"], args["xid"], args["title"]) == (25, 42, "Canvas")
+        if name == "pixel_snapshot":
+            return {"status": "ok", "snapshot": {
+                "fingerprint": state["fingerprint"], "capture_id": "local", "size": [120, 80],
+                "incomplete": False, "elements": [], "modality": "x11_window_screenshot",
+                "images": [{"data": state["data"]}]}}
+        assert name == "pixel_action" and args["capture"] == "local"
+        sent.append(args)
+        return {"status": "ok"}
+
+    def describe(images, owner, check, access, *, size, window_pixels):
+        assert window_pixels
+        assert access.vision and not check() and size == [120, 80]
+        assert images == [{"data": state["data"]}]
+        return "Canvas"
+
+    monkeypatch.setattr(vision, "describe_window", describe)
+    monkeypatch.setattr(computer.linux_desktop.LinuxConnection, "_call", call)
+
+    def invoke(**args):
+        result, _ = desktop.executor.execute(TOOL, args, tool_call_id=f"pixel-{len(desktop.approvals)}")
+        assert "private-frame" not in result
+        return json.loads(result)
+
+    def observe():
+        result = invoke(action="observe", window="Canvas", screenshot=True)
+        assert result["modality"] == "x11_window_screenshot" and result["elements"] == []
+        assert result["screenshotSize"] == {"width": 120, "height": 80}
+        return result["observationId"]
+
+    old = observe()
+    state["data"] = "changed"
+    assert not invoke(action="click_at", x=0, y=0, observation_id=old)["ok"]
+    old = observe()
+    state["fingerprint"] = "moved"
+    assert not invoke(action="click_at", x=0, y=0, observation_id=old)["ok"]
+    assert not invoke(action="drag", x=0, y=0, to_x=120, to_y=79, observation_id=observe())["ok"]
+    assert not invoke(action="click", element_id="0", observation_id=observe())["ok"]
+    assert not sent
+    for action, coords in [("click_at", {}), ("drag", {"to_x": 119, "to_y": 79})]:
+        args = dict(action=action, x=0, y=0, observation_id=observe(), **coords)
+        result = invoke(**args)
+        assert result["ok"] and result["needsObservation"] and not result["verified"]
+        assert result["executed"] == 1 and "observationId" not in result
+        assert not invoke(**args)["ok"]
+    assert [a["action"] for a in sent] == ["click_at", "drag"]

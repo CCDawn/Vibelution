@@ -544,6 +544,10 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                         or time.monotonic() - old["created"] > OBSERVATION_SECONDS):
                     raise adapter.ComputerBlocked("观察凭据已过期、已用或不属于本轮，请重新观察。", "Invalid observation. Observe again.")
                 del _observations[observation_id]
+            pixels = pixel_step(actions[0])
+            if linux and pixels != bool(old["frame"]):
+                raise adapter.ComputerBlocked("像素操作需要截图观察，控件操作需要控件观察，请重新观察。",
+                                              "Use a window image for pixels and a control observation for controls.")
             window_record = dict(old["window"])
             _require(check)
             connection = connection_type(check, allow_installed=True) if access else connection_type(check)
@@ -552,7 +556,6 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                 _active = connection
                 _status, _message = "working", ("正在观察并核对目标窗口。", "Observing and checking the target window.")
             _require(check)
-            pixels = pixel_step(actions[0])
             before = connection.snapshot(window_record, images=pixels)
             _require(check)
             if pixels and (not old["frame"] or old["frame"] != frame_digest(before)):
@@ -564,16 +567,22 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                                         lambda: _require(check), progress)
             with _lock:
                 _require(check)
-                result = _observe(owner, after, window_record, access)
+                result = _observe(owner, after, window_record, access) if after is not None else {"ok": True}
                 _status, _message = "ready", ("本次输入已结束；下一步仍需核对窗口。", "This input has finished. The window must still be checked before the next step.")
             success = (_text("文本已读取核对。", "The text was read back and verified.")
                        if action in {"set_value", "type_text"} else _text("已核对指定结果。", "The specified result was verified."))
             result.update(status="completed" if verified else "unverified", verified=verified,
                           executed=progress["executed"], needsObservation=not verified,
                           message=success if verified else _text("输入已送达，业务效果仍须根据窗口重新核对；未自动重试。", "Input was delivered. Its effect must still be checked against the window; no automatic retry was attempted."))
+            if linux and pixels:
+                result["message"] = _text("已向目标窗口发送事件，请重新截图核对效果，不要自动重放。",
+                                          "Events sent to target window. Observe with screenshot=true to verify. Do not replay.")
         else:
             _require(check)
-            connection = connection_type(check, allow_installed=True) if access else connection_type(check)
+            if linux:
+                connection = linux_desktop.LinuxConnection(check, pixels=access.vision)
+            else:
+                connection = adapter.Connection(check, allow_installed=True) if access else adapter.Connection(check)
             connection.__enter__()
             with _lock:
                 _active = connection
@@ -606,12 +615,14 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                     _active = None
                 connection = None
                 from .personal_assistant_computer_vision import describe_window
-                description = describe_window(images, owner, check, access, size=before.get("size"))
+                description = describe_window(images, owner, check, access, size=before.get("size"),
+                                              window_pixels=linux)
                 with _lock:
                     _require(check)
                     result = _observe(owner, before, window_record, access)
                     _status, _message = "ready", ("已完成本次观察；下一步仍需核对窗口。", "This observation is complete. The window must still be checked before the next step.")
-                result.update(modality="window_screenshot_and_uia", visualDescription=description)
+                result.update(modality="x11_window_screenshot" if linux else "window_screenshot_and_uia",
+                              visualDescription=description)
                 if before.get("size") and all(type(n) is int and n > 0 for n in before["size"]):
                     result["screenshotSize"] = dict(zip(("width", "height"), before["size"]))
             else:

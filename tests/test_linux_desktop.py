@@ -28,7 +28,7 @@ def test_linux_driver_is_local_ordinary_only(monkeypatch):
             linux.LinuxConnection(lambda: "").create_client().launch_spec()
 
 
-@pytest.mark.parametrize("action", ["hotkey", "scroll", "click_at", "double_click", "drag", "launch"])
+@pytest.mark.parametrize("action", ["hotkey", "scroll", "launch"])
 def test_no_foreground_fallback(action):
     with pytest.raises(ComputerBlocked):
         linux.check_action(action, False, None)
@@ -36,9 +36,12 @@ def test_no_foreground_fallback(action):
         linux.check_action("sequence", False, [{"action": "set_value"}, {"action": action}])
 
 
-def test_no_unapproved_capture_or_mixed_gestures():
+@pytest.mark.parametrize("action", ["click_at", "right_click", "double_click", "drag"])
+def test_pixel_actions_are_standalone_and_require_a_separate_observation(action):
+    linux.check_action("observe", True, None)
+    linux.check_action(action, False, None)
     with pytest.raises(ComputerBlocked):
-        linux.check_action("observe", True, None)
+        linux.check_action("sequence", False, [{"action": action}])
     linux.check_action("sequence", False, [{"action": "type_text"}, {"action": "click"}])
 
 
@@ -181,3 +184,27 @@ def test_worker_revalidates_at_dispatch_and_consumes_snapshot_even_on_refusal(wo
     driver.call("snapshot", {})
     driver.activity.changed = lambda: True
     assert driver.call("act", args)["status"] == "manual"
+
+
+def test_linux_landmarks_scale_axes_independently_and_only_once():
+    from core.web.services.personal_assistant_computer_vision import _pixel_description
+
+    report = """```json
+    {"description":"Visible","points":[{"label":"start","x":500,"y":560},
+      {"label":"corner","x":1000,"y":1000},{"label":"origin","x":0,"y":0},
+      {"label":"bad","x":true,"y":2},{"label":"outside","x":1001,"y":400}]}
+    ```"""
+    result = _pixel_description(report, [1120, 780])
+    assert "start (560, 436)" in result and "corner (1119, 779)" in result and "origin (0, 0)" in result
+    assert "bad" not in result and "outside" not in result and "Visible" in result
+    for invalid in ("plain text (500,560)", "[]", '{"points":[]}', '{"description":"yes","points":false}'):
+        with pytest.raises(ValueError):
+            _pixel_description(invalid, [1120, 780])
+
+
+def test_pixel_capture_excludes_sensitive_apps_before_reading(monkeypatch):
+    connection = linux.LinuxConnection(lambda: "", pixels=True)
+    monkeypatch.setattr(connection, "_request", lambda *a, **kw: pytest.fail("captured"))
+    for app in ["konsole", "keepassxc", "pinentry-qt"]:
+        with pytest.raises(ComputerBlocked):
+            connection.snapshot({"executable": "/usr/bin/" + app}, images=True)

@@ -119,6 +119,10 @@ def run_steps(connection, window, before, steps, guard, progress):
             expected = connection.act(window, step.action, element, step.text)
         progress.update(dispatching=False, executed=index + 1)
         guard()
+        if pixel_step(step) and before.get("modality") == "x11_window_screenshot":
+            # X11 only acknowledges dispatch. A second screenshot needs a new
+            # approval, and a pixel-only target may have no accessible tree.
+            return None, False
         after = connection.snapshot(window)
         guard()
         verified = not after["incomplete"]
