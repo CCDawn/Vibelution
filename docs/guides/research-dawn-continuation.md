@@ -13,6 +13,7 @@ msa2 的 `vibelution-dawn-director.timer` 使用 `scripts/research_dawn_continua
 * `joint_hold` 且完整性通过时只利用冻结结果按成对样本复算，比较换名、截断、共同失败与共同偏移，形成待证伪问题。计数错误或证据不完整时停止。配置受信适配器后，沿知识摘要追溯最近三轮，调用团队负责人和独立复核；同一组输入复用请求与回执。新方向为 `direction_ready` 或 `held_after_review`，只供新一轮立项。原批次的 `record_only` 不产生执行授权。
 * `waiting_approval` 和 `waiting_release_review` 分别等待实验规格审批和同一轮次、修订、执行包的独立复核。任何修改都需要重新核对。不得伪造回执补齐。
 * 冻结评测失败后重新签发的同轮实验，只有同一来源、同一协议、唯一一份签收且其余全部拒收，才核对签收包、知识记录和父轮对应的唯一建轮回执。已有草案可以显示为 `waiting_review`。此路径只读，不为多次尝试选择实验，不建轮、不补发授权。
+* 单份 `dawn-frozen-*` 评测正式签收入库后，若旧票据未覆盖当前轮，调度器按已签收结果核对包、统计、零更新、两份独立复核原始答复及知识记录。控制版本未变化、无在途任务、无退回、无其他草案时，复用按父轮去重的建轮流程。预览显示 `draft_successor`，登记后进入 `waiting_review`。中断后按同一建轮回执恢复。缺少有效复核或证据不一致时停在 `review_conflict`，不改旧票据，不自动提交评审或启动实验。
 * 对已签收训练结果创建的后继草案，常驻调度先检查现有执行包的退回意见，再按当前策略、交接和草案重算首审票据。核对最终回执、对应修订、作者与独立双审的原始投递后，`plan_reviewed` 的下一步为 `prepare_execution_package`。可按 `ticket` 到 `dispatch/loop/<ticket>/reviewed-plan.json` 取方案，按 `review` 核对摘要。此时仍是草案，四项执行权限全部关闭，必须另行冻结执行包、审核和准入。
 * 该核对不提交会话。缺少临时状态文件 `loop-status.json` 时仍可从完整终态恢复。同一草案的终态相互冲突或原始回执不符时显示 `review_conflict`。未通过时保留 `revision_limit`、`precheck_hold` 或 `safety_hold`，常驻调度不会重开审核。
 
