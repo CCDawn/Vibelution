@@ -10,7 +10,7 @@ from scripts import research_dawn_depth as depth
 from scripts import research_dawn_draft as draft
 from scripts import research_dawn_feedback as feedback
 from scripts import research_dawn_return as returned
-from scripts.research_dawn_repeat import duplicate, fingerprint
+from scripts.research_dawn_repeat import duplicate, fingerprint, history_index
 
 BOUNDARY = {"training": False, "rental": False, "promote": False, "execution": False}
 EDIT = ("method", "question", "falsifier")
@@ -110,6 +110,8 @@ def panel(send, subject, *, result=False):
 def revise(source, plan, issues, history, send, folder):
     """New independent sessions per revision. Never reuse an execution certificate."""
     tried = [*history, {"plan": plan, "round": source["round"], "status": "rejected"}]
+    seen = history_index(tried)
+    excluded = [row["plan"]["method"][:500] for row in tried[-5:]]
     for attempt in range(1, MAX_ATTEMPTS + 1):
         task = {
             "source": source,
@@ -117,7 +119,7 @@ def revise(source, plan, issues, history, send, folder):
             "previous": plan,
             "issues": issues,
             "boundary": BOUNDARY,
-            "excluded": [x["plan"]["method"][:500] for x in tried[-5:]],
+            "excluded": excluded[-5:],
         }
         author = send(
             "author",
@@ -137,12 +139,13 @@ def revise(source, plan, issues, history, send, folder):
             "incomplete revision",
         )
         plan = {**plan, **{k: a[k].strip() for k in EDIT}}
-        repeated = duplicate(plan, tried)
+        key = fingerprint(plan)
+        repeated = seen.get(key)
         subject = {
             "task": task,
             "author": author,
             "plan": plan,
-            "fingerprint": fingerprint(plan),
+            "fingerprint": key,
         }
         votes = [] if repeated else panel(send, subject)
         receipt = {"subject": subject, "votes": votes, "duplicate": repeated}
@@ -171,7 +174,8 @@ def revise(source, plan, issues, history, send, folder):
                 "plan": plan,
                 "review": sha(receipt),
             }
-        tried.append({"plan": plan, "round": source["round"], "status": "rejected"})
+        seen[key] = source["round"]
+        excluded.append(plan["method"][:500])
     return {"state": "revision_limit", "attempt": MAX_ATTEMPTS, "issues": len(issues)}
 
 
@@ -392,7 +396,6 @@ def history(root, ledger, source, policy):
                     else r["status"],
                 }
             )
-    duplicate(source["plan"], rows)
     return rows
 
 
@@ -451,8 +454,9 @@ def tick(root, team, pin, *, execute=False):
     folder = dispatch / "loop" / token
     require(folder.resolve() == folder, "indirect loop directory")
     measurement = source["state"] == "review_measurement"
-    rows = [] if measurement else history(root, ledger, source, policy)
     if not execute:
+        rows = [] if measurement else history(root, ledger, source, policy)
+        history_index(rows)
         return {**out, "historyCount": len(rows)}
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with c.exclusive(dispatch / "loop.lock"):
@@ -494,7 +498,7 @@ def tick(root, team, pin, *, execute=False):
                 {**action, "round": source["round"]},
                 source["plan"],
                 source["issues"],
-                rows,
+                history(root, ledger, source, policy),
                 send,
                 folder,
             )

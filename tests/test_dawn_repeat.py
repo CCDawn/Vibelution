@@ -304,3 +304,20 @@ def test_public_interface_has_no_override_knob() -> None:
 
     with pytest.raises(TypeError):
         repeat.duplicate(make_plan(), [], override=True)
+
+
+def test_duplicate_validates_each_eligible_row_once(monkeypatch):
+    history = [
+        {"round": str(i), "status": "accepted", "plan": make_plan(method=str(i))}
+        for i in range(3)
+    ]
+    calls = []
+    original = repeat.fingerprint
+
+    def track(plan):
+        calls.append(plan["method"])
+        return original(plan)
+
+    monkeypatch.setattr(repeat, "fingerprint", track)
+    assert repeat.duplicate(make_plan(method="1"), history) == "1"
+    assert sorted(calls) == ["0", "1", "1", "2"]

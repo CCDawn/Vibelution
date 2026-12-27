@@ -1564,3 +1564,17 @@ def test_handed_draft_is_invalidated_during_verification(
     assert cycle.tick(tmp_path, fixture["team"], execute=True) == {
         "state": "superseded"
     }
+
+
+def test_ticket_change_while_reading_hold_supersedes_draft(tmp_path, monkeypatch):
+    from scripts import research_dawn_feedback as feedback
+
+    fixture = followed_draft(tmp_path)
+    ticket = tmp_path / "dispatch/active-return.json"
+
+    def change_ticket(*_args):
+        put(ticket, **dict(read(ticket), round=fixture["rid"]))
+        return {"state": "revision_required"}
+
+    monkeypatch.setattr(feedback, "held_action", change_ticket)
+    assert cycle.tick(tmp_path, fixture["team"]) == {"state": "superseded"}

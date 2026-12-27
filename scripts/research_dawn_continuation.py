@@ -886,58 +886,40 @@ def tick(
         "return and handoff disagree",
     )
     if ticket["round"] != parent:
-        held = recorded_stop(root, handoff, state, control)
-        if held is not None:
-            if (
-                status(control) != state
-                or read(path) != handoff
-                or read(pin_path) != ticket
-            ):
-                return {"state": "superseded"}
-            return held
-        drafted = (
-            handed_draft(root, team, handoff, state)
-            if ticket.get("kind") == "completed_training"
-            else None
-        )
-        if drafted is not None:
-            folder = drafted["folder"]
-            try:
-                stable = (
-                    status(control) == state
-                    and read(path) == handoff
-                    and read(pin_path) == ticket
-                    and read(folder / "finish-control.json") == drafted["finished"]
-                    and read(folder / "follow-result.json") == drafted["follow"]
-                    and read(folder / "signoff.json") == drafted["proof"]
-                    and read(folder / "evidence_receipt.json") == drafted["record"]
-                )
-            except (OSError, ValueError):
-                stable = False
-            if not stable:
-                return {"state": "superseded"}
-            from scripts.research_dawn_feedback import held_action
+        # A stale ticket may explain a handoff, but must never authorize execution.
+        drafted = followup = None
+        if handoff["stage"] == "recorded":
+            followup = recorded_stop(root, handoff, state, control)
+        elif not state["active"]:
+            if ticket.get("kind") == "completed_training":
+                drafted = handed_draft(root, team, handoff, state)
+            if drafted is not None:
+                from scripts.research_dawn_feedback import held_action
 
-            action = held_action(root, drafted["result"]["child"], state["revision"])
-            if status(control) != state or read(path) != handoff:
-                return {"state": "superseded"}
-            return action or drafted["result"]
-        if handoff["stage"] == "drafted" and not state["active"]:
-            from scripts.research_dawn_return import successor
+                followup = held_action(root, handoff["nextRoundId"], state["revision"])
+                followup = followup or drafted["result"]
+            else:
+                from scripts.research_dawn_return import successor
 
-            try:
-                followup = successor(root, team, handoff, state)
-            except _REVIEW_ERRORS:
-                followup = {"state": "review_conflict", "nextAction": "check_receipts"}
-            if (
-                status(control) != state
-                or read(path) != handoff
-                or read(pin_path) != ticket
-            ):
+                try:
+                    followup = successor(root, team, handoff, state)
+                except _REVIEW_ERRORS:
+                    followup = {"state": "review_conflict", "nextAction": "check_receipts"}
+        try:
+            if drafted is not None:
+                folder = drafted["folder"]
+                if (
+                    read(folder / "finish-control.json") != drafted["finished"]
+                    or read(folder / "follow-result.json") != drafted["follow"]
+                    or read(folder / "signoff.json") != drafted["proof"]
+                    or read(folder / "evidence_receipt.json") != drafted["record"]
+                ):
+                    return {"state": "superseded"}
+            if status(control) != state or read(path) != handoff or read(pin_path) != ticket:
                 return {"state": "superseded"}
-            if followup:
-                return followup
-        return {"state": "waiting_return_ticket", "parent": parent}
+        except (OSError, ValueError):
+            return {"state": "superseded"}
+        return followup or {"state": "waiting_return_ticket", "parent": parent}
     require(re.fullmatch(r"r[0-9]+[a-z]?-[0-9]{8}", ticket["batch"]), "invalid batch")
     folder = root / ticket["batch"]
     require(

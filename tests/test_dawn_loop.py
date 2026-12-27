@@ -36,11 +36,13 @@ POLICY = {
 class Provider:
     def __init__(self, verdicts=(), methods=()):
         self.calls = []
+        self.invocations = 0
         self.verdicts = iter(verdicts)
         self.methods = iter(methods)
         self.ids = {}
 
     def __call__(self, role, prompt):
+        self.invocations += 1
         key = prompt.split("\nsubject=")[1].splitlines()[0]
         content = json.loads(prompt.split("\n材料=", 1)[1])["data"]
         if prompt not in self.ids:
@@ -254,8 +256,11 @@ def test_negative_measurement_carries_evidence_once_after_crash(tmp_path, monkey
 def test_review_does_not_replace_recount_or_knowledge(tmp_path, monkeypatch):
     go, ledger, _, action, provider, _ = fixture(tmp_path, monkeypatch)
     action["nextAction"] = "independent_review"
-    assert go()["state"] == go()["state"] == "awaiting_recount"
-    assert provider.calls == ["lead", "review"]
+    first = go()
+    [final] = (tmp_path / "dispatch/loop").glob("*/final.json")
+    assert first["state"] == "awaiting_recount" and c.read(final) == first
+    assert go() == first
+    assert provider.calls == ["lead", "review"] and provider.invocations == 2
     assert (
         ledger.get_experiment(team_id="dawn", experiment_id=action["experiment"])[
             "status"
@@ -330,7 +335,10 @@ def test_held_round_uses_original_objections_and_never_issues(tmp_path, monkeypa
     assert go(False)["state"] == "revise_plan"
     result = go()
     assert result["state"] == "plan_reviewed" and not result["execution"]
-    assert go() == result and len(provider.calls) == 6
+    with monkeypatch.context() as replay:
+        replay.setattr(loop, "history", lambda *_: pytest.fail("rescanned history"))
+        assert go() == result
+    assert len(provider.calls) == provider.invocations == 6
     assert not (b / "issued.json").exists() and not ledger.list_experiments(
         team_id="dawn", round_id=child
     )
@@ -385,3 +393,77 @@ def test_natural_end_recounts_eos_and_rejects_false_primary():
 def test_empty_pin_cannot_fall_back_to_the_launch_path(tmp_path):
     with pytest.raises(ValueError, match="policy digest"):
         c.run(tmp_path, tmp_path, loop_pin="", execute=True)
+
+
+def test_history_during_review_rejects_duplicate_plan(tmp_path, monkeypatch):
+    go, ledger, team, action, provider, _ = fixture(tmp_path, monkeypatch)
+    rid = action["child"]
+    before_round = ledger.get_round(team_id="dawn", round_id=rid)
+    before_exp = ledger.get_experiment(
+        team_id="dawn", experiment_id=action["experiment"]
+    )
+    before_handoff = c.read(team / "automation.json")
+    history_rounds = []
+
+    def add_history():
+        history_rid = ledger.create_round(
+            team_id="dawn",
+            project_id=before_round["projectId"],
+            actor=lead,
+            idempotency_key="history-round",
+            title="Dawn history",
+            objective="concurrent duplicate",
+        )["aggregateId"]
+        batch = tmp_path / "r220a-20261227"
+        plan = {
+            **PLAN,
+            "method": "shared intervention",
+            "training": False,
+            "promote": False,
+            "rental": False,
+        }
+        files = {
+            "plan.json": put(batch / "plan.json", plan),
+            "questions.json": put(batch / "questions.json", {"cases": []}),
+        }
+        release = put(
+            batch / "release.json",
+            {"files": files, "round": history_rid, "revision": 0},
+        )
+        experiment = prepare(
+            ledger,
+            history_rid,
+            {"operation": PLAN["operation"], "release": release},
+        )
+        transition(ledger, {"round_id": history_rid}, "start_round", c.EXEC)
+        put(
+            tmp_path / "dawn-p0/package-locations" / (history_rid + ".json"),
+            {"locations": {experiment + "/result.json": batch.name + "/result.json"}},
+        )
+        history_rounds.append(history_rid)
+
+    def during_review(role, prompt):
+        if role == "review" and not history_rounds:
+            add_history()
+        return provider(role, prompt)
+
+    provider.methods = iter(["shared intervention"])
+    monkeypatch.setattr(loop, "native", lambda *_: during_review)
+    with pytest.raises(ValueError, match="new duplicate"):
+        go()
+    [history_rid] = history_rounds
+    current = ledger.get_round(team_id="dawn", round_id=history_rid)
+    assert current["status"] == "running"
+    assert (
+        ledger.get_experiment(team_id="dawn", experiment_id=action["experiment"])
+        == before_exp
+    )
+    assert ledger.get_round(team_id="dawn", round_id=rid) == before_round
+    assert c.read(team / "automation.json") == before_handoff
+    assert provider.calls == ["author", "lead", "review"]
+    [reviewed] = (tmp_path / "dispatch/loop").glob("*/reviewed-plan.json")
+    assert (reviewed.parent / "revision-1.json").is_file()
+    assert not (reviewed.parent / "record.json").exists()
+    assert not (reviewed.parent / "final.json").exists()
+    rounds = ledger.list_rounds(team_id="dawn", project_id=before_round["projectId"])
+    assert len(rounds) == 2

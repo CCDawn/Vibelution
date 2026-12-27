@@ -102,7 +102,7 @@ def fingerprint(plan: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _history_plan(row: object, index: int) -> tuple[str, str, dict | None]:
+def _history_plan(row: object, index: int) -> tuple[str, str | None]:
     if not isinstance(row, dict):
         raise ValueError(f"history[{index}] must be a dict")  # noqa: TRY004
     if set(row) != _HISTORY_FIELDS:
@@ -122,30 +122,30 @@ def _history_plan(row: object, index: int) -> tuple[str, str, dict | None]:
     if status in _IGNORED_STATUSES:
         if not isinstance(plan, dict):
             raise ValueError(f"history[{index}].plan must be a dict")
-        return round_id, status, None
+        return round_id, None
 
     if status not in _CONSIDERED_STATUSES:
         raise ValueError(f"history[{index}].status is unsupported: {status!r}")
 
     try:
-        fingerprint(plan)
+        return round_id, fingerprint(plan)
     except ValueError as exc:
         raise ValueError(f"history[{index}].plan: {exc}") from exc
-    return round_id, status, plan
+
+
+def history_index(history: list[dict]) -> dict[str, str]:
+    """Validate all rows, retaining the first eligible round for each plan."""
+    if not isinstance(history, list):
+        raise ValueError("history must be a list")  # noqa: TRY004
+    rounds: dict[str, str] = {}
+    for index, row in enumerate(history):
+        round_id, key = _history_plan(row, index)
+        if key is not None:
+            rounds.setdefault(key, round_id)
+    return rounds
 
 
 def duplicate(plan: dict, history: list[dict]) -> str | None:
     """Return the first matching considered round, or None."""
-
     target = fingerprint(plan)
-    if not isinstance(history, list):
-        raise ValueError("history must be a list")  # noqa: TRY004
-
-    matched_round: str | None = None
-    for index, row in enumerate(history):
-        round_id, _status, historical_plan = _history_plan(row, index)
-        if historical_plan is None:
-            continue
-        if matched_round is None and fingerprint(historical_plan) == target:
-            matched_round = round_id
-    return matched_round
+    return history_index(history).get(target)
