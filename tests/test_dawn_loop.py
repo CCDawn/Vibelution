@@ -559,6 +559,51 @@ def test_first_draft_author_panel_revision_and_replay(tmp_path, monkeypatch):
     assert not (tmp_path / scope["batch"] / "issued.json").exists()
 
 
+def test_first_draft_keeps_signed_structured_reply_during_resubmission(
+    tmp_path, monkeypatch
+):
+    go, _, _, provider = initial_draft(tmp_path, monkeypatch)
+    replies = []
+
+    def structured(role, prompt):
+        identity, answer = provider(role, prompt)
+        if role == "author":
+            decision, handling = next(iter(answer["responses"].items()))
+            replies.append(
+                {decision[:12]: {"decision": decision, "handling": handling}}
+            )
+            answer = {**answer, "responses": replies[-1]}
+        return identity, answer
+
+    monkeypatch.setattr(loop, "native", lambda *_: structured)
+    result = go()
+    assert result["state"] == "plan_reviewed" and result["attempt"] == 2
+    folder = tmp_path / "dispatch/loop" / result["ticket"]
+    for number, original in enumerate(replies, 1):
+        subject = c.read(folder / f"revision-{number}.json")["subject"]
+        assert subject["author"]["answer"]["responses"] == original
+    assert go() == result and provider.calls == ["author", "lead", "review"] * 2
+
+
+def test_reply_requires_exact_decisions_and_one_nonempty_handling_per_issue():
+    first, second = "a" * 64, "a" * 63 + "b"
+    issues = [{"decision": first}, {"decision": second}]
+    reply = {"decision": first, "handling": "new control"}
+    short = first[:12]
+    assert loop.answers_issues({short: reply, second: "updated"}, issues)
+    for invalid in (
+        {short: "prefix alone", second: "updated"},
+        {short: reply, first: "duplicate"},
+        {short: {**reply, "decision": "a" * 63 + "c"}, second: "updated"},
+        {"b" * 12: reply, second: "updated"},
+        {short: {**reply, "execution": True}, second: "updated"},
+        {short: {**reply, "handling": " "}, second: "updated"},
+        {short: {**reply, "handling": "x" * 2401}, second: "updated"},
+        {short: reply},
+    ):
+        assert not loop.answers_issues(invalid, issues)
+
+
 @pytest.mark.parametrize("field", ["parent", "child", "revision"])
 def test_first_draft_scope_does_not_follow_another_handoff(
     tmp_path, monkeypatch, field
