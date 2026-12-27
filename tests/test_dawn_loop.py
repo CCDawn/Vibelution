@@ -148,6 +148,80 @@ def test_no_reusing_or_expanding_approval(tmp_path, change):
         revise(tmp_path, invalid)
 
 
+def test_native_keeps_existing_submission_and_constrains_new_answers(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    roles = SimpleNamespace(reader="writer", lead="chief", reviewer="peer")
+    monkeypatch.setattr(
+        loop.draft,
+        "review_delivery",
+        lambda *_: (roles, lambda key, agent, prompt: (key, prompt)),
+    )
+    ask = loop.native(tmp_path, POLICY)
+    prompt = "Dawn lead。\nsubject=abc\n材料={}"
+    key = "loop-lead-" + loop.digest(prompt.encode())[:24]
+    (tmp_path / key).mkdir()
+    assert ask("lead", prompt) == (key, prompt)
+    for role, field in (("author", "responses"), ("review", "verdict")):
+        new_key, text = ask(role, prompt)
+        assert field in text and text.endswith("\nsubject=abc\n材料={}")
+        assert new_key == "loop-" + role + "-" + loop.digest(text.encode())[:24]
+        (tmp_path / new_key).mkdir()
+        assert ask(role, prompt) == (new_key, text)
+
+
+def test_detailed_hold_is_preserved_and_returned_for_revision(tmp_path):
+    provider = Provider(["hold", "accept", "accept", "accept"])
+    details = {
+        "stop": False,
+        "safety": "safe",
+        "checks": {"cost": "high"},
+        "blocking_issues": ["8 conditions"],
+        "required_fixes": ["use 4"],
+    }
+
+    def detailed(role, prompt):
+        identity, answer = provider(role, prompt)
+        if answer.get("verdict") == "hold":
+            answer.update(details)
+        return identity, answer
+
+    assert revise(tmp_path, detailed)["attempt"] == 2
+    vote = c.read(tmp_path / "revision-1.json")["votes"][0]
+    assert vote["answer"]["verdict"] == "hold"
+    assert all(vote["answer"][k] == v for k, v in details.items())
+    [issue] = c.read(tmp_path / "revision-2.json")["subject"]["task"]["issues"]
+    assert issue["decision"] == loop.sha(vote)
+    assert issue["required_fixes"] == ["use 4"]
+    assert issue["blocking_issues"] == ["8 conditions"]
+    with pytest.raises(ValueError, match="invalid decision"):
+        loop.panel(lambda *_: vote, {}, result=True)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"verdict": "accept", "stop": False},
+        {"stop": True},
+        {"stop": 0},
+        {"execution": True},
+        {"required_fixes": [{"admit": True}]},
+        {"checks": {"cost": False}},
+        {"safety": "x" * 9000},
+    ],
+)
+def test_detailed_hold_cannot_grant_approval_or_hide_stop(extra):
+    def send(*_):
+        return {
+            "answer": {"subject": "same", "verdict": "hold", "reason": "cost", **extra}
+        }
+
+    with pytest.raises(ValueError, match="invalid decision"):
+        loop.panel(send, {})
+
+
 def fixture(root, monkeypatch):
     team = root / "team"
     team.mkdir()
