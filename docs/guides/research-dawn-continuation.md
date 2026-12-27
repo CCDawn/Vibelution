@@ -49,3 +49,13 @@ msa2 的 `vibelution-dawn-director.timer` 使用 `scripts/research_dawn_continua
 成对诊断结轮后，如果控制版本仍为该轮释放时的版本、未绑定后继、知识条目和签收材料均与原请求一致，且归档和科研裁定都要求停判，则返回 hold / record_only。此时不查询更早的回传票。控制指引变化或另有后继时恢复正常分流，签收冲突时不得继续执行。
 
 训练副本已签收但未晋级时，调度器仍可把过期回传票收敛为 `hold / record_only`。要求 `post-result.json` 为 `executedTraining=true`、`training=false`、`promote=false`、`followup=null`、`action=hold`，`resolution.json` 关闭训练、晋级和自动启动，已认证的 `signoff.json` 为 `modelsUpdated=true`、`baseUpdated=false`、`promote=false`，且 `evidence_receipt.json` 外层 `promote=false`。`fit-check.json` 及其 `fit0-branch.pt`、`fit1-branch.pt` 摘要须同时匹配签收 pins 与验包，`checkpoints` 仅接受 `[fit0摘要, fit1摘要]` 固定有序的两个不同 64 位小写 SHA256。外层伪标、未签收、缺失、错配、倒序、重复、对象或文件名均拒绝。该路径复用签收哈希绑定，不重读检查点文件，只返回停判，不签发任务、不启动执行器、不放宽审批。原有零训练记录语义不变。
+
+## 签收草案的冻结评测
+
+用同一套 Dawn 环境在单独的低优先级定时服务中运行
+`python -B -P scripts/research_dawn_draft.py --root <研究根> --team <research_r3目录> --recipe <只读模板包> --pin <包的SHA256>`。
+默认只读，只有定时服务加 `--execute`。与 director 共用交接证明、账本、控制器和短期互斥锁，审核、远端查询和推理不占 director 锁。
+已登记的首个模板为 interrupt-resume-flag。包中 parent、batch、child、revision、handoff、follow 绑定精确交接，adapter、delivery、transport、remote 绑定已安装的审核和执行适配器，base、weights 和 cases 来自冻结的 r202t 评测程序、签名和分组题库。模板程序和权重另有代码内摘要，不能让提案传入命令。其他实验结构仍待审核，不能套用这个模板。
+
+草案保持 autoLaunch=false。计划来自已签收的研究问题、证伪条件和固定评测设计。两位团队成员分别在空白会话判断同一发布摘要，检查实际平台回执、模型用量、消息和身份，不能用文件投票代替。任一拒绝保留 hold.json，不重复投票。审核之后再核对控制版本、父轮签收、空卡、精确实验单和独立批准。远端再次独占锁卡，无训练、租赁或晋级。
+issued.json 在发送之前落盘，launch.json 记录实际远端进程。缺启动回执进入 reconcile，核查远端原目录，禁止删除标记重发。重启只续收已确认的任务。退出非零、暂停、版本变化或证据冲突均停止推进。验收看原始输出、冻结签名、离线成对重算、账本 awaiting_review 与交接 review_ready。结果通过准入不代表假说成立，后续结论仍需独立复核。
