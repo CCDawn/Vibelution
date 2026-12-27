@@ -1,10 +1,15 @@
-"""Read-only binding of an issued frozen evaluation to a current ledger round."""
+"""Read-only verification of issued packages and signed research results."""
 
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from core.research.workflow.dawn_continuation import digest, read, require
-from core.web.services.research_ledger_service import ResearchLedgerService
+from core.web.services.research_ledger_service import (
+    ResearchLedgerService,
+    _experiment_snapshot,
+)
 from scripts import dawn_interrupt_probe as probe
 from scripts import research_dawn_depth as depth
 from scripts import research_dawn_feedback as feedback
@@ -18,7 +23,7 @@ def _ledger(team):
     return ResearchLedgerService(db)
 
 
-def _package(root, team, child, exp):
+def _delivery(root, team, child, exp, *, training):
     eid = exp["experimentId"]
     spec = exp["spec"]
     filename = child + ".json"
@@ -31,7 +36,9 @@ def _package(root, team, child, exp):
     location = index["locations"][eid + "/result.json"]
     name, sep, tail = location.partition("/")
     require(
-        feedback.BATCH.fullmatch(name) and sep and tail == "result.json",
+        feedback.BATCH.fullmatch(name.removesuffix("-live") if training else name)
+        and sep
+        and tail == "result.json",
         "invalid result location",
     )
     batch = root / name
@@ -66,11 +73,18 @@ def _package(root, team, child, exp):
         "result.json": index["seal"],
         **release["files"],
     }
+    package = read(batch / "package-verified.json")
+    if training:
+        require(
+            "measurement.json" not in hashes and not specialized,
+            "invalid training package",
+        )
+        hashes["measurement.json"] = package["measurement.json"]
     require(
         {"plan.json", "questions.json"} <= release["files"].keys()
         and not {"release.json", "result.json"}.intersection(release["files"])
         and all(re.fullmatch(r"[a-z][a-z0-9_-]*[.]json", k) for k in hashes)
-        and read(batch / "package-verified.json") == hashes
+        and package == hashes
         and index["locations"] == {eid + "/" + k: name + "/" + k for k in hashes},
         "wrong artifacts",
     )
@@ -80,7 +94,7 @@ def _package(root, team, child, exp):
         pub["teamId"] == "dawn"
         and pub["roundId"] == child
         and part["experimentId"] == eid
-        and part["mode"] == "evaluation"
+        and part["mode"] == ("training" if training else "evaluation")
         and len(part["entries"]) == len(hashes)
         and {e["name"]: e["sha256"] for e in part["entries"]} == hashes,
         "public index mismatch",
@@ -96,19 +110,13 @@ def _package(root, team, child, exp):
         contract["round"] == child
         and contract["operation"] == spec["operation"]
         and plan["parent"] == spec["parent"]
+        and contract["training"] is training
+        and spec["training"] is training
         and all(
-            contract[k] is False and spec[k] is False
-            for k in ("training", "rental", "promote")
+            contract[k] is False and spec[k] is False for k in ("rental", "promote")
         ),
-        "wrong evaluation",
+        "wrong evaluation" if not training else "wrong training receipt",
     )
-    record = {
-        "state": "awaiting_review",
-        "child": child,
-        "batch": name,
-        "experiment": eid,
-        "result": index["seal"],
-    }
     if not specialized:
         # Bind the delivered bytes, but never apply the interrupt score to a new protocol.
         for key, pin in hashes.items():
@@ -119,6 +127,20 @@ def _package(root, team, child, exp):
                 and digest(path.read_bytes()) == pin,
                 "changed package",
             )
+    return batch, hashes, release, marker
+
+
+def _package(root, team, child, exp):
+    batch, hashes, release, marker = _delivery(root, team, child, exp, training=False)
+    name, eid, spec = batch.name, exp["experimentId"], exp["spec"]
+    record = {
+        "state": "awaiting_review",
+        "child": child,
+        "batch": name,
+        "experiment": eid,
+        "result": hashes["result.json"],
+    }
+    if spec["operation"] != "interrupt-resume-flag":
         if spec["operation"] in depth.SCORERS:
             parent_batch = None
             if spec["operation"] == depth.ORDER:
@@ -147,7 +169,7 @@ def _package(root, team, child, exp):
             spec["operation"] == "natural-end"
             and {"program.json", "references.json", "protocol.json"} <= hashes.keys()
         ):
-            result = read(batch / "result.json", index["seal"])
+            result = read(batch / "result.json", hashes["result.json"])
             cases = read(batch / "questions.json", hashes["questions.json"])["cases"]
             summary = natural_end(result, cases, child, spec["release"])
             require(summary == read(batch / "measurement.json"), "changed measurement")
@@ -173,7 +195,7 @@ def _package(root, team, child, exp):
     require(
         result["measurement"] == summary == read(batch / "measurement.json")
         and read(batch / "completed.json")
-        == {"record": marker, "result": index["seal"], "summary": summary},
+        == {"record": marker, "result": hashes["result.json"], "summary": summary},
         "recount failed",
     )
     return {**record, "summary": summary}
@@ -308,13 +330,16 @@ def successor(root, team, handoff, state):
     ledger = _ledger(team)
     record = _current(root, team, ledger, parent, "accepted")
     if record is None:
-        return None
-    progress = feedback.review_action(root, record)
-    require(
-        progress["nextAction"] == "record_review"
-        and progress["knowledgeId"] == handoff["knowledgeId"],
-        "knowledge chain changed",
-    )
+        proposal = recorded_proposal(root, team, handoff, state)
+        if proposal is None:
+            return None
+    else:
+        progress = feedback.review_action(root, record)
+        require(
+            progress["nextAction"] == "record_review"
+            and progress["knowledgeId"] == handoff["knowledgeId"],
+            "knowledge chain changed",
+        )
     source = ledger.get_round(team_id="dawn", round_id=parent)
     rid = {"team_id": "dawn", "round_id": child}
     target = ledger.get_round(**rid)
@@ -323,7 +348,7 @@ def successor(root, team, handoff, state):
         and target["projectId"] == source["projectId"]
         and target["createdBy"] == "dawn-continuation"
         and target["createdRole"] == "research_lead"
-        and target["objective"].startswith("承接 " + progress["knowledgeId"] + "。"),
+        and target["objective"].startswith("承接 " + handoff["knowledgeId"] + "。"),
         "unrelated successor",
     )
     if target["status"] != "draft" or ledger.list_experiments(**rid):
@@ -334,6 +359,137 @@ def successor(root, team, handoff, state):
         "parent": parent,
         "child": child,
         "nextAction": "review_plan",
-        "knowledgeId": progress["knowledgeId"],
+        "knowledgeId": handoff["knowledgeId"],
         "execution": False,
+    }
+
+
+def recorded_proposal(root, team, handoff, state):
+    """Derive a planning draft from a signed training result, never an execution spec."""
+    parent = handoff["roundId"]
+    require(ROUND.fullmatch(parent), "invalid recorded round")
+    index = root / "dawn-p0/package-locations" / (parent + ".json")
+    if not index.is_file():
+        return None
+    db = team / "ledger.sqlite3"
+    require(db.resolve() == db, "indirect ledger")
+    # Avoid initializing a ledger or taking a write transaction for preview.
+    with closing(
+        sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+    ) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM experiment_specs WHERE team_id='dawn' AND round_id=? LIMIT 2",
+            (parent,),
+        ).fetchall()
+    if len(rows) != 1:
+        return None
+    exp = _experiment_snapshot(rows[0])
+    if exp["spec"].get("training") is not True:
+        return None
+    require(
+        handoff["teamId"] == "dawn"
+        and handoff["completedLanes"] == handoff["totalLanes"] == 1
+        and state["mode"] == "auto"
+        and state["active"] is None
+        and digest(rows[0]["spec_json"].encode()) == exp["specDigest"],
+        "invalid recorded handoff",
+    )
+    require(
+        exp["teamId"] == "dawn"
+        and exp["roundId"] == parent
+        and exp["status"] == exp["decision"] == "accepted"
+        and exp["reviewVerdict"] == "passed"
+        and exp["reviewedRole"] == "independent_reviewer"
+        and exp["decidedRole"] == "research_lead"
+        and exp["executedRole"] == "executor"
+        and len({exp["reviewedBy"], exp["decidedBy"], exp["executedBy"]}) == 3,
+        "unsigned experiment",
+    )
+    batch, hashes, release, marker = _delivery(root, team, parent, exp, training=True)
+    seal = hashes["result.json"]
+    require(
+        type(marker["revision"]) is int
+        and marker["revision"] + 2 == state["revision"]
+        and release["source"] == hashes["program.json"]
+        and not (root / "dispatch/loop" / ("hold-" + seal + ".json")).exists()
+        and not (batch / "hold.json").exists(),
+        "superseded or held return",
+    )
+    label = batch.name.split("-")[0]
+    science = root / "reviews" / (label + "-science")
+    note_path = science / "verified-result-note.json"
+    kb_path = science / "kb-result-receipt.json"
+    kb = read(batch / "kb-receipt.json")
+    evidence = read(batch / "evidence_receipt.json")
+    audit = evidence["review"]
+    require(
+        feedback.HEX.fullmatch(audit)
+        and audit in exp["reviewSummary"]
+        and science.resolve() == science
+        and kb["audit"] == audit
+        and kb["source"] == read(kb_path)["source"]
+        and kb["round"] == evidence["round"] == parent
+        and kb["item"] == handoff["knowledgeId"],
+        "unbound knowledge",
+    )
+    note = read(note_path, audit)
+    pins = note["pins"]
+    official = note["official"]
+    proof = feedback._bound(batch / "signoff.json", evidence["signoff"])
+    require(
+        note["parent"] == proof["round"] == parent
+        and proof["experiment"] == exp["experimentId"]
+        and proof["baseUpdated"] is proof["promote"] is evidence["promote"] is False
+        and proof["pins"] == official == evidence["pins"]
+        and proof["summary"] == evidence["summary"] == note["content"]
+        and proof["technicalReview"]
+        == feedback._bound(science / "post-review.json", pins["post-review.json"]),
+        "invalid training signoff",
+    )
+    for key in (
+        "result.json",
+        "plan.json",
+        "measurement.json",
+        "questions.json",
+        "release.json",
+    ):
+        require(official[key] == hashes[key], "changed signed package")
+    for key in ("package-verified.json", "settled.json"):
+        feedback._bound(batch / key, official[key])
+    tally = feedback._bound(science / "recount.json", pins["recount.json"])
+    result = read(batch / "result.json", seal)
+    cards = read(batch / "measurement.json", hashes["measurement.json"])["cards"]
+    require(
+        tally["result"] == seal
+        and result["round"] == parent
+        and result["release"] == hashes["release.json"]
+        and result["measurement"] == cards
+        and tally["measurement"]["updates"] == result["updates"]
+        and read(batch / "completed.json")
+        == {"record": marker, "result": seal, "summary": cards},
+        "unbound recount",
+    )
+    verified = feedback._signatures(
+        science, pins, note, kb_path, note_path, roles=("post-primary", "post-review")
+    )
+    require(
+        verified["nextAction"] == "record_review"
+        and verified["reviewEvidence"] == audit
+        and verified["knowledgeId"] == kb["item"],
+        "unconfirmed result",
+    )
+    # Quote the signed limits/recommendations as data. A future plan still needs review.
+    context = feedback._text(note["content"])
+    if len(context) > 380:
+        tail = context[-380:]
+        context = tail.partition("。")[2].strip() or "…" + tail
+    return {
+        "parent": parent,
+        "knowledge": kb["item"],
+        "title": f"Dawn · {label} 后续验证",
+        "question": "从已签收结论中选取尚未证实的判断，设计能区分不同解释的新对照。上轮记录摘录：「"
+        + context
+        + "」",
+        "falsifier": "未增加可区分的新证据、重复原实验或对照无法排除替代解释时，退回改案。",
     }

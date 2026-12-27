@@ -103,7 +103,6 @@ def bind(ledger, project, proposal, handoff, path, check):
         objective=objective,
     )
     child = record["aggregateId"]
-    check()
     updated = dict(
         handoff,
         stage="drafted",
@@ -806,6 +805,92 @@ def handed_draft(
 _REVIEW_ERRORS = (ValueError, OSError, sqlite3.Error, KeyError, TypeError, AttributeError, IndexError)
 
 
+def _return_ticket(path):
+    # A missing legacy ticket is not a license to dispatch. Refuse broken symlinks.
+    return read(path) if path.exists() or path.is_symlink() else None
+
+
+def _recorded_handoff(root, team, handoff, control, state, ticket, execute):
+    """Only bind a planning draft. Never synthesize an executor ticket."""
+    from scripts import research_dawn_return as returned
+
+    parent = handoff["roundId"]
+    if state["active"] or handoff.get("nextRoundId") or not handoff.get("knowledgeId"):
+        return None
+    path = team / "automation.json"
+    dispatch_dir = root / "dispatch"
+    pin_path = dispatch_dir / "active-return.json"
+    try:
+        proposal = returned.recorded_proposal(root, team, handoff, state)
+        if proposal is None:
+            return None
+        project = parent_project(team / "ledger.sqlite3", parent)
+    except _REVIEW_ERRORS:
+        return {"state": "review_conflict", "nextAction": "check_receipts"}
+    info = {"parent": parent, "knowledgeId": handoff["knowledgeId"], "execution": False}
+    db = team / "ledger.sqlite3"
+
+    def conflicting_draft():
+        # Only a create_round receipt under this exact parent key can be resumed.
+        conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+        try:
+            return (
+                conn.execute(
+                    """SELECT 1 FROM research_rounds r
+                   JOIN research_rounds p ON p.project_id=r.project_id AND p.team_id=r.team_id
+                   LEFT JOIN idempotency_records i ON i.team_id=r.team_id
+                     AND i.actor_id=? AND i.idempotency_key=? AND i.command_type='create_round'
+                   WHERE p.team_id=? AND p.id=? AND r.id!=p.id
+                     AND (r.created_at>=p.created_at OR instr(r.objective,?)=1)
+                     AND (r.id IS NOT i.aggregate_id OR r.status!='draft' OR r.title!=?
+                          OR r.created_by!=? OR EXISTS (
+                            SELECT 1 FROM experiment_specs e WHERE e.round_id=r.id AND e.team_id=r.team_id))
+                   LIMIT 1""",
+                    (
+                        OWNER.actor_id,
+                        "dawn-next-" + parent,
+                        TEAM,
+                        parent,
+                        f"承接 {handoff['knowledgeId']}。",
+                        proposal["title"],
+                        OWNER.actor_id,
+                    ),
+                ).fetchone()
+                is not None
+            )
+        finally:
+            conn.close()
+
+    if not execute:
+        return (
+            dict(info, state="conflicting_draft")
+            if conflicting_draft()
+            else dict(info, state="preview", nextAction="draft_successor")
+        )
+
+    def check():
+        # bind checks before creating the draft and again before publishing its ID.
+        require(
+            returned.recorded_proposal(root, team, handoff, state) == proposal
+            and parent_project(db, parent) == project
+            and not conflicting_draft()
+            and status(control) == state
+            and read(path) == handoff
+            and _return_ticket(pin_path) == ticket,
+            "superseded during recorded handoff",
+        )
+
+    # run() already holds continuation.lock, in the same order as the team writer.
+    with (
+        exclusive(dispatch_dir / "autonomy.lock"),
+        exclusive(root / "dawn-p0/worker.lock"),
+    ):
+        if conflicting_draft():
+            return dict(info, state="conflicting_draft")
+        ledger = returned._ledger(team)
+        return {**info, **bind(ledger, project, proposal, handoff, path, check)}
+
+
 def tick(
     root: Path,
     team: Path,
@@ -879,19 +964,23 @@ def tick(
         if result is not None:
             return result
     pin_path = dispatch_dir / "active-return.json"
-    ticket = read(pin_path)
+    ticket = _return_ticket(pin_path)
     parent = handoff["roundId"]
     require(
         re.fullmatch(r"rnd_[0-9a-f]{32}", parent),
         "return and handoff disagree",
     )
-    if ticket["round"] != parent:
+    if ticket is None or ticket["round"] != parent:
         # A stale ticket may explain a handoff, but must never authorize execution.
         drafted = followup = None
         if handoff["stage"] == "recorded":
             followup = recorded_stop(root, handoff, state, control)
+            if followup is None:
+                followup = _recorded_handoff(root, team, handoff, control, state, ticket, execute)
+                if followup and followup["state"] == "drafted":
+                    return followup
         elif not state["active"]:
-            if ticket.get("kind") == "completed_training":
+            if ticket and ticket.get("kind") == "completed_training":
                 drafted = handed_draft(root, team, handoff, state)
             if drafted is not None:
                 from scripts.research_dawn_feedback import held_action
@@ -915,7 +1004,7 @@ def tick(
                     or read(folder / "evidence_receipt.json") != drafted["record"]
                 ):
                     return {"state": "superseded"}
-            if status(control) != state or read(path) != handoff or read(pin_path) != ticket:
+            if status(control) != state or read(path) != handoff or _return_ticket(pin_path) != ticket:
                 return {"state": "superseded"}
         except (OSError, ValueError):
             return {"state": "superseded"}
