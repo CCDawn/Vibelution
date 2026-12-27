@@ -169,8 +169,26 @@ def _post_review(root, record, summary):
     ):
         _bound(batch / key, official[key])
     pins = note["pins"]
+    if record.get("protocol") == "natural-end":
+        tally = _bound(science / "recount.json", pins["recount.json"])
+        require(
+            tally["result"] == record["result"]
+            and tally["primary"] == summary["primary"]
+            and tally["overview"]
+            == {
+                k: {arm: counts[arm] for arm in ("base", "on")}
+                for k, counts in summary["views"].items()
+            },
+            "independent recount disagreement",
+        )
+        return _signatures(science, pins, note, kb_path, note_path, natural=True)
     audit = _bound(science / "paired-result.json", pins["paired-result.json"])
     # The independent tally omits the optional reverse-order diagnostic.
+    _paired(summary, audit, official, record)
+    return _signatures(science, pins, note, kb_path, note_path)
+
+
+def _paired(summary, audit, official, record):
     fields = {"both", "holder", "repeated", "first", "fake", "truncated", "gate"}
     require(set(audit["results"]) == set(summary["stats"]), "missing control")
     for arm, counts in summary["stats"].items():
@@ -203,8 +221,16 @@ def _post_review(root, record, summary):
         == [arm["both"] for arm in summary["stats"]["test"][:2]],
         "independent recount disagreement",
     )
+
+
+def _signatures(science, pins, note, kb_path, note_path, *, natural=False):
+    roles = (
+        ("post-primary-2", "post-review-2")
+        if natural
+        else ("post-audit-v1", "post-disambiguation-v1")
+    )
     receipts = []
-    for role in ("post-audit-v1", "post-disambiguation-v1"):
+    for role in roles:
         key = role + "/accepted.json"
         receipt = _bound(science / key, pins[key])
         req = _bound(science / role / "request.json", receipt["request"])
@@ -220,6 +246,24 @@ def _post_review(root, record, summary):
         receipts.append(receipt)
     _distinct(receipts)
     decisions = [json.loads(r["answer"]) for r in receipts]
+    if natural:
+        post = _bound(science / "post-review.json", pins["post-review.json"])
+        require(
+            post["result"] == note["official"]["result.json"]
+            and post["audit"] == pins["recount.json"],
+            "wrong review subject",
+        )
+        for role, saved, receipt, answer in zip(
+            roles, post["votes"], receipts, decisions, strict=True
+        ):
+            require(
+                saved["receipt"] == pins[role + "/accepted.json"]
+                and saved["session"] == receipt["session"]
+                and saved["agent"] == receipt["agent"]
+                and saved["verdict"] == answer["verdict"]
+                and saved["reason"] == answer["reason"],
+                "changed review",
+            )
     if any(d["verdict"] != "accept" for d in decisions):
         return {"nextAction": "resolve_review", "reviewCount": 2}
     if not kb_path.exists():
@@ -235,6 +279,7 @@ def _post_review(root, record, summary):
         "reviewCount": 2,
         "knowledgeId": kb["item"],
         "reviewEvidence": kb["knowledge"],
+        "reviewers": [r["agent"] for r in receipts],
     }
 
 
@@ -250,6 +295,14 @@ def review_action(root, record):
         }
     summary = record["summary"]
     try:
+        if record.get("protocol") == "natural-end":
+            status.update(
+                primary=summary["primary"],
+                clusters=summary["clusters"],
+                finding="descriptive_only",
+            )
+            status.update(_post_review(root, record, summary))
+            return status
         status.update(
             pairs=summary["pairs"],
             net=summary["net"],

@@ -21,7 +21,9 @@ import { TeamResearchWorkflow } from "./TeamResearchWorkflow";
 import { TeamRoundPackage } from "./TeamRoundPackage";
 import styles from "./TeamResearchLedger.module.css";
 
-export const TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS = 7_000;
+import { TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS } from "./TeamResearchProgress";
+
+export { TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS };
 export const TEAM_RESEARCH_LEDGER_LONG_TEXT_LIMIT = 140;
 
 export type TeamResearchLedgerRoundFilter = "all" | "planned" | "running" | "reviewing" | "ended";
@@ -485,7 +487,13 @@ export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerP
   const payload = query.data;
   const teamMismatch = Boolean(payload && cleanText(payload.teamId) !== scopedTeamId);
   const data = payload && !teamMismatch ? payload : undefined;
-  const projects = safeArray(data?.projects);
+  const run = data?.automation;
+  const reviewing = run?.teamId === scopedTeamId && (run.stage === "review_ready" || run.stage === "reviewing");
+  const projects = safeArray(data?.projects).map(project => reviewing ? {
+    ...project,
+    rounds: safeArray(project.rounds).map(round =>
+      round.roundId === run.roundId && round.status === "running" ? { ...round, status: "awaiting_review" } : round),
+  } : project);
   const roundCount = projects.reduce((total, project) => total + safeArray(project.rounds).length, 0);
   const experimentCount = projects.reduce(
     (total, project) => total + safeArray(project.rounds).reduce(

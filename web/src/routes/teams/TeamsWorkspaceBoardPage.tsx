@@ -15,7 +15,7 @@ export function renderTeamsWorkspaceBoardPage(p: TeamsWorkbenchBoardPageProps & 
       shellTestId="team-shell-workspace" shellMode="board" railTitle={p.teamSwitcher}
       rail={p.teamShellRail} toolbar={p.teamShellToolbar} inspectorTitle={label}
       inspector={p.showBoardInspectorAside && !p.narrowInspector ? p.inspectorBody : undefined}
-      canvas={<TeamsOverviewComposer lang={p.lang} boardPrimaryMode={p.boardPrimaryMode as any}
+      canvas={<TeamsOverviewComposer researchProgress={p.researchProgress} lang={p.lang} boardPrimaryMode={p.boardPrimaryMode as any}
         workflowPending={p.workflowPending} workflowReady={p.workflowReady}
         className={styles.overview}
         challengeWorkspaceClassName={p.styles.challengeWorkspaceBody}

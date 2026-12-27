@@ -278,7 +278,7 @@ function mount(element: React.ReactNode, client = new QueryClient({
 
 beforeEach(() => {
   getTeamResearchLedgerWorkflow.mockReset();
-  getTeamResearchHandoff.mockReset();
+  getTeamResearchHandoff.mockReset().mockResolvedValue({ stage: "unbound" });
   copyHandoff.mockReset();
   findEvidence.mockReset().mockResolvedValue({
     teamId: "team-alpha", hasMore: false, items: [{
@@ -318,6 +318,35 @@ describe("TeamResearchLedger", () => {
     ...automation, current, next, warnings: [], truncated: false, experiments: current.experiments,
     package: { available: true, entries: 12, references: 1, logs: 1, checkpoints: 1 },
   };
+  it("shows live research on the discussion page and opens this team's review queue", async () => {
+    const run = { ...automation, stage: "review_ready", knowledgeId: "", nextRoundId: "" };
+    getTeamResearchHandoff.mockResolvedValue({ ...handoff, ...run, next: null });
+    getTeamResearchLedgerWorkflow.mockResolvedValue({ ...ledgerPayload, automation: run,
+      projects: [{ ...ledgerPayload.projects[0], rounds: [{ ...current, status: "running" }] }],
+    });
+    await mountHome("/teams?teamId=team-alpha");
+    await waitFor(() => Boolean(host?.querySelector('[data-testid="research-progress"]')));
+    const row = host!.querySelector('[data-testid="research-progress"]')!;
+    expect(row.textContent).toContain("待验收");
+    expect(row.textContent).toContain(current.title);
+    expect(getTeamResearchLedgerWorkflow).not.toHaveBeenCalled();
+    await act(async () => { row.querySelector("button")!.click(); });
+    await waitFor(() => Boolean(host?.querySelector('[data-testid="research-ledger-project"]')));
+    expect(host?.querySelector('[data-testid="research-ledger-filter-count-running"]')?.textContent).toBe("0");
+    expect(host?.querySelector('[data-testid="research-ledger-filter-count-reviewing"]')?.textContent).toBe("1");
+    expect(host?.querySelector('[data-testid="research-progress"]')).toBeNull();
+  });
+
+  it("does not expose cross-team progress and flags stale handoffs", async () => {
+    getTeamResearchHandoff.mockResolvedValue({ ...handoff, warnings: ["AUTOMATION_STALE"] });
+    await mountHome("/teams?teamId=team-alpha");
+    await waitFor(() => Boolean(host?.querySelector('[data-testid="research-progress"]')));
+    expect(host?.querySelector('[data-testid="research-progress"]')?.textContent).toContain("交接待同步");
+    getTeamResearchHandoff.mockResolvedValue({ ...handoff, teamId: "foreign" });
+    await act(async () => { await queryClient?.invalidateQueries({ queryKey: ["teams", "team-alpha", "current-research-progress"] }); });
+    await waitFor(() => !host?.querySelector('[data-testid="research-progress"]'));
+  });
+
   async function mountForHandoff() {
     getTeamResearchLedgerWorkflow.mockResolvedValue({ ...ledgerPayload, automation,
       projects: [{ ...ledgerPayload.projects[0], rounds: [next, current] }],

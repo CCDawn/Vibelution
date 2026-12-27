@@ -4,7 +4,7 @@ import { VButton, VStatusChip } from "../../components/vui";
 import { TeamResearchHandoffPanel } from "./TeamResearchHandoffPanel";
 import styles from "./TeamResearchWorkflow.module.css";
 
-const phases = {
+export const phases = {
   collecting: ["回收中", "Collecting"],
   verified: ["结果已校验", "Verified"],
   reviewing: ["复核中", "Reviewing"],

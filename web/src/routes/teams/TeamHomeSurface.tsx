@@ -19,6 +19,7 @@ import {
 import { ChatGroupMessageBody } from "../chat/ChatGroupMessagePresentation";
 import { useGroupRoomTimeline } from "../chat/useGroupRoomTimeline";
 import { DevTeamTaskBoard, speakingTeamMemberIdFromRoom } from "./DevTeamTaskBoard";
+import { TeamResearchProgress } from "./TeamResearchProgress";
 import { TeamResearchLedger } from "./TeamResearchLedger";
 import { workflowTeamParams } from "./generic/workspaceRouteModel";
 import { formatTime } from "./source-collection/presentationModel";
@@ -484,6 +485,9 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
   </p> : null;
   const renderWorkspace = ({ display, operations }: { display: ReactNode; operations: ReactNode }) => {
   const workspaceBody = <div className={styles.workspaceBody}>
+    {homeView !== "research" && teamId && selectedTeam?.teamTemplateId !== "dev-team" && (
+      <TeamResearchProgress key={teamId} teamId={teamId} lang={lang} onOpen={() => openHomeView("research")} />
+    )}
     <VTabs aria-label={lang === "zh" ? "团队工作视图" : "Team workspace views"} value={homeView} onValueChange={openHomeView} keepPanelsMounted
       className={styles.mainTabs} listClassName={styles.mainTabList} triggerClassName={styles.mainTabTrigger} contentClassName={styles.mainTabContent}
       items={[

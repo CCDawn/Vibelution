@@ -1,0 +1,387 @@
+"""Real SQLite transitions and control. Only provider and sealed inputs are fixtures."""
+
+import json
+
+import pytest
+
+from scripts import research_dawn_continuation as c
+from scripts import research_dawn_loop as loop
+from tests.test_dawn_continuation import lead, prepare, transition
+from tests.test_dawn_feedback import put
+
+AGENTS = {"author": "writer", "review": "peer", "lead": "chief"}
+PLAN = {
+    "operation": "interrupt-resume-flag",
+    "method": "original intervention",
+    "question": "what?",
+    "falsifier": "no difference",
+    "weights": "frozen",
+    "sample": "development",
+    "metrics": "paired",
+    "budget": "60 cases",
+}
+POLICY = {
+    "agents": AGENTS,
+    "protocols": {
+        PLAN["operation"]: {
+            "weights": "frozen",
+            "metrics": "paired",
+            "budget": "60 cases",
+        }
+    },
+    "history": [],
+}
+
+
+class Provider:
+    def __init__(self, verdicts=(), methods=()):
+        self.calls = []
+        self.verdicts = iter(verdicts)
+        self.methods = iter(methods)
+        self.ids = {}
+
+    def __call__(self, role, prompt):
+        key = prompt.split("\nsubject=")[1].splitlines()[0]
+        content = json.loads(prompt.split("\n材料=", 1)[1])["data"]
+        if prompt not in self.ids:
+            self.calls.append(role)
+            turn = str(len(self.calls))
+            if role == "author":
+                answer = {
+                    "method": next(self.methods, "intervention " + turn),
+                    "question": "why " + turn,
+                    "falsifier": "no paired gain",
+                    "responses": {
+                        i["decision"]: "changed control" for i in content["issues"]
+                    },
+                }
+            else:
+                answer = {
+                    "verdict": next(self.verdicts, "accept"),
+                    "reason": "verify controls",
+                }
+            self.ids[prompt] = (
+                {
+                    "agent": AGENTS[role],
+                    "session": "s" + turn,
+                    "turn": "t" + turn,
+                    "request": key,
+                },
+                {"subject": key, **answer},
+            )
+        return self.ids[prompt]
+
+
+def revise(folder, provider, history=()):
+    used = set()
+
+    def send(role, data, instruction):
+        return loop.request(
+            provider, lambda: None, AGENTS, role, {"data": data}, instruction, used
+        )
+
+    return loop.revise(
+        {"round": "rnd", "release": "old"},
+        PLAN,
+        [{"decision": "old-vote", "reason": "control"}],
+        history,
+        send,
+        folder,
+    )
+
+
+def test_reject_duplicate_then_hold_and_send_fresh_revision(tmp_path):
+    provider = Provider(
+        ["accept", "hold", "accept", "accept"], ["SAME!", "new control", "new cohort"]
+    )
+    history = [
+        {"plan": {**PLAN, "method": "same"}, "round": "r0", "status": "completed"}
+    ]
+    result = revise(tmp_path, provider, history)
+    assert result["state"] == "plan_reviewed" and result["attempt"] == 3
+    assert provider.calls == [
+        "author",
+        "author",
+        "lead",
+        "review",
+        "author",
+        "lead",
+        "review",
+    ]
+    assert c.read(tmp_path / "revision-1.json")["duplicate"] == "r0"
+    assert (
+        c.read(tmp_path / "revision-3.json")["subject"]["task"]["issues"][0]["reason"]
+        == "verify controls"
+    )
+    assert not (tmp_path / "admission.json").exists()
+
+
+@pytest.mark.parametrize(
+    "verdict,expected", [("hold", "revision_limit"), ("stop", "safety_hold")]
+)
+def test_bounded(tmp_path, verdict, expected):
+    provider = Provider([verdict] * 6)
+    assert revise(tmp_path, provider)["state"] == expected
+    assert len(provider.calls) <= 9
+    assert not (tmp_path / "reviewed-plan.json").exists()
+
+
+@pytest.mark.parametrize(
+    "change", ["subject", "responses", "actor", "execution", "session"]
+)
+def test_no_reusing_or_expanding_approval(tmp_path, change):
+    provider = Provider()
+
+    def invalid(role, prompt):
+        identity, answer = provider(role, prompt)
+        if change == "actor":
+            identity["agent"] = "owner"
+        elif change == "session":
+            identity["session"] = "shared"
+        else:
+            answer[change] = {}
+        return identity, answer
+
+    with pytest.raises(ValueError):
+        revise(tmp_path, invalid)
+
+
+def fixture(root, monkeypatch):
+    team = root / "team"
+    team.mkdir()
+    (root / "dawn-p0").mkdir()
+    (root / "dispatch").mkdir()
+    control = c.DawnControl(root / "dispatch/control.db")
+    assert control.claim("seed", 0) and control.finish("seed")
+    pin = put(root / "dispatch/loop-policy.json", POLICY)
+    ledger = c.ResearchLedgerService(team / "ledger.sqlite3")
+
+    def new(method, **kw):
+        return method(
+            team_id="dawn",
+            actor=lead,
+            idempotency_key="new" + method.__name__,
+            title="Dawn",
+            **kw,
+        )["aggregateId"]
+
+    project = new(ledger.create_project, research_direction="diagnose")
+    rid = new(ledger.create_round, project_id=project, objective="test")
+    batch = root / "r221a-20261227"
+    plan = {**PLAN, "training": False, "promote": False, "rental": False}
+    files = {
+        "plan.json": put(batch / "plan.json", plan),
+        "questions.json": put(batch / "questions.json", {"cases": []}),
+    }
+    release = put(batch / "release.json", {"files": files, "round": rid, "revision": 0})
+    eid = prepare(ledger, rid, {"operation": PLAN["operation"], "release": release})
+    transition(ledger, {"round_id": rid}, "start_round", c.EXEC)
+    for method in ("start_experiment", "submit_experiment_for_review"):
+        transition(ledger, {"experiment_id": eid}, method, c.EXEC)
+    put(batch / "issued.json", {"revision": 0})
+    put(
+        team / "automation.json",
+        {
+            "teamId": "dawn",
+            "roundId": rid,
+            "stage": "review_ready",
+            "knowledgeId": "",
+            "nextRoundId": "",
+            "completedLanes": 1,
+            "totalLanes": 1,
+        },
+    )
+    action = {
+        "state": "awaiting_review",
+        "child": rid,
+        "experiment": eid,
+        "result": "a" * 64,
+        "batch": batch.name,
+        "reviewEvidence": "b" * 64,
+        "reviewers": ["peer", "chief"],
+        "knowledgeId": "kitem-12",
+        "finding": "threshold_not_met",
+        "nextAction": "record_review",
+    }
+    monkeypatch.setattr(
+        loop.returned,
+        "_package",
+        lambda *args: {"batch": batch.name, "summary": {"pairs": 60}},
+    )
+    monkeypatch.setattr(loop.feedback, "review_action", lambda *_: action)
+    provider = Provider()
+    monkeypatch.setattr(loop, "native", lambda *_: provider)
+
+    def go(execute=True):
+        return c.run(root, team, loop_pin=pin, execute=execute)
+
+    return go, ledger, team, action, provider, control
+
+
+def test_negative_measurement_carries_evidence_once_after_crash(tmp_path, monkeypatch):
+    go, ledger, team, action, provider, _ = fixture(tmp_path, monkeypatch)
+    assert go(False)["state"] == "prepare_successor"
+    assert not provider.calls and not (tmp_path / "dispatch/loop").exists()
+    original = c.ResearchLedgerService.complete_round
+
+    def crash(*args, **kwargs):
+        raise InterruptedError
+
+    monkeypatch.setattr(c.ResearchLedgerService, "complete_round", crash)
+    with pytest.raises(InterruptedError):
+        go()
+    monkeypatch.setattr(c.ResearchLedgerService, "complete_round", original)
+    result = go()
+    assert (
+        result["state"] == "drafted"
+        and not result["execution"]
+        and not result["promote"]
+    )
+    current = ledger.get_experiment(team_id="dawn", experiment_id=action["experiment"])
+    assert current["status"] == "accepted" and "不晋级" in current["reviewSummary"]
+    handoff = c.read(team / "automation.json")
+    assert (
+        handoff["nextRoundId"] == result["child"]
+        and handoff["knowledgeId"] == action["knowledgeId"]
+    )
+    child = ledger.get_round(team_id="dawn", round_id=result["child"])
+    assert child["status"] == "draft" and action["knowledgeId"] in child["objective"]
+    assert go()["state"] == "waiting_review"
+    assert len(ledger.list_rounds(team_id="dawn", project_id=child["projectId"])) == 2
+    assert provider.calls == ["author", "lead", "review"]
+
+
+def test_review_does_not_replace_recount_or_knowledge(tmp_path, monkeypatch):
+    go, ledger, _, action, provider, _ = fixture(tmp_path, monkeypatch)
+    action["nextAction"] = "independent_review"
+    assert go()["state"] == go()["state"] == "awaiting_recount"
+    assert provider.calls == ["lead", "review"]
+    assert (
+        ledger.get_experiment(team_id="dawn", experiment_id=action["experiment"])[
+            "status"
+        ]
+        == "awaiting_review"
+    )
+    action["nextAction"] = "record_knowledge"
+    assert go()["nextAction"] == "record_knowledge"
+
+
+def test_control_or_policy_change_stops_before_writing(tmp_path, monkeypatch):
+    go, ledger, _, action, provider, control = fixture(tmp_path, monkeypatch)
+
+    def busy(role, prompt):
+        assert control.claim("worker", 2)
+        return provider(role, prompt)
+
+    monkeypatch.setattr(loop, "native", lambda *_: busy)
+    with pytest.raises(ValueError, match="control"):
+        go()
+    assert go()["state"] == "busy"
+    assert (
+        ledger.get_experiment(team_id="dawn", experiment_id=action["experiment"])[
+            "status"
+        ]
+        == "awaiting_review"
+    )
+    put(tmp_path / "dispatch/loop-policy.json", {})
+    with pytest.raises(ValueError, match="digest"):
+        go()
+
+
+def test_held_round_uses_original_objections_and_never_issues(tmp_path, monkeypatch):
+    go, ledger, team, action, provider, _ = fixture(tmp_path, monkeypatch)
+    child = go()["child"]
+    b = tmp_path / "r221b-20261227"
+    plan = {
+        **PLAN,
+        "round": child,
+        "parent": action["child"],
+        "training": False,
+        "promote": False,
+        "rental": False,
+    }
+    files = {
+        "plan.json": put(b / "plan.json", plan),
+        "questions.json": put(b / "questions.json", {"cases": []}),
+    }
+    release = put(b / "release.json", {"revision": 2, "round": child, "files": files})
+    put(b / "owner.json", {"round": child, "release": release})
+    votes = []
+    for role in ("lead", "review"):
+        key = role + "-" + release[:16]
+        req = put(
+            b / key / "request.json",
+            {
+                "agent": role,
+                "source": role,
+                "content": release + c.canonical(plan).decode(),
+            },
+        )
+        answer = {
+            "release": release,
+            "verdict": "hold",
+            "reason": "add control " + role,
+        }
+        identity = {"agent": role, "session": role, "turn": role, "request": req}
+        put(b / key / "accepted.json", {**identity, "answer": json.dumps(answer)})
+        votes.append({**identity, **answer})
+        put(b / (key + ".json"), votes[-1])
+    put(b / "hold.json", {"release": release, "votes": votes})
+    assert go(False)["state"] == "revise_plan"
+    result = go()
+    assert result["state"] == "plan_reviewed" and not result["execution"]
+    assert go() == result and len(provider.calls) == 6
+    assert not (b / "issued.json").exists() and not ledger.list_experiments(
+        team_id="dawn", round_id=child
+    )
+    assert c.read(team / "automation.json")["nextRoundId"] == child
+    put(b / "issued.json", {})
+    assert go()["state"] == "review_conflict"
+
+
+def test_measurement_stop_cannot_be_overridden_by_later_receipt(tmp_path, monkeypatch):
+    go, ledger, _, action, provider, _ = fixture(tmp_path, monkeypatch)
+    provider.verdicts = iter(["accept", "stop"])
+    action["nextAction"] = "independent_review"
+    assert go()["state"] == "result_hold"
+    action["nextAction"] = "record_review"
+    assert go()["state"] == "result_hold"
+    assert (
+        ledger.get_experiment(team_id="dawn", experiment_id=action["experiment"])[
+            "status"
+        ]
+        == "awaiting_review"
+    )
+
+
+def test_natural_end_recounts_eos_and_rejects_false_primary():
+    cases = [{"id": i} for i in range(12)]
+    seq = {"ids": [1] * 65, "tokens": 65, "stop": "eos"}
+    data = {
+        v: {arm: seq for arm in ("on", "off", "base")}
+        for v in ("plain", "neutral", "tag")
+    }
+    counts = {"eos64": 0, "eos128": 12, "eos256": 12, "late": 12, "limit": 0}
+    summary = {
+        "primary": 12,
+        "generations": 108,
+        "clusters": 12,
+        "controls": 36,
+        "views": {v: {a: counts for a in data[v]} for v in data},
+    }
+    result = {
+        "release": "r",
+        "round": "round",
+        "updates": 0,
+        "rows": [{**item, "data": data} for item in cases],
+        "measurement": summary,
+    }
+    assert loop.returned.natural_end(result, cases, "round", "r") == summary
+    summary["primary"] = 11
+    with pytest.raises(ValueError, match="primary"):
+        loop.returned.natural_end(result, cases, "round", "r")
+
+
+def test_empty_pin_cannot_fall_back_to_the_launch_path(tmp_path):
+    with pytest.raises(ValueError, match="policy digest"):
+        c.run(tmp_path, tmp_path, loop_pin="", execute=True)

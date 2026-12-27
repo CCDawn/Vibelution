@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { buildTeamsWorkbenchResearchSurfacesFromBag } from "./buildTeamsWorkbenchResearchSurfacesFromBag";
 import { renderTeamsWorkbenchCanvasPage } from "./renderTeamsWorkbenchCanvasPage";
 import { renderTeamsWorkbenchBoardPage } from "./renderTeamsWorkbenchBoardPage";
+import { TeamResearchProgress } from "./TeamResearchProgress";
 import { renderTeamsWorkspaceBoardPage } from "./TeamsWorkspaceBoardPage";
 import {
   TEAMS_BOARD_INSPECTOR_PANE,
@@ -705,14 +706,15 @@ export function useTeamsWorkbenchShellPhase(d: any): ReactNode {
     selectedNodeId,
     onSelectNode: setSelectedNodeId,
   });
-  const openTeamConversation = (memberId = "", sessionId = "") => {
+  const openTeamConversation = (memberId = "", sessionId = "", view: "research" | "discussion" = "discussion") => {
     if (!selectedTeam) return;
     setTeamSettingsMemberId("");
     const next = new URLSearchParams(searchParams);
     next.set("teamId", selectedTeam.teamId);
     next.set("teamConversationTeamId", selectedTeam.teamId);
     next.set("teamConversation", memberId ? "member" : "group");
-    next.set("teamView", "discussion");
+    next.set("teamView", view);
+    if (view === "research") next.delete("teamWorkspace");
     next.set("teamMode", "canvas");
     next.set("returnTo", `/teams?teamId=${encodeURIComponent(selectedTeam.teamId)}&teamMode=canvas`);
     next.set("returnLabel", lang === "zh" ? "返回团队" : "Back to team");
@@ -1006,7 +1008,11 @@ export function useTeamsWorkbenchShellPhase(d: any): ReactNode {
     && !boardInspectorNarrow;
 
   const renderBoardPage = suppressOuterTeamShellChrome ? renderTeamsWorkbenchBoardPage : renderTeamsWorkspaceBoardPage;
+  const researchProgress = selectedTeam && researchWorkflowTeamSelected ? (
+    <TeamResearchProgress key={selectedTeam.teamId} teamId={selectedTeam.teamId} lang={lang} onOpen={() => openTeamConversation("", "", "research")} />
+  ) : null;
   return renderBoardPage({
+    researchProgress,
     lang,
     styles,
     teamsRailResize,

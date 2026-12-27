@@ -11,6 +11,11 @@ import { queryKeys } from "../../api/queryKeys";
 import type { ChatRoomDetail, ChatRoomRound, Team } from "../../api/types";
 import { TeamHomeSurface, type TeamHomeSurfaceProps } from "./TeamHomeSurface";
 
+vi.mock("../../api/teamResearchLedger", async importOriginal => ({
+  ...await importOriginal<typeof import("../../api/teamResearchLedger")>(),
+  getTeamResearchHandoff: vi.fn().mockResolvedValue({ stage: "unbound" }),
+}));
+
 const timelineProjection = vi.hoisted(() => ({ items: null as never[] | null }));
 vi.mock("./TeamNativeConversation", () => ({ TeamNativeConversation: () => <div data-testid="native-team-chat">原生群聊<textarea aria-label="会话草稿" defaultValue="" /></div> }));
 

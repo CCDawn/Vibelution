@@ -11,6 +11,7 @@ export type TeamsOverviewComposerProps = {
   workflowPending: boolean;
   workflowReady: boolean;
   overviewSlot: ReactNode;
+  researchProgress?: ReactNode;
   stageSlot: ReactNode;
   launcherSlot: ReactNode;
   className?: string;
@@ -24,6 +25,7 @@ export function TeamsOverviewComposer({
   workflowPending,
   workflowReady,
   overviewSlot,
+  researchProgress,
   stageSlot,
   launcherSlot,
   className = "",
@@ -46,6 +48,7 @@ export function TeamsOverviewComposer({
       data-composer="teams-overview"
       data-fill-host={fillHost ? "true" : "false"}
     >
+      {boardPrimaryMode !== "hidden" && researchProgress}
       <TeamResearchBoardPrimarySurface
         lang={lang}
         boardPrimaryMode={boardPrimaryMode}

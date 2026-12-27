@@ -1107,7 +1107,20 @@ def run(
     adapter_pin=None,
     binding_pin=None,
     priority_pin=None,
+    loop_pin=None,
 ) -> dict:
+    if loop_pin is not None:
+        require(re.fullmatch(r"[a-f0-9]{64}", loop_pin), "missing loop policy digest")
+        from scripts import research_dawn_loop as loop
+
+        require(not (adapter_pin or binding_pin or priority_pin), "exclusive loop mode")
+        try:
+            result = loop.tick(root, team, loop_pin, execute=execute)
+        except BlockingIOError:
+            return {"state": "locked"}
+        if execute:
+            publish(root / "dispatch/loop-status.json", result, replace=True)
+        return result
     if not execute:
         return tick(root, team)
     directory = root / "dispatch"
@@ -1142,6 +1155,9 @@ def main() -> None:
     parser.add_argument(
         "--priority-pin", help="SHA256 of a single operator-approved diagnostic request"
     )
+    parser.add_argument(
+        "--loop-pin", help="SHA256 of dispatch/loop-policy.json, review only"
+    )
     args = parser.parse_args()
     print(
         json.dumps(
@@ -1152,6 +1168,7 @@ def main() -> None:
                 adapter_pin=args.adapter_pin,
                 binding_pin=args.binding_pin,
                 priority_pin=args.priority_pin,
+                loop_pin=args.loop_pin,
             )
         )
     )

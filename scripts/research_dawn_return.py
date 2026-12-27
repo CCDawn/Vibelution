@@ -118,6 +118,15 @@ def _package(root, team, child, exp):
                 and digest(path.read_bytes()) == pin,
                 "changed package",
             )
+        if (
+            spec["operation"] == "natural-end"
+            and {"program.json", "references.json", "protocol.json"} <= hashes.keys()
+        ):
+            result = read(batch / "result.json", index["seal"])
+            cases = read(batch / "questions.json", hashes["questions.json"])["cases"]
+            summary = natural_end(result, cases, child, spec["release"])
+            require(summary == read(batch / "measurement.json"), "changed measurement")
+            return {**record, "protocol": "natural-end", "summary": summary}
         return record
     require(
         read(batch / "owner.json") == {"round": child, "release": spec["release"]}
@@ -145,12 +154,73 @@ def _package(root, team, child, exp):
     return {**record, "summary": summary}
 
 
+def natural_end(result, cases, child, release):
+    """Recount late EOS on the original trajectory, without extrapolating ability."""
+    summary = result["measurement"]
+    rows = result["rows"]
+    require(
+        result["round"] == child
+        and result["release"] == release
+        and result["updates"] == 0
+        and len(cases) == len(rows) == summary["clusters"] == 12
+        and summary["generations"] == 108
+        and summary["controls"] == 36
+        and {r["id"] for r in rows} == {c["id"] for c in cases}
+        and len({r["id"] for r in rows}) == 12,
+        "wrong evaluation sample",
+    )
+    views = {"plain", "tag", "neutral"}
+    require(
+        set(summary["views"]) == views and all(set(r["data"]) == views for r in rows),
+        "incomplete views",
+    )
+    for name in views:
+        records = [r["data"][name] for r in rows]
+        require(
+            all(
+                set(r) == {"off", "base", "on"} and r["base"] == r["off"]
+                for r in records
+            ),
+            "failed zero control",
+        )
+        for arm in ("on", "off", "base"):
+            scores = summary["views"][name][arm]
+            tokens = [r[arm] for r in records]
+            require(
+                all(
+                    0 < t["tokens"] == len(t["ids"]) <= 256
+                    and (
+                        t["stop"] == "eos"
+                        or (t["stop"] == "limit" and t["tokens"] == 256)
+                    )
+                    for t in tokens
+                ),
+                "invalid stop",
+            )
+            for n in (64, 128, 256):
+                require(
+                    scores[f"eos{n}"]
+                    == sum(t["stop"] == "eos" and t["tokens"] <= n for t in tokens),
+                    "wrong EOS count",
+                )
+            require(
+                scores["late"] == scores["eos256"] - scores["eos64"]
+                and scores["limit"] == 12 - scores["eos256"],
+                "wrong stop count",
+            )
+    require(
+        summary["primary"] == summary["views"]["plain"]["on"]["late"], "wrong primary"
+    )
+    return summary
+
+
 def _current(root, team, ledger, child, status):
     require(ROUND.fullmatch(child), "invalid round")
     rid = {"team_id": "dawn", "round_id": child}
     items = ledger.list_experiments(**rid)
     if not any(x["spec"].get("operation") == "interrupt-resume-flag" for x in items):
-        if len(items) != 1 or status != "awaiting_review":
+        if len(items) != 1 or (status != "awaiting_review" and
+            not (status == "accepted" and items[0]["spec"].get("operation") == "natural-end")):
             return None
         spec = items[0]["spec"]
         if not spec.get("operation") or not all(

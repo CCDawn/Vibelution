@@ -13,6 +13,7 @@ export type TeamsWorkbenchBoardPageProps = {
   styles: Record<string, string>;
   teamsRailResize: { sidebar: PaneSpec; aside: PaneSpec };
   selectedTeamContextTitle: string;
+  researchProgress?: ReactNode;
   teamShellRail: ReactNode;
   teamShellToolbar: ReactNode;
   boardPrimaryMode: string;
@@ -144,7 +145,7 @@ export function renderTeamsWorkbenchBoardPage(props: TeamsWorkbenchBoardPageProp
             : "!gap-0 !overflow-hidden !p-0"
         }
         board={(
-          <TeamsOverviewComposer
+          <TeamsOverviewComposer researchProgress={p.researchProgress}
             lang={p.lang}
             boardPrimaryMode={p.boardPrimaryMode as any}
             workflowPending={p.workflowPending}
