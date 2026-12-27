@@ -803,6 +803,9 @@ def handed_draft(
     }
 
 
+_REVIEW_ERRORS = (ValueError, OSError, sqlite3.Error, KeyError, TypeError, AttributeError, IndexError)
+
+
 def tick(
     root: Path,
     team: Path,
@@ -835,6 +838,23 @@ def tick(
                 "child": child,
                 "result": completed["result"],
             }
+    if (
+        handoff["stage"] == "review_ready"
+        and handoff["teamId"] == TEAM
+        and not state["active"]
+    ):
+        from scripts import research_dawn_feedback as feedback
+        from scripts import research_dawn_return as returned
+
+        try:
+            record = returned.pending(root, team, handoff, state)
+            progress = feedback.review_action(root, record) if record else None
+        except _REVIEW_ERRORS:
+            progress = {"state": "review_conflict", "nextAction": "check_receipts"}
+        if status(control) != state or read(path) != handoff:
+            return {"state": "superseded"}
+        if progress:
+            return progress
     if handoff["stage"] not in ("recorded", "drafted"):
         return {"state": "waiting_record"}
     require(
@@ -894,7 +914,29 @@ def tick(
                 )
             except (OSError, ValueError):
                 stable = False
-            return drafted["result"] if stable else {"state": "superseded"}
+            if not stable:
+                return {"state": "superseded"}
+            from scripts.research_dawn_feedback import held_action
+
+            action = held_action(root, drafted["result"]["child"], state["revision"])
+            if status(control) != state or read(path) != handoff:
+                return {"state": "superseded"}
+            return action or drafted["result"]
+        if handoff["stage"] == "drafted" and not state["active"]:
+            from scripts.research_dawn_return import successor
+
+            try:
+                followup = successor(root, team, handoff, state)
+            except _REVIEW_ERRORS:
+                followup = {"state": "review_conflict", "nextAction": "check_receipts"}
+            if (
+                status(control) != state
+                or read(path) != handoff
+                or read(pin_path) != ticket
+            ):
+                return {"state": "superseded"}
+            if followup:
+                return followup
         return {"state": "waiting_return_ticket", "parent": parent}
     require(re.fullmatch(r"r[0-9]+[a-z]?-[0-9]{8}", ticket["batch"]), "invalid batch")
     folder = root / ticket["batch"]

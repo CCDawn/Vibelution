@@ -192,7 +192,15 @@ def review(batch, recipe, plan, manifest, check):
         votes.append(vote)
     lead, peer = votes
     if any(vote.get("verdict") != "accept" for vote in votes):
+        from scripts import research_dawn_feedback as feedback
+
         cycle.publish(batch / "hold.json", {"release": release, "votes": votes})
+        # A malformed reply is still a stop. Never turn it into a revision instruction.
+        try:
+            request = feedback.revision_request(batch)
+        except feedback.INVALID:
+            return None
+        cycle.publish(batch / "revision-request.json", request)
         return None
     validate_reviews(lead, peer, release)
     return {

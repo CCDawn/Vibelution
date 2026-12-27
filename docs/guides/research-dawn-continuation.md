@@ -61,3 +61,22 @@ msa2 的 `vibelution-dawn-director.timer` 使用 `scripts/research_dawn_continua
 issued.json 在发送之前落盘，launch.json 记录实际远端进程。缺启动回执进入 reconcile，核查远端原目录，禁止删除标记重发。重启只续收已确认的任务。退出非零、暂停、版本变化或证据冲突均停止推进。验收看原始输出、冻结签名、离线成对重算、账本 awaiting_review 与交接 review_ready。结果通过准入不代表假说成立，后续结论仍需独立复核。
 
 r202u 修订 2 保留原题单摘要，把待办位和最近读出存入 WorkingState。原任务的真实 EOS 清位，旧停止头不负责判断已答。执行端使用盲题，在同一次输出前选择当前或已存向量。已答强制读出对照专门检查门控贡献。已用题库只支持诊断。拒绝的发布包原样留存，只有实质修订后的新摘要可重新送审，不能复用旧票。
+
+## 实验回收与改案
+
+Dawn 调度器识别已回收的冻结评测和审核退回的草案。无执行参数时只预览。正常定时运行将相同的状态写到已有的 `dispatch/continuation-status.json`，无须另建队列。暂停、活动轮次和原有 binding 回执优先。调度期间交接或控制版本改变则返回 `superseded`，下一次重新读取。
+
+| 状态和 nextAction | 科研团队下一步 |
+| --- | --- |
+| revision_required / revise_plan | 查看本批次 revision-request.json，每条异议按审核角色和回执摘要定位。逐条修改后生成新发布摘要，重新双审。 |
+| awaiting_review / independent_review | 核对实验原始输出、冻结签名、对照和独立复算。 |
+| awaiting_review / resolve_review | 处理事后审核中的异议。 |
+| awaiting_review / record_knowledge | 两份事后意见已齐，补充与复核材料绑定的知识回执。 |
+| awaiting_review / record_review | 复核材料与知识回执已齐，由科研流程正式记账。 |
+| review_conflict / check_receipts | 核对证据来源与当前轮次，禁止依赖冲突状态继续发车。 |
+
+对新冻结评测，先从私有包索引定位本轮数据，校验账本、发布清单和回收证据。独立核验目录按批次代号定位到 reviews/代号-science。核对结果、题单、独立统计、两个不同会话的请求与回复以及知识回执的摘要。统计包含对照，不因主分相同而忽略截断或误触差异。对照失败时，no_natural_completion 表示无插话基线全部截断，不能由此否定机制。材料齐备只表示可以接手记账，界面状态不批准实验、不晋级、也不替代科学判断。
+
+新退回工作单写在原待审包内，与 hold.json 一同保留。审核理由只作为待处理文本，不作为命令。旧退回材料可用 research_dawn_feedback.revision_request 只读还原。归档目录不参与当前轮次匹配。缺失必要回执或存在歧义时不生成可执行授权。
+
+若科研团队已经正式记账并接出草案，调度器还会核对已完成父轮、同一项目、知识条目和新草案的创建身份。匹配时显示 waiting_review / review_plan，执行仍由该轮的负责人控制。不同冻结协议沿用相同的发布清单和回收索引时，只核对交付文件，标注 package_only，不复用上一轮的评分规则。运行中的任务仍优先显示 busy。
