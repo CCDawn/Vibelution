@@ -280,7 +280,8 @@ describe("Launcher assistant backend wait", () => {
 
   it.each([["ASSISTANT_PLATFORM_UNSUPPORTED", "Windows"], ["ASSISTANT_PYTHONW_REQUIRED", "运行组件"]])(
     "gives a usable alternative instead of retrying %s", async (code, hint) => {
-      await renderRoute({ status: async () => { throw new Error(code); } });
+      await renderRoute({ hosted: true, status: async () => { throw new Error(code); } });
+      expect(hostedNotices.some(notice => notice.kind === "connection")).toBe(false);
       expect(container.textContent).toContain(hint);
       expect(container.textContent).not.toMatch(/重试|ASSISTANT_/);
       const projects = container.querySelector<HTMLButtonElement>("button");

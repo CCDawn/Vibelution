@@ -85,6 +85,17 @@ describe("maintenance summary state", () => {
     expect(html).not.toContain("0 B");
   });
 
+  it("includes all affected categories even when the first five have no changes", () => {
+    const populated = { ...summary, profiles: [{ id: "clean_start", itemIds: ["cache"] }],
+      items: [{ id: "cache", name: "缓存", size: "1 B", sizeBytes: 1, candidateCount: 1 }] } as unknown as LauncherMaintenanceSummary;
+    const items = Array.from({ length: 7 }, (_, i) => ({ id: String(i), name: "类别" + i, summary: { deleteCount: i < 5 ? 0 : 1 } }));
+    const preview = { ...plan, targetCount: 2, preview: { items } } as unknown as LauncherMaintenancePlan;
+    const html = renderToStaticMarkup(<LauncherProjectMaintenancePanel {...base} summary={populated} plan={preview} />);
+    expect(html).toContain("类别5");
+    expect(html).toContain("类别6");
+    expect(html).not.toMatch(/类别0|secret-id|secret-hash/);
+  });
+
   it("does not allow executing a preview with no targets", () => {
     const populated = { ...summary, profiles: [{ id: "clean_start", itemIds: ["cache"] }], items: [{ id: "cache", name: "缓存", size: "0 B", sizeBytes: 0, candidateCount: 0 }] } as unknown as LauncherMaintenanceSummary;
     const emptyPlan = { ...plan, targetCount: 0 };

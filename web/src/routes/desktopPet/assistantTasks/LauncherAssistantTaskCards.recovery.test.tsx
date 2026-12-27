@@ -48,9 +48,9 @@ function Observe() { notices = useLauncherNotices(); model = useLauncherTasks();
 async function settle() {
   for (let index = 0; index < 5; index += 1) await act(async () => { await vi.advanceTimersByTimeAsync(1); });
 }
-async function render(showTopbar = false) {
+async function render(showTopbar = false, includeTestControls = true) {
   await act(async () => root.render(<QueryClientProvider client={client}><LauncherNotificationProvider>
-    <LauncherAssistantTaskCards><LauncherTaskModelControls/><LauncherAssistantTaskSidebar/><Observe/></LauncherAssistantTaskCards>
+    <LauncherAssistantTaskCards>{includeTestControls && <LauncherTaskModelControls/>}<LauncherAssistantTaskSidebar/><Observe/></LauncherAssistantTaskCards>
     {showTopbar ? <LauncherNotificationTopbar lang="zh"/> : null}
   </LauncherNotificationProvider></QueryClientProvider>));
   await settle();
@@ -99,6 +99,15 @@ afterEach(async () => {
 });
 
 describe("task progress recovery", () => {
+  it("does not offer an empty task list or a retry for a missing assistant runtime", async () => {
+    invoke.mockRejectedValue(new Error("ASSISTANT_PLATFORM_UNSUPPORTED"));
+    await render(true, false);
+    expect(model).toBeNull();
+    expect(notices).toHaveLength(0);
+    expect(host.querySelector("[data-assistant-task-cards]")).toBeNull();
+    expectReadOnly();
+  });
+
 it("records one bounded telemetry event per failed feed read", async () => {
 invoke.mockImplementation(async (request: { operation: string }) => {
 if (request.operation === "status") return currentStatus;

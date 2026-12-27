@@ -2016,7 +2016,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     .some(key => (status.data?.patrol?.deliveryStates[key] || 0) > 0);
   const coverage = !deliveryUnavailable && !launcherNoticeReadFailed(status)
     ? patrolNotice(status.data?.patrol?.platform, lang) : undefined;
-  const notificationsHosted = usePublishLauncherNotices(embedded && !bridgeUnavailable ? launcherAssistantPageNotices({
+  const notificationsHosted = usePublishLauncherNotices(embedded && !bridgeUnavailable && !hostRequirement ? launcherAssistantPageNotices({
     lang,
     reads: [
       { label: lang === "zh" ? "状态刷新" : "Status refresh", feature: "assistant",
@@ -2109,14 +2109,16 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         title={copy.backendUnavailableTitle} actions={recoveryActions}>{copy.backendUnavailableHint}</VStateSurface>
       {hostRestartDialog}
     </>;
-    if (hostRequirement) return <VStateSurface fill tone="unavailable"
-      data-launcher-assistant-waiting="host-unavailable"
-      title={hostRequirement === "platform" ? copy.platformTitle : copy.runtimeTitle}
-      actions={<VButton isPending={launcherPending} onPress={() => void openLauncher("projects")}>
-        {lang === "zh" ? "查看项目" : "View projects"}
-      </VButton>}>
-      {feedback || (hostRequirement === "platform" ? copy.platformHint : copy.runtimeHint)}
-    </VStateSurface>;
+    if (hostRequirement) return <div className={petStyles.bridgeLayout}>
+      <VStateSurface className={petStyles.bridgeNotice} tone="unavailable"
+        data-launcher-assistant-waiting="host-unavailable"
+        title={hostRequirement === "platform" ? copy.platformTitle : copy.runtimeTitle}
+        actions={<VButton isPending={launcherPending} onPress={() => void openLauncher("projects")}>
+          {lang === "zh" ? "查看项目" : "View projects"}
+        </VButton>}>
+        {feedback || (hostRequirement === "platform" ? copy.platformHint : copy.runtimeHint)}
+      </VStateSurface>
+    </div>;
     if (initialStatusState === "host-unavailable") return <>
       <VStateSurface fill tone="unavailable" busy={statusRetryPending}
         data-launcher-assistant-waiting="host-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}

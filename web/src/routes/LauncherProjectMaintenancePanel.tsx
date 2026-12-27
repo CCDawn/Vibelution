@@ -93,13 +93,14 @@ export function LauncherProjectMaintenancePanel({
   const selectedProfile = summary?.profiles?.find((profile) => profile.id === maintenanceProfile);
   const selectedItemIds = selectedProfile?.itemIds ?? [];
   const selectedItems = (summary?.items ?? []).filter((item) => selectedItemIds.includes(item.id));
+  const affectedItems = selectedItems.filter((item) => item.candidateCount > 0);
   const estimatedBytes = selectedItems.reduce((total, item) => total + Number(item.sizeBytes || 0), 0);
   const targetCount = selectedItems.reduce((total, item) => total + Number(item.candidateCount || 0), 0);
   const planProfileMatches = !plan || normalizeMaintenanceProfileId(plan.profileId) === maintenanceProfile;
   const summaryAvailable = Boolean(summary && selectedProfile) && selectedItems.length === selectedItemIds.length && !error;
   const nothingToClean = summaryAvailable && selectedItems.length === 0;
   const visiblePlan = summaryAvailable && !nothingToClean && !loading && planProfileMatches ? plan : null;
-  const planRows = visiblePlan?.preview.items.slice(0, 5) ?? [];
+  const planRows = visiblePlan?.preview.items.filter((item) => (item.summary.deleteCount ?? 0) > 0) ?? [];
   const canPreview = summaryAvailable && !nothingToClean && !loading && !previewPending && !applyPending;
   const canApply = summaryAvailable && !nothingToClean && Boolean(visiblePlan && visiblePlan.targetCount > 0) && !loading && !previewPending && !applyPending;
   if (loading || !summaryAvailable) {
@@ -187,7 +188,7 @@ export function LauncherProjectMaintenancePanel({
             resizeHandleClassName={styles.noiseItemGridResizeHandle}
             expandToContent
           >
-            {summaryAvailable && selectedItems.length ? selectedItems.slice(0, 4).map((item) => (
+            {summaryAvailable && affectedItems.length ? affectedItems.map((item) => (
                 <div key={item.id} className={styles.noiseItem} data-protected="false">
                   <span>{item.name}</span>
                   <strong>{item.size}</strong>
