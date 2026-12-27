@@ -9,6 +9,7 @@ import json
 import signal
 import time
 
+_WHEEL = {"up": 4, "down": 5, "left": 6, "right": 7}
 _Window = c.c_ulong
 _Display = c.c_void_p
 _WindowList = c.POINTER(_Window)
@@ -65,6 +66,61 @@ class X11:
         self.lib.XFree.argtypes = [c.c_void_p]
         self.lib.XSendEvent.argtypes = [_Display, _Window, c.c_int, c.c_long, c.POINTER(_Event)]
         self.lib.XSync.argtypes = [_Display, c.c_int]
+        self.lib.XKeysymToKeycode.argtypes = [_Display, c.c_ulong]
+        self.lib.XKeysymToKeycode.restype = c.c_ubyte
+        self.lib.XkbKeycodeToKeysym.argtypes = [_Display, c.c_ubyte, c.c_int, c.c_int]
+        self.lib.XkbKeycodeToKeysym.restype = c.c_ulong
+        self.lib.XGetInputFocus.argtypes = [_Display, _WindowList, c.POINTER(c.c_int)]
+
+    def focused(self, xid):
+        window, revert = _Window(), c.c_int()
+        self.lib.XGetInputFocus(self.display, c.byref(window), c.byref(revert))
+        return window.value == xid
+
+    def printable_keys(self, text):
+        # Look up every key before touching the field. No layout remapping,
+        # shortcuts, control characters or global key events.
+        if not 1 <= len(text) <= 128 or not text.isascii() or not text.isprintable():
+            raise ValueError
+        keys = {}
+        for ch in set(text):
+            code = self.lib.XKeysymToKeycode(self.display, ord(ch))
+            for shift in (0, 1):
+                if code and self.lib.XkbKeycodeToKeysym(self.display, code, 0, shift) == ord(ch):
+                    keys[ch] = code, shift
+                    break
+            else:
+                raise ValueError
+        return keys
+
+    def key(self, xid, mapping):
+        code, shift = mapping
+        if not self.focused(xid):
+            raise ValueError
+        # XKeyEvent has the same layout as XButtonEvent through same_screen.
+        for kind, mask in ((2, 1), (3, 2)):
+            ev = _Event(
+                mouse=_MouseEvent(
+                    kind,
+                    0,
+                    1,
+                    self.display,
+                    xid,
+                    self.root,
+                    0,
+                    int(time.monotonic() * 1000) & 0xFFFFFFFF,
+                    0,
+                    0,
+                    0,
+                    0,
+                    shift,
+                    code,
+                    1,
+                )
+            )
+            if not self.lib.XSendEvent(self.display, xid, False, mask, c.byref(ev)):
+                raise ValueError
+        self.lib.XSync(self.display, False)
 
     def _above(self, xid):
         # Include window-manager frames and override-redirect popups. XQueryTree
@@ -208,13 +264,20 @@ class PixelSession:
         if (
             not expected
             or args["capture"] != expected
-            or action not in ("click_at", "right_click", "double_click", "drag")
+            or action not in ("click_at", "right_click", "double_click", "drag", "scroll")
         ):
             raise ValueError
         rect, _, digest = self._frame(args)
         if digest != expected:
             raise ValueError
         start = args["x"], args["y"]
+        wheel = None
+        if action == "scroll":
+            wheel = _WHEEL.get(args.get("direction"))
+            if not wheel:
+                raise ValueError
+            if start == (None, None):
+                start = rect[2] // 2, rect[3] // 2
         end = (args["to_x"], args["to_y"]) if action == "drag" else None
         for point in (start, end):
             if point and any(type(v) is not int or not 0 <= v < limit for v, limit in zip(point, rect[2:])):
@@ -227,8 +290,9 @@ class PixelSession:
 
         previous = signal.signal(signal.SIGTERM, stop)
         try:
-            for _ in range(2 if action == "double_click" else 1):
-                self._stroke(args, rect, start, end, 3 if action == "right_click" else 1)
+            ticks = 3 if wheel else (2 if action == "double_click" else 1)
+            for _ in range(ticks):
+                self._stroke(args, rect, start, end, wheel or (3 if action == "right_click" else 1))
                 time.sleep(0.035)
         finally:
             signal.signal(signal.SIGTERM, previous)
@@ -245,7 +309,7 @@ class PixelSession:
         self.x11.send(xid, rect, _MOTION, start, 0, 0)
         guard()
         point = start
-        state = 1 << (7 + button)
+        state = 1 << (7 + button) if button <= 5 else 0
         try:
             self.x11.send(xid, rect, _PRESS, start, button, 0)
             time.sleep(0.02)

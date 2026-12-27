@@ -381,6 +381,16 @@ def _observe(owner, snapshot, window, access=None):
             "incomplete": snapshot["incomplete"], "contentTrust": "untrusted_window_data"}
 
 
+def can_preview_scroll(owner, observation_id: str) -> bool:
+    """Avoid prompting for an unbound Linux scroll. Dispatch still revalidates and consumes it."""
+    if sys.platform != "linux":
+        return True
+    with _lock:
+        old = _observations.get(observation_id)
+        return bool(old and old["owner"] == owner and old["authorization"] and old["epoch"] == _epoch
+                    and old["frame"] and time.monotonic() - old["created"] <= OBSERVATION_SECONDS)
+
+
 def observed_app(owner, observation_id: str) -> str:
     """Only project the app name for the requesting turn's native approval card."""
     with _lock:
@@ -544,7 +554,7 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                         or time.monotonic() - old["created"] > OBSERVATION_SECONDS):
                     raise adapter.ComputerBlocked("观察凭据已过期、已用或不属于本轮，请重新观察。", "Invalid observation. Observe again.")
                 del _observations[observation_id]
-            pixels = pixel_step(actions[0])
+            pixels = pixel_step(actions[0]) or (linux and action == "scroll")
             if linux and pixels != bool(old["frame"]):
                 raise adapter.ComputerBlocked("像素操作需要截图观察，控件操作需要控件观察，请重新观察。",
                                               "Use a window image for pixels and a control observation for controls.")
@@ -623,6 +633,11 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                     _status, _message = "ready", ("已完成本次观察；下一步仍需核对窗口。", "This observation is complete. The window must still be checked before the next step.")
                 result.update(modality="x11_window_screenshot" if linux else "window_screenshot_and_uia",
                               visualDescription=description)
+                if linux:
+                    result["message"] = _text(
+                        "滚动时必须传 action=scroll、text=down 或 up、observation_id=本次 observationId 的原值。仅限一次。",
+                        "For scroll, pass action=scroll, text=down or up and this exact observationId as observation_id. Single use.",
+                    )
                 if before.get("size") and all(type(n) is int and n > 0 for n in before["size"]):
                     result["screenshotSize"] = dict(zip(("width", "height"), before["size"]))
             else:

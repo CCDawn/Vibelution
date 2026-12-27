@@ -61,9 +61,10 @@ def desktop_control_tool(action: str, observation_id="", element_id="", text="",
                          x=None, y=None, to_x=None, to_y=None, expect="", steps=None, screenshot=False,
                          _cancel_checker=None, _desktop_approval=None) -> str:
     """【电脑操作】须本人逐次批准。observe 用 window 选择窗口，默认只读控件，screenshot=true 才把窗口截图交给当前模型。
-    Linux X11 默认按控件操作，sequence 仅用于控件。按坐标点击或拖拽前，每次先 observe 指定窗口和 screenshot=true，使用返回的 observationId 作为 observation_id。
-    像素从整张窗口截图左上角计，包含浏览器工具栏。每次手势后重新截图核对实际效果，不重复提交。Linux 不支持 hotkey、scroll、launch。
-    click/set_value/type_text 用一次性 observation_id 和 element_id。scroll 用 text 指定方向。
+    Linux X11 默认按控件操作，sequence 仅用于控件。滚动、按坐标点击或拖拽前，每次先 observe 指定窗口和 screenshot=true，使用返回的 observationId 作为 observation_id。
+    像素从整张窗口截图左上角计，包含浏览器工具栏。每次手势后重新截图核对实际效果，不重复提交。Linux 不支持 hotkey、launch。
+    Linux 浏览器填写网页表单先 observe 不带截图读取控件，再用 set_value 填入 1–128 个可打印 ASCII 字符。同页有多张表单时，输入和提交要选相同 [form 编号]。可点击网页按钮或链接，导航后重新观察。
+    click/set_value/type_text 用一次性 observation_id 和 element_id。scroll 用 text 指定 up/down/left/right；Linux 默认在窗口中心滚动，可同时传 x/y。
     click_at/right_click/double_click/drag 用窗口像素 x/y，拖拽终点 to_x/to_y。hotkey 用 window 和 text，launch 用 target。
     sequence 的 steps 限同窗 1–6 步，非文本中间步骤用 expect 指定新出现的文字。未核验时停止，重新观察，不重放。
     skydive_observe 只将 Open Skydive 主动共享的画面送给当前模型。skydive_mark/skydive_arrow 用共享区 0–1000 坐标，

@@ -23,7 +23,7 @@ from .personal_assistant_computer_driver import (
 )
 
 _CONTROLS = {"click", "set_value", "type_text"}
-_PIXELS = {"click_at", "right_click", "double_click", "drag"}
+_PIXELS = {"click_at", "right_click", "double_click", "drag", "scroll"}
 
 
 # Pixel views do not have AT-SPI's terminal/password role filters.
@@ -60,7 +60,7 @@ def check_action(action, screenshot, steps):
     )
     if screenshot or not names or any(n not in _CONTROLS for n in names):
         raise ComputerBlocked(
-            "Linux 支持控件操作及单独的像素点击和拖拽。像素操作请先用 observe 和 screenshot=true 观察窗口。",
+            "Linux 支持控件操作及单独的像素点击、拖拽和滚动。像素操作请先用 observe 和 screenshot=true 观察窗口。",
             "Linux supports controls and standalone pixel gestures. "
             "Observe the target with screenshot=true before each pixel gesture.",
         )
@@ -118,6 +118,11 @@ class LinuxConnection(Connection):
             ) from None
         if result.get("status") == "manual":
             raise CuaDriverCancelledError("Manual takeover")
+        if result.get("status") == "field_blocked":
+            raise ComputerBlocked(
+                "请核对网页焦点和字段内容，输入可能未完成。Chrome 仅支持 1–128 个可打印 ASCII 字符，请先重新观察。",
+                "Check field focus and contents. Input may be partial. Chrome supports 1–128 printable ASCII characters.",
+            )
         if result.get("status") == "pixels_blocked":
             raise ComputerBlocked(
                 "窗口被遮挡、位置或画面改变、超出屏幕或不支持定向输入。请核对窗口并重新截图，不要盲目重放。",
@@ -154,12 +159,20 @@ class LinuxConnection(Connection):
             raise ComputerBlocked("窗口画面已失效。", "Window image expired.")
         self.gesture(window, "click_at", x, y, None, None)
 
-    def gesture(self, window, action, x, y, to_x, to_y):
+    def gesture(self, window, action, x, y, to_x, to_y, *, direction=None):
         capture, self.capture = self.capture, None
         if action not in _PIXELS or not capture:
             raise ComputerBlocked("像素操作需要新的窗口截图。", "A fresh window screenshot is required.")
         self._request(
-            "pixel_action", **self._target(window), action=action, capture=capture, x=x, y=y, to_x=to_x, to_y=to_y
+            "pixel_action",
+            **self._target(window),
+            action=action,
+            capture=capture,
+            x=x,
+            y=y,
+            to_x=to_x,
+            to_y=to_y,
+            direction=direction,
         )
 
     def act(self, window, action, element, text):
