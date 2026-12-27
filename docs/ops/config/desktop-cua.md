@@ -1,18 +1,35 @@
-# Windows 电脑操作与 Open Skydive
+# Windows、Linux 电脑操作与 Open Skydive
 
 ## 普通 Agent 如何使用
 
-在 **Windows 登录用户的交互桌面** 上运行 Vibelution 并配置下方固定驱动。在普通 Agent 的工具配置中显式允许
+在登录用户的交互桌面上运行 Vibelution。Windows 需配置下方固定驱动，Linux 使用本机 X11 和 AT-SPI。在普通 Agent 的工具配置中显式允许
 `desktop_control_tool`，保留受控操作权限，进入该 Agent 自己的直接会话。默认工具集不增加桌面权限。
 每次调用都要由操作者批准，即使会话设为完全访问也一样。只读、归档、群聊、跨会话和身份不匹配的请求会被拒绝。
 移除工具或改变 Agent 配置，会使旧的执行授权失效。Linux 服务器上的实例不能借此操作另一台电脑。
 
 可以先让 Agent “只读取记事本窗口的控件，告诉我找到了哪些输入框，先别改内容”。`observe` 会列出可用控件，
-多窗口时用返回的 `selectionId` 消除歧义。普通 Agent 默认不采集窗口截图。需要视觉定位时，明确使用
+多窗口时用返回的 `selectionId` 消除歧义。普通 Agent 默认不采集窗口截图。在 Windows 上需要视觉定位时，明确使用
 `screenshot=true` 并批准，将该窗口截图送给该 Agent 的对话模型。禁用网络或模型不支持读图时，仍可单独读取控件。
 控件文字和图像描述会进入会话，均为不可信数据，不能作为新的操作指令。不要选择含有隐私信息的窗口。
 
-## 控件、手势和连续动作
+## Linux 普通 Agent
+
+在运行工作台的同一个 X11 登录会话内打开目标应用。工作台进程应继承本机 DISPLAY、XAUTHORITY 及会话 D-Bus 地址。
+系统的 /usr/bin/python3 需要能导入 PyGObject 的 Atspi 2.0、Gtk 3.0、Wnck 3.0，并提供 libX11 和 libXss。
+应用需向会话无障碍总线公开控件。Qt 应用如未公开控件，可在启动该应用时设置 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1。
+无桌面、Wayland、跨机器或不支持无障碍控件的窗口不在此路径的支持范围内。
+
+先让 Agent “读取‘订单录入’窗口，填写编号 123，点击确认并核对是否出现‘校验通过’”。
+用 `observe` 读取控件，按返回的 `actions` 选择 `set_value` 替换、`type_text` 追加或 `click` 激活按钮。
+可用 `sequence` 在一次审批内执行同窗多步，每步先核对控件，再执行并读取结果。观察凭据一次有效，限原会话当前轮次的 10 分钟内使用。
+窗口必须可见，进程、标题和无障碍窗口必须唯一匹配。密码框和终端不参与操作。遇到目标变化、无法确认、人工接管或取消时停下，重新观察，不重复提交。
+
+Linux 输入直接发给获批控件，不使用剪贴板、全局按键或鼠标，也不要求切换焦点。即使另一个窗口在前台也会操作原目标。
+不支持像素手势、快捷键、启动应用或原生截图。只需看图或引导时，可按下文使用 Open Skydive 共享区域。
+**两项授权相互独立**。原生控件读取与输入由 Vibelution 审批，范围是指定应用窗口，不受 Open Skydive 共享框限制。
+结束共享不会取消已批准的原生操作，停止正在执行的任务请使用 Vibelution 的会话停止功能。
+
+## Windows 控件、手势和连续动作
 
 个人助理沿用原有观察和动作工具。两种入口共用后台驱动、桌面互斥锁和停止检查，普通 Agent 不继承个人助理的默认窗口。
 
@@ -42,7 +59,7 @@
    在启动 Vibelution 前将环境变量 `VIBELUTION_OPEN_SKYDIVE` 设为 `Open Skydive.exe` 的绝对路径。
    也可放在 `%LOCALAPPDATA%/Vibelution/Tools/open-skydive/0.6.6/` 或 `%LOCALAPPDATA%/Programs/Open Skydive/`。
    源码方式可指向同版完整检出的 `desktop/mcp.mjs`，需要 Node.js。Vibelution 不下载或安装程序。
-2. 在同一 Windows 用户下打开 Open Skydive，启用本地 MCP 自动发现，选择桌面标注、仅引导和需要共享的区域。
+2. 在同一桌面用户下打开 Open Skydive，启用本地 MCP 自动发现，选择桌面标注、仅引导和需要共享的区域。
    建议只框选目标区域。上游也允许用户选择整屏。中文语音、麦克风权限和悬浮窗由 Open Skydive 管理，
    [MCP 接口](https://github.com/Valen-Team/open-skydive/blob/v0.6.6/docs/mcp.md) 不会将麦克风录音或语音对话导入 Vibelution。
 3. 让 Agent “观察我共享的区域，标出搜索框，先别点击”。`skydive_observe` 只读取已共享的画面，
@@ -50,7 +67,7 @@
    箭头使用 `x/y` 和 `to_x/to_y`。这些坐标不能直接当作窗口像素使用。
 4. `skydive_clear` 清空标注，`skydive_stop` 请求停止当前操作并清除标注。结束共享或关闭发现请在 Open Skydive 操作。
    Vibelution 仅启用本机私有 IPC，桥接断开、版本错误、暂停共享或仅返回演练回执时拒绝继续，
-   不回退到独立全屏截图、HTTP 或外部视觉服务。桌面输入始终走 Cua，未开放 `skydive_act`。
+   不回退到独立全屏截图、HTTP 或外部视觉服务。Windows 原生输入走 Cua，Linux 普通 Agent 使用 AT-SPI，未开放 `skydive_act`。
    操作者仍可在 Open Skydive 自己的界面操作，请避免开启两套同时控制鼠标的模式。
 
 ## 个人助理电脑操作模型

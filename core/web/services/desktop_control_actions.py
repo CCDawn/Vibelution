@@ -60,7 +60,7 @@ def parse_steps(action, steps, **fields) -> list[DesktopStep]:
 
 
 def _identity(row):
-    return tuple(row.get(key) for key in ("role", "label", "parent_index", "frame"))
+    return tuple(row.get(key) for key in ("role", "label", "parent_index", "frame", "control_id"))
 
 
 def _visible(snapshot, expected):

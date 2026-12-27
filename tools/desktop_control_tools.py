@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from core.web.services import personal_assistant_computer_service as service
 from core.web.services.desktop_control_access import DesktopAccess
@@ -34,11 +34,34 @@ class DesktopControlArgs(ComputerActionArgs):
     action: Literal[ActionName, "observe"]
     screenshot: bool = False
 
+    @field_validator("steps", mode="before")
+    @classmethod
+    def decode_steps(cls, value):
+        # Some providers quote the entire nested array. Normalize it once,
+        # before authorization, then apply the usual strict DesktopStep schema.
+        if isinstance(value, str):
+            if len(value) > 32768:
+                raise ValueError("steps")
+            try:
+                value = json.loads(value)
+            except (ValueError, RecursionError):
+                raise ValueError("steps") from None
+            if not isinstance(value, list) or not value:
+                raise ValueError("steps")
+        return value
+
+    @model_validator(mode="after")
+    def require_sequence(self):
+        if (self.action == "sequence") != (self.steps is not None):
+            raise ValueError("steps")
+        return self
+
 
 def desktop_control_tool(action: str, observation_id="", element_id="", text="", window="", target="",
                          x=None, y=None, to_x=None, to_y=None, expect="", steps=None, screenshot=False,
                          _cancel_checker=None, _desktop_approval=None) -> str:
     """【电脑操作】须本人逐次批准。observe 用 window 选择窗口，默认只读控件，screenshot=true 才把窗口截图交给当前模型。
+    Linux X11 用 observe 指定窗口读取控件（不带截图），支持 click 按钮、set_value 替换、type_text 追加和 sequence，其他原生动作限 Windows。
     click/set_value/type_text 用一次性 observation_id 和 element_id。scroll 用 text 指定方向。
     click_at/right_click/double_click/drag 用窗口像素 x/y，拖拽终点 to_x/to_y。hotkey 用 window 和 text，launch 用 target。
     sequence 的 steps 限同窗 1–6 步，非文本中间步骤用 expect 指定新出现的文字。未核验时停止，重新观察，不重放。

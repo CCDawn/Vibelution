@@ -14,13 +14,14 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import sys
 import threading
 import time
 
 from core.infrastructure.cua_driver_client import CuaDriverCancelledError, CuaDriverError
 from core.llm.client import LLMCancelledError
 from . import personal_assistant_computer_driver as adapter
-from . import open_skydive
+from . import linux_desktop, open_skydive
 from .desktop_control_actions import OBSERVATION_ACTIONS, frame_digest, parse_steps, pixel_step, run_steps
 from . import personal_assistant_service as assistant
 from . import agent_directory_service as directory
@@ -79,6 +80,10 @@ def _owner(owner: tuple[str, str, str], access=None) -> None:
     row = _canonical()
     if (row["agentId"], row["directSessionId"]) != owner[:2]:
         raise adapter.ComputerBlocked("电脑操作只允许当前个人助理原生会话使用。", "Computer control is only available to the current personal assistant native session.")
+
+
+def _use_linux_desktop(access):
+    return sys.platform == "linux" and access is not None
 
 
 def _event(action: str, outcome: str, **fields) -> None:
@@ -251,7 +256,7 @@ def _resolve_model_window(owner: tuple[str, str, str], query: str, connection) -
     return None, "window_unresolved", [_public_window(row) for row in choices.values()]
 
 
-def _window_candidates_result(action: str, status: str, candidates: list[dict]) -> dict:
+def _window_candidates_result(action: str, status: str, candidates: list[dict], scope="windows") -> dict:
     messages = {
         "window_ambiguous": ("匹配到多个窗口，请用更具体的 window 名称或候选中的 selectionId 重试。",
                              "Multiple windows matched. Retry with a more specific window name or a candidate selectionId."),
@@ -260,7 +265,7 @@ def _window_candidates_result(action: str, status: str, candidates: list[dict]) 
         "window_unresolved": ("存在多个窗口，请指定 window 名称或候选中的 selectionId。",
                               "Several windows are open. Specify a window name or a candidate selectionId."),
     }
-    _event(action, "blocked")
+    _event(action, "blocked", scope=scope)
     return {"ok": False, "status": status, "message": _text(*messages[status]), "candidates": candidates}
 
 
@@ -454,6 +459,7 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
     connection = None
     grant_ref = None
     progress = {"executed": 0, "dispatching": False}
+    scope = "windows"
     try:
         _owner(owner, access)
         if not callable(cancel_checker):
@@ -478,7 +484,12 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
             grant_ref = _grant
             if _grant and _grant.get("suspended") and action not in {"observe", "skydive_stop", "skydive_clear"}:
                 raise adapter.ComputerBlocked("操作者已暂停输入，请等待交回控制。", "Input paused by the operator.")
-        takes_over = action in OBSERVATION_ACTIONS or action == "hotkey"
+        linux = _use_linux_desktop(access) and action not in open_skydive.ACTIONS
+        scope = "skydive" if action in open_skydive.ACTIONS else ("linux" if linux else "windows")
+        if linux:
+            linux_desktop.check_action(action, access.vision, steps)
+        # Linux watches physical activity in the X11 worker, never via global key injection.
+        takes_over = not linux and (action in OBSERVATION_ACTIONS or action == "hotkey")
         check = _checker(owner, epoch, cancel_checker, adapter.last_input_tick() if takes_over else None, access)
         _require(check)
         if action in open_skydive.ACTIONS:
@@ -501,8 +512,9 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                           "contentTrust": "untrusted_window_data", "visualDescription": description}
             else:
                 result = {"ok": True, "status": "accepted", "action": action, "verified": False}
-            _event(action, result["status"])
+            _event(action, result["status"], scope=scope)
             return result
+        connection_type = linux_desktop.LinuxConnection if linux else adapter.Connection
         if action == "launch":
             if os.name != "nt":
                 raise adapter.ComputerBlocked("电脑操作目前仅支持 Windows。", "Computer control currently supports Windows only.")
@@ -534,7 +546,7 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                 del _observations[observation_id]
             window_record = dict(old["window"])
             _require(check)
-            connection = adapter.Connection(check, allow_installed=True) if access else adapter.Connection(check)
+            connection = connection_type(check, allow_installed=True) if access else connection_type(check)
             connection.__enter__()
             with _lock:
                 _active = connection
@@ -561,7 +573,7 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                           message=success if verified else _text("输入已送达，业务效果仍须根据窗口重新核对；未自动重试。", "Input was delivered. Its effect must still be checked against the window; no automatic retry was attempted."))
         else:
             _require(check)
-            connection = adapter.Connection(check, allow_installed=True) if access else adapter.Connection(check)
+            connection = connection_type(check, allow_installed=True) if access else connection_type(check)
             connection.__enter__()
             with _lock:
                 _active = connection
@@ -572,7 +584,7 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                 with _lock:
                     _require(check)
                     _status, _message = "ready", ("请指定目标窗口。", "Select a target window.")
-                return _window_candidates_result(action, failure, candidates)
+                return _window_candidates_result(action, failure, candidates, scope)
             _require(check)
             with_image = action == "observe" and (access is None or access.vision)
             before = connection.snapshot(window_record, images=with_image)
@@ -582,7 +594,7 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                     _require(check)
                     result = _observe(owner, before, window_record, access)
                     _status, _message = "ready", ("已读取窗口控件。", "Window controls were read.")
-                result.update(modality="uia")
+                result.update(modality="atspi" if linux else "uia")
             elif action == "observe":
                 images = before["images"]
                 if not images:
@@ -615,7 +627,7 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                     _status, _message = "ready", ("本次输入已结束；下一步仍需核对窗口。", "This input has finished. The window must still be checked before the next step.")
                 result.update(status="unverified", verified=False, needsObservation=True,
                               message=_text("组合键已送达，业务效果仍须根据窗口重新核对；未自动重试。", "The key combo was delivered. Its effect must still be checked against the window; no automatic retry was attempted."))
-        _event(action, result["status"])
+        _event(action, result["status"], scope=scope)
         return result
     except (CuaDriverCancelledError, LLMCancelledError):
         with _lock:
@@ -627,10 +639,10 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
         with _lock:
             if _status in {"working", "waiting_confirmation"}:
                 _invalidate("paused", message)
-        if action == "launch" and isinstance(target, str):
+        if action == "launch" and scope == "windows" and isinstance(target, str):
             _event(action, "blocked", target=_audit_target(target))
         else:
-            _event(action if isinstance(action, str) and action in ACTIONS else "invalid", "blocked")
+            _event(action if isinstance(action, str) and action in ACTIONS else "invalid", "blocked", scope=scope)
         return {"ok": False, "status": "blocked", **progress, "needsObservation": True, "message": _text(*message)}
     finally:
         retirement_failed = False

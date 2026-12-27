@@ -48,7 +48,7 @@ def test_ordinary_desktop_requires_explicit_assignment_and_one_approval_even_in_
     assert descriptor.approval == "always" and descriptor.risk == "execute"
     assert TOOL in tool_catalog.explicit_allow_tool_names()
     assert tool_catalog.permission_tier_for_tool(TOOL) == "high"
-    assert descriptor.availability.platforms == ("windows",)
+    assert descriptor.availability.platforms == ("linux", "windows")
     assert TOOL not in desktop.executor._retryable_tools
     for call in ("a", "b"):
         result, _ = desktop.executor.execute(TOOL, {"action": "observe", "window": "Editor"}, tool_call_id=call)
@@ -124,6 +124,7 @@ def test_ordinary_agent_observes_without_screen_and_writes_through_real_executor
             writes.append(text)
             return text
 
+    monkeypatch.setattr(computer, "_use_linux_desktop", lambda access: False)
     monkeypatch.setattr(computer.adapter, "Connection", Driver)
     desktop.policy["networkAccess"] = "none"
     def invoke(**args):
@@ -225,3 +226,71 @@ def test_real_approval_queue_requires_a_single_choice_and_hides_content(desktop,
         thread.join(timeout=5)
     assert not thread.is_alive() and json.loads(result[0][0])["ok"]
     assert desktop.events[0][1]["steps"][0]["text"] == "private-input"
+
+
+def test_encoded_sequence_is_normalized_before_approval_and_stays_strict(desktop):
+    steps = [{"action": "set_value", "element_id": "3", "text": " 001 "}, {"action": "click", "element_id": "4", "expect": "通过"}]
+    args = {"action": "sequence", "observation_id": "once", "steps": json.dumps(steps, ensure_ascii=False)}
+    desktop.executor.execute(TOOL, args, tool_call_id="encoded")
+    assert len(desktop.approvals) == len(desktop.events) == 1
+    assert desktop.approvals[0]["tool_args"]["steps"] == steps
+    assert desktop.events[0][1]["steps"][0]["text"] == " 001 "
+    for invalid in ["null", "[]", "{}", '["x"]', json.dumps(steps * 4), json.dumps([dict(steps[0], extra=True)]),
+                    json.dumps([dict(steps[0], element_id=3)]), json.dumps(json.dumps(steps)), "[" * 50000]:
+        desktop.executor.execute(TOOL, dict(args, steps=invalid), tool_call_id="bad")
+    assert len(desktop.approvals) == len(desktop.events) == 1
+
+
+def test_linux_agent_calls_bind_to_a_fresh_window_and_never_fall_back(desktop, monkeypatch):
+    monkeypatch.setattr(computer, "execute", desktop.real_execute)
+    monkeypatch.setattr(computer, "_use_linux_desktop", lambda access: access is not None)
+    for attr, value in {"_grant": None, "_observations": {}, "_model_windows": {}, "_active": None,
+                        "_status": "idle", "_quarantine": None, "_event": lambda *a, **kw: None}.items():
+        monkeypatch.setattr(computer, attr, value)
+    monkeypatch.setattr(computer.adapter, "last_input_tick", lambda: pytest.fail("Windows input"))
+    monkeypatch.setattr(computer.adapter, "Connection", lambda *a, **kw: pytest.fail("Windows driver"))
+    identity = lambda pid: (1, "/usr/bin/editor")
+    monkeypatch.setattr(computer.adapter, "process_identity", identity)
+    monkeypatch.setattr(computer.linux_desktop, "process_identity", identity)
+    state = {"text": "", "submit": False, "version": 1}
+    sent = []
+
+    def call(self, name, args):
+        assert not self.checker()
+        if name == "windows":
+            return {"status": "ok", "windows": [{"pid": 25, "window_id": 42, "title": "Form", "is_on_screen": True}]}
+        assert (args["pid"], args["xid"], args["title"]) == (25, 42, "Form")
+        if name == "snapshot":
+            rows = [{"control_id": "entry", "element_token": "entry", "label": "Name", "role": "text",
+                         "value": state["text"], "actions": ["set_value"]},
+                    {"control_id": "save", "element_token": "save", "label": "Save", "role": "push-button", "actions": ["click"]},
+                    {"control_id": "label", "element_token": "label", "label": "Saved" if state["submit"] else "Ready"}]
+            return {"status": "ok", "snapshot": {"fingerprint": str(state), "elements": rows, "incomplete": False}}
+        assert name == "act"
+        sent.append(args["control"])
+        if args["control"] == "entry":
+            state["text"] = args["value"]
+        else:
+            state["submit"] = True
+        return {"status": "ok"}
+
+    monkeypatch.setattr(computer.linux_desktop.LinuxConnection, "_call", call)
+
+    def invoke(**args):
+        result, _ = desktop.executor.execute(TOOL, args, tool_call_id=f"linux-{len(desktop.approvals)}")
+        return json.loads(result)
+
+    assert not invoke(action="hotkey", window="Form", text="ctrl+v")["ok"]
+    assert not invoke(action="observe", window="Form", screenshot=True)["ok"]
+    before = invoke(action="observe", window="Form")
+    assert before["modality"] == "atspi" and before["elements"][0]["value"] == ""
+    steps = [{"action": "set_value", "element_id": "0", "text": "中文"}, {"action": "click", "element_id": "1", "expect": "Saved"}]
+    state["version"] += 1
+    assert not invoke(action="sequence", observation_id=before["observationId"], steps=steps)["ok"]
+    assert not sent
+    fresh = invoke(action="observe", window="Form")
+    ticket = fresh["observationId"]
+    result = invoke(action="sequence", observation_id=ticket, steps=json.dumps(steps))
+    assert result["verified"] and result["executed"] == 2 and state["text"] == "中文"
+    assert not invoke(action="sequence", observation_id=ticket, steps=steps)["ok"]
+    assert sent == ["entry", "save"]
