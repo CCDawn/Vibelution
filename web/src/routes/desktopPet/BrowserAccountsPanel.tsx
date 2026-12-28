@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   VActionGroup, VButton, VConfirmDialog, VDialog, VFieldRow, VInput,
-  VNativeSelect, VSection, VStack, VSwitch,
+  VSection, VStack, VStringSelect, VSwitch,
 } from "../../components/vui";
 import type {
   BrowserAccountOperation, BrowserAccounts, BrowserProfile, BrowserState, KaggleVerification,
@@ -70,6 +70,8 @@ export function BrowserAccountsPanel({
   accounts, hasTabs, pageLoading, lang, open, onOpenChange, onCloseAutoFocus, invoke, kaggle, discardKaggle,
 }: Props) {
   const copy = COPY[lang];
+  const profileId = useId();
+  const kindId = useId();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [kind, setKind] = useState<typeof CREATE_KINDS[number]>("account");
   const [label, setLabel] = useState("");
@@ -126,12 +128,12 @@ export function BrowserAccountsPanel({
       title={copy.title} description={copy.description} size="lg">
       <VStack className={styles.accountsStack}>
         <VSection title={copy.profile} meta={active && `${copy.active} · ${active.label}`}>
-          <VFieldRow label={copy.select}>
-            <VNativeSelect value={selected?.id ?? ""} disabled={busy} onChange={event => setSelectedId(event.target.value)}>
-              {accounts.profiles.map(profile => (
-                <option key={profile.id} value={profile.id}>{profile.label} · {copy.kinds[profile.kind]}</option>
-              ))}
-            </VNativeSelect>
+          <VFieldRow label={copy.select} htmlFor={profileId}>
+            <VStringSelect id={profileId} ariaLabel={copy.select} value={selected?.id ?? ""}
+              isDisabled={busy} onValueChange={setSelectedId}
+              options={accounts.profiles.map(profile => ({
+                value: profile.id, label: `${profile.label} · ${copy.kinds[profile.kind]}`,
+              }))} />
           </VFieldRow>
           <VFieldRow label={copy.allowAgent}>
             <VSwitch aria-label={copy.allowAgent} isSelected={selected?.allowAgent ?? false} isDisabled={!selected || busy}
@@ -151,13 +153,13 @@ export function BrowserAccountsPanel({
             event.preventDefault();
             if (label.trim()) void run({ operation: "createProfile", kind, label: label.trim() });
           }}>
-            <VFieldRow label={copy.kind}>
-              <VNativeSelect value={kind} disabled={busy} onChange={event => {
-                const next = CREATE_KINDS.find(kind => kind === event.target.value);
-                if (next) setKind(next);
-              }}>
-                {CREATE_KINDS.map(value => <option key={value} value={value}>{copy.kinds[value]}</option>)}
-              </VNativeSelect>
+            <VFieldRow label={copy.kind} htmlFor={kindId}>
+              <VStringSelect id={kindId} ariaLabel={copy.kind} value={kind} isDisabled={busy}
+                options={CREATE_KINDS.map(value => ({ value, label: copy.kinds[value] }))}
+                onValueChange={value => {
+                  const next = CREATE_KINDS.find(kind => kind === value);
+                  if (next) setKind(next);
+                }} />
             </VFieldRow>
             <VFieldRow label={copy.name}>
               <VInput value={label} disabled={busy} onChange={event => setLabel(event.target.value)} />
