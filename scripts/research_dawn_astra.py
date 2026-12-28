@@ -90,7 +90,7 @@ def route(manager, launcher, state):
     return "run"
 
 
-def _advice(role, subject, packet, choices):
+def _advice(role, subject, packet, choices, home=None, prior=None):
     instructions = {
         "manager": "常驻科研负责人。按证据选择信息增益最大的下一项，独立判断目标和验收。",
         "launcher": "Launcher 人工介入助理。独立判断用户范围、指导、资源、是否重复或漂移，必要时否决。",
@@ -113,6 +113,9 @@ def _advice(role, subject, packet, choices):
                      ensure_ascii=False, separators=(",", ":"), sort_keys=False)
         + "\n以上数据结束。本次身份为" + instructions[role]
     )
+    if home is not None:
+        prompt += ("\n仅承接本人研究历史，每次重审目标和反证。以最新指导及本轮材料为准。"
+                   "历史结论和旧授权不可沿用。严格按本轮要求另答，JSON 增加 ticket 字段，值为 " + subject[:16])
     require(len(prompt) < 12000, "oversized decision")
     args = ["codex", "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
             "--disable", "apps", "--disable", "plugins", "--disable", "memories",
@@ -123,9 +126,21 @@ def _advice(role, subject, packet, choices):
             "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'approval_policy="never"',
             "-c", 'model_reasoning_effort="high"', "-m", MODEL, "--json", "-"]
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "LC_ALL", "USER") if k in os.environ}
-    with tempfile.TemporaryDirectory(prefix="dawn-role-") as scratch:
-        proc = subprocess.run(args, cwd=scratch, env=env, input=prompt.encode(), capture_output=True,
+    def invoke(cwd):
+        return subprocess.run(args, cwd=cwd, env=env, input=prompt.encode(), capture_output=True,
                               timeout=175, check=False)
+
+    if home is None:
+        with tempfile.TemporaryDirectory(prefix="dawn-role-") as scratch:
+            proc = invoke(scratch)
+    else:
+        args.remove("--ephemeral")
+        if prior:
+            args[-1:-1] = ["resume", prior["session"]]
+        cwd = home / role
+        cwd.mkdir(exist_ok=True, mode=0o700)
+        require(cwd.resolve() == cwd and not any(cwd.iterdir()), "unexpected role workspace")
+        proc = invoke(str(cwd))
     require(proc.returncode == 0 and len(proc.stdout) < 512*1024, "Astra call failed")
     events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
     require(events and events[-1]["type"] == "turn.completed"
@@ -143,19 +158,76 @@ def _advice(role, subject, packet, choices):
         decision=answer["decision"], choice=answer["choice"], reason=answer["reason"],
         usage=events[-1].get("usage", {}),
     )
+    if home is not None:
+        require(answer.get("ticket") == subject[:16] and (not prior or sid == prior["session"]),
+                "wrong Astra session or evidence")
+        total = vote["usage"]
+        vote.update(resumed=bool(prior), usage=_turn_usage(total, prior), cumulative=total)
     if direction:
         require(_complete(answer.get("review")), "incomplete direction review")
         vote["review"] = answer["review"]
     return vote
 
 
-def counsel(state, facts, choices):
-    """Fresh read-only sessions, common immutable evidence, no peer answer in either prompt."""
+def _turn_usage(total, prior):
+    # Codex exec resume reports thread totals. Keep them for the next subtraction.
+    prev = prior["cumulative"] if prior else {}
+    keys = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
+            "output_tokens", "reasoning_output_tokens")
+    require(all(type(total.get(k)) is int and total[k] >= prev.get(k, 0) for k in keys),
+            "missing or decreasing Astra counters")
+    delta = {k: total[k] - prev.get(k, 0) for k in keys}
+    require(0 < delta["input_tokens"] and delta["cached_input_tokens"] <= delta["input_tokens"]
+            and delta["reasoning_output_tokens"] <= delta["output_tokens"], "invalid Astra usage")
+    return delta
+
+
+def _sessions(votes):
+    ids = {}
+    for role, vote in zip(("manager", "launcher"), votes, strict=True):
+        sid = vote["session"]
+        require(role == vote["role"] and re.fullmatch(
+            r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", sid), "invalid role binding")
+        ids[role] = {"role": role, "session": sid, "cumulative": vote["cumulative"]}
+    require(ids["manager"]["session"] != ids["launcher"]["session"], "shared Astra session")
+    return ids
+
+
+def counsel(state, facts, choices, *, session_dir=None):
+    """Two read-only roles. Only the managed Dawn director opts into continuity."""
     require(state["mode"] == "auto" and state["active"] is None and choices, "operator hold")
     packet = dict(revision=state["revision"], guidance=state["guidance"], facts=facts)
     subject = digest(canonical([packet, choices]))
-    with ThreadPoolExecutor(2) as pool:
-        return list(pool.map(lambda role: _advice(role, subject, packet, choices), ("manager", "launcher")))
+
+    def pair(previous):
+        with ThreadPoolExecutor(2) as pool:
+            return list(pool.map(lambda role: _advice(role, subject, packet, choices,
+                                                      session_dir, previous.get(role)),
+                                 ("manager", "launcher")))
+
+    if session_dir is None:
+        return pair({})
+    from scripts.research_dawn_continuation import exclusive, publish
+
+    require(state["guidance"].strip() and session_dir.resolve() == session_dir, "invalid session scope")
+    session_dir.mkdir(exist_ok=True, mode=0o700)
+    ledger = session_dir / "pair.json"
+    goal = digest(canonical([MODEL, state["guidance"]]))
+    with exclusive(session_dir / "pair.lock"):
+        previous = {}
+        if ledger.exists():
+            record = read(ledger)
+            require(record["revision"] <= state["revision"], "superseded Astra guidance")
+            if record["goal"] == goal and record["roles"]:
+                previous = _sessions([record["roles"][k] for k in ("manager", "launcher")])
+        # If one role fails, neither partially advanced thread is reused.
+        marker = dict(goal=goal, revision=state["revision"], roles={})
+        publish(ledger, marker, replace=True)
+        votes = pair(previous)
+        roles = _sessions(votes)
+        if max(v["usage"]["input_tokens"] for v in votes) < 32768:
+            publish(ledger, dict(marker, roles=roles), replace=True)
+        return votes
 
 
 def _complete(review):

@@ -204,3 +204,75 @@ def test_extra_review_events_are_still_rejected(monkeypatch):
     monkeypatch.setattr(astra.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=out))
     with pytest.raises(ValueError, match="unexpected CLI action"):
         astra.counsel(dict(mode="auto", active=None, revision=4, guidance="goal"), {}, ["a"])
+
+
+def test_director_keeps_only_own_history(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    root = tmp_path / "pair"
+    state = dict(mode="auto", active=None, revision=7, guidance="frozen evidence")
+    current = {}
+    fault = ""
+
+    def call(args, **kwargs):
+        from pathlib import Path
+        r = Path(kwargs["cwd"]).name
+        assert r in {"manager", "launcher"}
+        assert "--ephemeral" not in args and "--last" not in args
+        assert args[args.index("--sandbox")+1] == "read-only"
+        txt = kwargs["input"].decode()
+        assert "private verdict" not in txt
+        if "resume" in args:
+            sid, n = current[r]
+            assert args[-3:] == ["resume", sid, "-"]
+            n += 1
+        else:
+            sid, n = str(uuid4()), 1
+        current[r] = sid, n
+        answer = dict(choice="record", decision="run", reason=r+" private verdict",
+                      ticket=txt[-16:] if fault != "ticket" else "wrong")
+        counts = dict(input_tokens=100*n, cached_input_tokens=75*(n-1),
+                      output_tokens=10*n, cache_write_input_tokens=0, reasoning_output_tokens=2*n)
+        if fault == "wrong":
+            sid = str(uuid4())
+        ev = [dict(type="thread.started", thread_id=sid),
+              dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(answer))),
+              dict(type="turn.completed", usage=counts)]
+        return SimpleNamespace(returncode=0, stdout=b"\n".join(json.dumps(i).encode() for i in ev))
+
+    monkeypatch.setattr(astra.subprocess, "run", call)
+
+    def review():
+        return astra.counsel(state, {"measurement": 2}, ["record"], session_dir=root)
+
+    a = review()
+    state["revision"] += 2
+    b = review()
+    assert len({v["session"] for v in a+b}) == 2
+    assert all(v["resumed"] and v["usage"]["input_tokens"] == 100 and
+               v["usage"]["cached_input_tokens"] == 75 for v in b)
+    assert b[0]["subject"] != a[0]["subject"]
+    assert "private verdict" not in (root / "pair.json").read_text()
+    state["guidance"] = "new goal"
+    c = review()
+    assert not any(v["resumed"] for v in c)
+    assert len({v["session"] for v in a+c}) == 4
+    state["revision"] -= 1
+    with pytest.raises(ValueError, match="superseded"):
+        review()
+    state["revision"] += 1
+    for fault in ("wrong", "ticket"):
+        with pytest.raises(ValueError, match="wrong Astra"):
+            review()
+        assert not json.loads((root / "pair.json").read_text())["roles"]
+        fault = ""
+        assert not any(v["resumed"] for v in review())
+    assert not (root / "pair.json").stat().st_mode & 0o077
+
+
+def test_director_rejects_impossible_deltas():
+    t = dict(input_tokens=100, cached_input_tokens=60, cache_write_input_tokens=0,
+             output_tokens=13, reasoning_output_tokens=1)
+    for update in ({}, dict(input_tokens=90), dict(cached_input_tokens=120, input_tokens=101)):
+        with pytest.raises(ValueError):
+            astra._turn_usage(dict(t, **update), {"cumulative": t})

@@ -164,7 +164,7 @@ Dawn 调度器识别已回收的冻结评测和审核退回的草案。无执行
 
 对 `dawn-ctm-autonomy`，先按原流程核对账本、发布包、父轮、签发修订号和独立验收。随后检查同一批目录的 `kb-receipt.json`、`evidence_receipt.json`、`signoff.json`、`acceptance.json` 和两份独立结果评审。校验消息摘要、实验编号、未晋级标志、实际测量和文件内容。签收清单中位于 `pkg/` 的文件只允许 `research_dawn_astra.py`、`research_dawn_search.py` 和 `research_dawn_return.py`，逐个核对真实路径与内容摘要。任一不符即停止。旧训练与冻结评测的流程不变。已签收的材料只供立项，不能据此启动实验。
 
-在 msa2 上，受管调度器可以调用 `scripts.research_dawn_astra.counsel(state, facts, choices)`。科研负责人和 Launcher 助理各发起一次独立的只读 Codex CLI 临时会话，共享相同的受限证据、操作者指导和候选列表，不读取对方意见。两边固定使用 gpt-6.3-astra 和官方 CLI 本地登录。不得向会话传入访问密钥或直接执行答复内的命令。调用失败、输出不完整或任何一方否决时停止。科研负责人选题，Launcher 助理可以否决。两方一致许可也不能替代原生双审、资源检查和主控的原子认领。
+在 msa2 上，受管调度器可以调用 `scripts.research_dawn_astra.counsel(state, facts, choices)`。科研负责人和 Launcher 助理共享相同的受限证据、操作者指导和候选列表，两边各用独立的只读 Codex CLI 会话，不读取对方意见。默认单次调用使用临时会话。常驻调度器显式传入项目独占的绝对路径 `session_dir`，在单写锁下分别按角色会话 ID 续接。指导有变或上一轮任一角色输入达到 32,768 个 token 时，下一次两边从新会话开始。单侧失败时停止并废弃本对续接指针。必须复核当前证据、目标和控制版本，不继承旧授权。回执中 `cumulative` 保留 CLI 会话累计值，`usage` 只计本次增量。两边固定使用 gpt-6.3-astra 和官方 CLI 本地登录。不得向会话传入访问密钥或直接执行答复内的命令。调用失败、输出不完整或任何一方否决时停止。科研负责人选题，Launcher 助理可以否决。两方一致许可也不能替代原生双审、资源检查和主控的原子认领。
 
 操作者在已有 Launcher 输入框使用 `/dawn status`、`/dawn takeover`、`/dawn guide 指导内容`、`/dawn return` 或 `/dawn pause`、`/dawn resume`。人工接管以控制库为准，活动任务完成回收后让出控制权。任何控制变更都会令先前决策过期。每次产生副作用前重新取状态并校验修订号，禁止将模型回复当成操作者指令。CLI 调用不要求 Windows 的订阅凭据功能。不要把本地评审会话当作桌面点击记录。
 
