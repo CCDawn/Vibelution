@@ -294,3 +294,29 @@ def test_transient_document_gap_never_replays_click_or_follows_a_new_window(monk
     if verified:
         expected.append(("scroll", "down"))
     assert fake.calls == expected
+
+
+def test_slow_landing_backs_off_and_requires_two_matching_reads(monkeypatch):
+    from core.web.services import desktop_browser
+
+    now = 0.0
+    sleeps = []
+
+    def sleep(seconds):
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(desktop_browser, "time", type("Clock", (), {"monotonic": lambda: now, "sleep": sleep}))
+    before = dict(page(BUTTON), origin="site")
+    top = dict(page(dict(BUTTON, y=500), doc="two"), origin="site")
+    end = dict(page(dict(BUTTON, y=140), doc="two"), origin="site")
+
+    class Slow(Fake):
+        def snapshot(self, window):
+            return before if now < 8 else super().snapshot(window)
+
+    fake = Slow(top, top, end, end)
+    assert run(fake, before, GO, SCROLL)[1]
+    assert max(sleeps) <= 0.5 and len(sleeps) < 30
+    assert fake.calls == [("click", "btn"), ("scroll", "down")]
