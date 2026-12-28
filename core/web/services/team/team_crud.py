@@ -123,6 +123,7 @@ def create_team(
     team_category: str = "",
     team_source: str = "manual",
     team_template_id: str = "",
+    _builtin_team_id: str = "",
 ) -> dict[str, Any]:
     s = _service()
     normalized_name = trim_lines(name or "", max_lines=1).strip()
@@ -131,6 +132,8 @@ def create_team(
     now = s.utc_now_iso()
     with s._TEAM_LOCK:
         state = s._load_index()
+        if _builtin_team_id and s._find_team(state, _builtin_team_id) is not None:
+            raise s.TeamServiceError(f"Built-in Team id is already in use: {_builtin_team_id}")
         normalized_members = s._normalize_members(members or [], require_active=True)
         reusable_team = s._find_reusable_empty_team(
             state,
@@ -140,7 +143,7 @@ def create_team(
             team_template_id=team_template_id,
             requested_member_count=len(normalized_members),
         )
-        if reusable_team is not None:
+        if not _builtin_team_id and reusable_team is not None:
             reused_team_id = str(reusable_team.get("teamId") or "").strip()
             s._record_team_event(
                 "team.create.reused_empty_team",
@@ -153,7 +156,7 @@ def create_team(
             for item in list(state.get("teams") or [])
             if isinstance(item, dict)
         }
-        team_id = s._new_team_id(normalized_name, existing_ids)
+        team_id = _builtin_team_id or s._new_team_id(normalized_name, existing_ids)
         s._ensure_members_can_join_team(normalized_members, state, team_id)
         team = {
             "teamId": team_id,

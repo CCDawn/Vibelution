@@ -104,6 +104,21 @@ describe("Kaggle entry", () => {
 });
 
 describe("Embedded Kaggle window", () => {
+  it("closes the dialog on Escape, aborts the view and returns focus to the opener", async () => {
+    const opener = button("打开 Kaggle");
+    opener.focus();
+    await openBrowser();
+    const signal = vi.mocked(connectKaggleWindow).mock.calls[0][2];
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.dataset.renderer).toBe("radix");
+    await act(async () => {
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(signal.aborted).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
   it("shows a single primary entry and mounts only after a click",async () => {
     const connect=vi.mocked(connectKaggleWindow);
     const send=vi.fn();

@@ -7,7 +7,9 @@ export type Competition = CompetitionScope & {
   latest: { score: number; accepted: number; missing: number } | null;
 };
 export type ResearchAction = "start" | "pause" | "resume" | "stop";
+export type NativeReceipt = { taskId:string; agentId:string; sessionId:string; turnId:string; modelId:string; round:number; inputTokens?:number; outputTokens?:number; status:string };
 export type Trial = {
+  nativeReceipt?:NativeReceipt; verificationRunId?:string;
   round: number; jobId: string | null; codeSha256: string; score?: number | null;
   before: number; delta?: number; targetDelta?: number; changedCount?: number; failure?: string;
   officialFeedback?: { ref: number; publicScore: string; guidance: string };
@@ -21,6 +23,8 @@ export type Trial = {
 };
 export type ResearchState = {
   runId?: string;
+  leadModel?:string; leadBlocker?:string; nativeDecision?:NativeReceipt|null;
+  nativeReceipts?:NativeReceipt[]; provider?:string;
   status: "idle" | "running" | "paused" | "completed" | "blocked" | "stopped";
   revision: number; reason?: string; thinking: boolean;
   history: Trial[]; pending: Trial | null; best?: {score: number; csvSha256: string; jobId: string | null};
@@ -103,4 +107,22 @@ export function replayBrowserSanta(file: File) {
 }
 export function watchSantaZip(previous: string | null) {
   return post<{version:string; replay:SantaReplay | null}>(serverBrowser + "/santa/watch", { previous });
+}
+
+export const kaggleTeamId = "kaggle-research";
+export type KaggleProject = { researchProjectId:string; campaignId:string; slug:string; name:string };
+export const listKaggleProjects = () => fetchJson<KaggleProject[]>("/api/kaggle/projects");
+export const resolveKaggleProject = (url:string) => post<Competition>("/api/kaggle/projects", { url });
+
+export type SantaDataAction = "import_existing" | "wait_for_download" | "cancel";
+export type SantaData = {
+  status:"idle"|"checking"|"waiting"|"verified"|"cancelled"|"expired"|"failed";
+  reason:string|null; deadlineAt:string|null; updatedAt:string|null;
+  dataset:null|{rows:number;practice:number;sampleScore:number;verifiedAt:string;archiveSha256:string;contract:string|null};
+};
+export function readSantaData({teamId,researchProjectId,campaignId}:Competition) {
+  return fetchJson<SantaData>(root+"/"+encodeURIComponent(campaignId)+"/santa-data?"+new URLSearchParams({teamId,researchProjectId}));
+}
+export function santaDataCommand({teamId,researchProjectId,campaignId,snapshotId}:Competition,action:SantaDataAction) {
+  return post<SantaData>(root+"/"+encodeURIComponent(campaignId)+"/santa-data",{teamId,researchProjectId,snapshotId,action});
 }

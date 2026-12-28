@@ -20,6 +20,8 @@ import { ChatGroupMessageBody } from "../chat/ChatGroupMessagePresentation";
 import { useGroupRoomTimeline } from "../chat/useGroupRoomTimeline";
 import { DevTeamTaskBoard, speakingTeamMemberIdFromRoom } from "./DevTeamTaskBoard";
 import { TeamResearchProgress } from "./TeamResearchProgress";
+import { kaggleTeamId } from "../../api/kaggle";
+import { KaggleWorkspace } from "../kaggle/KaggleWorkspace";
 import { TeamResearchLedger } from "./TeamResearchLedger";
 import { workflowTeamParams } from "./generic/workspaceRouteModel";
 import { formatTime } from "./source-collection/presentationModel";
@@ -227,9 +229,10 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
   const ownedSelection = selectionTeamId === teamId;
   const ownsTeamView = ownedSelection || (!selectionTeamId && Boolean(teamId) && searchParams.get("teamId") === teamId);
   const requestedView = ownsTeamView ? searchParams.get("teamView") : null;
+  const isKaggle = teamId === kaggleTeamId;
   const homeView = requestedView === "tasks" || requestedView === "research" || requestedView === "canvas" || requestedView === "records" ? requestedView
     : requestedView === "discussion" ? "discussion"
-      : ownedSelection && searchParams.get("teamConversation") === "canvas" ? "canvas" : "discussion";
+      : ownedSelection && searchParams.get("teamConversation") === "canvas" ? "canvas" : isKaggle && !(ownedSelection && searchParams.get("teamConversation") === "member") ? "research" : "discussion";
   const memberConversation = ownedSelection && searchParams.get("teamConversation") === "member";
   const selectedMember = memberConversation ? selectedTeam?.members.find((member) => member.memberId === searchParams.get("teamMember")) : undefined;
   const selectedMemberSessionId = selectedMember ? teamMemberSessionId(selectedMember, linkedRoomDetail) : "";
@@ -485,7 +488,7 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
   </p> : null;
   const renderWorkspace = ({ display, operations }: { display: ReactNode; operations: ReactNode }) => {
   const workspaceBody = <div className={styles.workspaceBody}>
-    {homeView !== "research" && teamId && selectedTeam?.teamTemplateId !== "dev-team" && (
+    {!isKaggle && homeView !== "research" && teamId && selectedTeam?.teamTemplateId !== "dev-team" && (
       <TeamResearchProgress key={teamId} teamId={teamId} lang={lang} onOpen={() => openHomeView("research")} />
     )}
     <VTabs aria-label={lang === "zh" ? "团队工作视图" : "Team workspace views"} value={homeView} onValueChange={openHomeView} keepPanelsMounted
@@ -493,7 +496,9 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
       items={[
         { id: "discussion", label: <><MessageSquare size={15} aria-hidden="true" />{lang === "zh" ? "讨论" : "Discussion"}</>, content: <Activity mode={homeView === "discussion" ? "visible" : "hidden"}><div className={styles.discussionBody}>{selectedMemberDetails}{nativeBody}</div></Activity> },
         { id: "tasks", label: <><ListTodo size={15} aria-hidden="true" />{lang === "zh" ? "任务" : "Tasks"}</>, content: <div className={styles.viewScroll}>{display}</div> },
-        { id: "research", label: <><FlaskConical size={15} aria-hidden="true" />{lang === "zh" ? "科研" : "Research"}</>, content: <div className={styles.viewScroll}><TeamResearchLedger key={teamId} teamId={teamId} lang={lang} active={homeView === "research"} /></div> },
+        { id: "research", label: <><FlaskConical size={15} aria-hidden="true" />{isKaggle ? "Kaggle" : lang === "zh" ? "科研" : "Research"}</>, content: <div className={styles.viewScroll}>{isKaggle
+          ? homeView === "research" && <KaggleWorkspace zh={lang === "zh"} />
+          : <TeamResearchLedger key={teamId} teamId={teamId} lang={lang} active={homeView === "research"} />}</div> },
         { id: "flows", label: <>{lang === "zh" ? "流程" : "Workflows"}<ArrowUpRight size={13} aria-hidden="true" /></>, content: null },
         { id: "records", label: lang === "zh" ? "记录" : "Records", content: <div className={styles.viewScroll}>{props.workspace?.records}</div> },
         { id: "canvas", label: <><GitBranch size={15} aria-hidden="true" />{lang === "zh" ? "画布" : "Canvas"}</>, content: <div className={styles.canvasDisplay}>{props.workspace?.canvas}

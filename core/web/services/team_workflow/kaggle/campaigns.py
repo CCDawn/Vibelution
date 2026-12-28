@@ -155,8 +155,10 @@ def _save_snapshot(
     project: str,
     slug: str,
     prior: Campaign | None = None,
+    *,
+    snapshot_reader=None,
 ) -> Campaign:
-    info = reader.fetch_snapshot(slug)
+    info = (snapshot_reader or reader.fetch_snapshot)(slug)
     if info.slug != slug or parse_link(info.url) != slug:
         raise CampaignConflict("比赛与请求不匹配")
     latest = None
@@ -180,13 +182,17 @@ def _save_snapshot(
     return _read(root, team, project)
 
 
-def open_campaign(team: str, project: str, url: str) -> Campaign:
+def open_campaign(
+    team: str, project: str, url: str, *, snapshot_reader=None
+) -> Campaign:
     slug = parse_link(url)
     root = _root(team, project, _campaign_id(team, project, slug))
     with inter_process_lock(root / "update", timeout_s=65):
         if (root / "campaign.json").exists():
             return _read(root, team, project)
-        return _save_snapshot(root, team, project, slug)
+        return _save_snapshot(
+            root, team, project, slug, snapshot_reader=snapshot_reader
+        )
 
 
 def get_campaign(team: str, project: str, campaign: str) -> Campaign:

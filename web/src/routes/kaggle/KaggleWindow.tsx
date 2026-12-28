@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { ArrowLeft, Globe } from "lucide-react";
 import { connectKaggleWindow } from "../../api/kaggleWindow";
-import { VButton, VStatusChip } from "../../components/vui";
+import { VButton, VDialog, VStatusChip } from "../../components/vui";
 import styles from "./KaggleWindow.styles";
 
 type Phase = "loading" | "native" | "remote" | "busy" | "failed";
@@ -24,7 +23,24 @@ function coordinates(type:number, values:number[], button?:number) {
   return buffer;
 }
 
-export function KaggleWindow({url,zh,close,watching,toggleWatch,replayed}:Props) {
+export function KaggleWindow(props: Props) {
+  const [opener] = useState(() => document.activeElement);
+  return (
+    <VDialog open title="Kaggle" hideClose data-vui="kaggle-window" className={styles.viewer}
+      onOpenChange={open => { if (!open) props.close(); }}
+      onCloseAutoFocus={event => {
+        if (opener instanceof HTMLElement && opener.isConnected) {
+          event.preventDefault();
+          opener.focus({ preventScroll: true });
+        }
+      }}>
+      <KaggleViewport {...props} />
+    </VDialog>
+  );
+}
+
+// Observe the panel only after the dialog portal has mounted its contents.
+function KaggleViewport({url,zh,close,watching,toggleWatch,replayed}:Props) {
   const [phase,setPhase] = useState<Phase>("loading");
   const panel = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -124,7 +140,7 @@ export function KaggleWindow({url,zh,close,watching,toggleWatch,replayed}:Props)
     if(px<0 || px>=el.width || py<0 || py>=el.height) return;
     stream.send(coordinates(80,[px,py],button));
   }
-  return createPortal(<div role="dialog" aria-modal="true" aria-label="Kaggle" className={styles.viewer}>
+  return <>
     <div className={styles.toolbar}>
       <VButton variant="secondary" icon={<ArrowLeft size={15}/>} onPress={close}>{t("返回工作台","Back")}</VButton>
       <Globe aria-hidden="true" size={15}/><strong>Kaggle</strong>
@@ -154,5 +170,5 @@ export function KaggleWindow({url,zh,close,watching,toggleWatch,replayed}:Props)
           if(socket.current?.readyState===WebSocket.OPEN) socket.current.send(Uint8Array.of(75,code));
         }}/>
     </div>
-  </div>, document.body);
+  </>;
 }

@@ -567,6 +567,16 @@ async def run_research_task_recovery(
             )
         except (OSError, RuntimeError, ValueError, ImportError) as exc:
             logger.warning("Kaggle recovery unavailable (%s).", type(exc).__name__)
+    if not startup_jobs.should_stop():
+        try:
+            from .team_workflow.kaggle.santa_data import recover_active as recover_downloads
+
+            await startup_jobs.run_sync(
+                "kaggle-download-recovery", recover_downloads,
+                teams_root=_research_task_store_scan_root(), should_stop=startup_jobs.should_stop,
+            )
+        except (OSError, RuntimeError, ValueError, ImportError) as exc:
+            logger.warning("Santa data recovery unavailable (%s).", type(exc).__name__)
     iteration = 0
     while not startup_jobs.should_stop():
         try:

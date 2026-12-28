@@ -18,8 +18,10 @@ from core.web.services.team_workflow.kaggle import (
     campaigns,
     control,
     inline_browser,
+    santa_data,
     server_browser,
     submissions,
+    workspace,
 )
 from core.web.services.team_workflow.kaggle.jobs import KaggleJobs
 from core.web.services.team_workflow.research_projects import (
@@ -64,9 +66,28 @@ def _authorized(request: Request):
         raise HTTPException(422, detail=str(exc)) from exc
 
 
+class KaggleProjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(min_length=1, max_length=2048)
+
+
+@router.get("/kaggle/projects", response_model=list[workspace.Project])
+def kaggle_projects(request: Request):
+    with _authorized(request):
+        return workspace.projects()
+
+
+@router.post("/kaggle/projects", response_model=campaigns.Campaign)
+def kaggle_project_open(request: Request, payload: KaggleProjectRequest):
+    with _authorized(request):
+        return workspace.resolve(payload.url)
+
+
 @router.post(_PATH, response_model=campaigns.Campaign)
 def kaggle_campaign_open(request: Request, payload: KaggleCampaignRequest):
     with _authorized(request):
+        if payload.teamId == workspace.TEAM:
+            return workspace.resolve(payload.url)
         return campaigns.open_campaign(
             payload.teamId, payload.researchProjectId, payload.url
         )
@@ -191,6 +212,8 @@ def kaggle_submission_action(
     payload: KaggleSubmissionRequest,
 ):
     with _authorized(request):
+        if payload.teamId == workspace.TEAM and action in {"prepare", "confirm"}:
+            raise PermissionError("submission_disabled")
         queue = KaggleJobs(payload.teamId, payload.researchProjectId, campaign_id)
         return submissions.command(
             queue, action, payload.snapshotId, payload.intentId, payload.csvSha256
@@ -203,6 +226,41 @@ def _server_browser_operator(request: Request):
         raise HTTPException(403, detail="local_operator_required")
     with _authorized(request):
         yield
+
+
+class SantaDataCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    teamId: str = Field(min_length=1, max_length=160)
+    researchProjectId: str = Field(min_length=1, max_length=160)
+    snapshotId: str = Field(pattern="^[a-f0-9]{64}$")
+    action: santa_data.Action
+
+
+@router.get(_PATH + "/{campaign_id}/santa-data", response_model=santa_data.DataStatus)
+def kaggle_santa_status(
+    request: Request, campaign_id: str, teamId: str, researchProjectId: str
+):
+    with _server_browser_operator(request):
+        return santa_data.status(
+            santa_data.Scope(
+                teamId=teamId,
+                researchProjectId=researchProjectId,
+                campaignId=campaign_id,
+            )
+        )
+
+
+@router.post(_PATH + "/{campaign_id}/santa-data", response_model=santa_data.DataStatus)
+def kaggle_santa_data(request: Request, campaign_id: str, payload: SantaDataCommand):
+    with _server_browser_operator(request):
+        scope = santa_data.Scope(
+            teamId=payload.teamId,
+            researchProjectId=payload.researchProjectId,
+            campaignId=campaign_id,
+        )
+        return santa_data.command(
+            scope, payload.action, expected_snapshot_id=payload.snapshotId
+        )
 
 
 @router.post("/kaggle/server-browser", response_model=server_browser.BrowserReport)

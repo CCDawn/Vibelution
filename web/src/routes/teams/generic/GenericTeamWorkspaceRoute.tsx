@@ -2,6 +2,7 @@ import styles from "./GenericTeamWorkspaceRoute.styles";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
+import { kaggleTeamId } from "../../../api/kaggle";
 import { fetchTeam } from "../../../api/teams";
 import { queryKeys } from "../../../api/queryKeys";
 import { VButton } from "../../../components/vui";
@@ -47,5 +48,7 @@ export function GenericTeamWorkspaceRoute({ forcedTeamId, legacy }: {
         }
         setParams(next);
     };
-    return <GenericWorkflowWorkspace key={teamId} team={workspaceTeam} teams={catalog.visibleTeams.map(item => ({ id: item.teamId, label: item.name }))} onTeam={id => setParams(workflowTeamParams(params, id))} onDiscussion={() => goToTeamView(false)} onHistory={() => goToTeamView(true)} onResearchLedger={() => setParams(workflowTeamResearchParams(params, teamId, team.linkedChatRoomId))}/>;
+    return <GenericWorkflowWorkspace key={teamId} team={workspaceTeam} teams={catalog.visibleTeams.map(item => ({ id: item.teamId, label: item.name }))} onTeam={id => setParams(id === kaggleTeamId
+      ? new URLSearchParams({teamId:id,teamView:"research"})
+      : workflowTeamParams(params,id))} onDiscussion={() => goToTeamView(false)} onHistory={() => goToTeamView(true)} onResearchLedger={() => setParams(workflowTeamResearchParams(params, teamId, team.linkedChatRoomId))}/>;
 }

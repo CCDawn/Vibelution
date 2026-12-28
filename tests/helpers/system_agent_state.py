@@ -192,6 +192,9 @@ def _seed_evolution_system_team_members() -> None:
 
 
 def _seed_system_team_bootstrap_ready() -> None:
+    from core.web.services.team.kaggle_research import ensure_team
+
+    ensure_team()
     _seed_challenge_cup_agent_assets()
     team_service.bootstrap_challenge_cup_research_team()
     team_service.ensure_knowledge_expansion_team_agents(purge_stale=False)

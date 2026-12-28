@@ -293,8 +293,14 @@ describe("Launcher browser accounts", () => {
     await act(async () => { setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
   }
   async function select(name: string, value: string) {
-    const input = controlByLabel<HTMLSelectElement>(name);
-    await act(async () => { input.value = value; input.dispatchEvent(new Event("change", { bubbles: true })); });
+    const trigger = controlByLabel<HTMLButtonElement>(name);
+    expect(trigger.getAttribute("role")).toBe("combobox");
+    await act(async () => trigger.click());
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find(node => node.textContent?.trim() === value);
+    if (!option) throw new Error(`Missing option ${value}`);
+    await act(async () => option.click());
+    expect(trigger.textContent).toContain(value);
   }
   async function openPanel() { await act(async () => button("浏览器账号").click()); }
   async function click(label: string) { await act(async () => dialogButton(label).click()); }
@@ -331,7 +337,7 @@ describe("Launcher browser accounts", () => {
     await render();
     await openPanel();
     expect(dialog()).toBeTruthy();
-    await select("选择资料", "example");
+    await select("选择资料", "示例账号 · 账号");
     await click("切换到此资料");
     expect(invoke).toHaveBeenCalledWith({ operation: "switchProfile", profileId: "example" });
     expect(dialog().textContent).toContain("当前使用 · 示例账号");
@@ -339,7 +345,7 @@ describe("Launcher browser accounts", () => {
     await act(async () => controlByLabel<HTMLInputElement>("允许 Agent 使用此资料").click());
     expect(invoke).toHaveBeenCalledWith({ operation: "allowAgent", profileId: "example", allowed: true });
     expect(controlByLabel<HTMLInputElement>("允许 Agent 使用此资料").checked).toBe(true);
-    await select("资料类型", "project");
+    await select("资料类型", "项目");
     await enter("资料名称", " 测试项目 ");
     await click("创建资料");
     expect(invoke).toHaveBeenCalledWith({ operation: "createProfile", kind: "project", label: "测试项目" });
@@ -349,7 +355,7 @@ describe("Launcher browser accounts", () => {
     await render();
     await openPanel();
     expect(dialogButton("清除网站数据").disabled).toBe(true);
-    await select("选择资料", "example");
+    await select("选择资料", "示例账号 · 账号");
     expect(dialogButton("切换到此资料").disabled).toBe(true);
     await click("清除网站数据");
     expect(document.body.textContent).toContain("将清除「示例账号」的网站数据");
