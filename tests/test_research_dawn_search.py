@@ -67,8 +67,77 @@ def test_no_raw_external_inputs(q):
         paper_query(q)
 
 
-def test_single_native_session_feeds_decision_and_replays(monkeypatch, tmp_path):
+@pytest.mark.parametrize("bad_form", [
+    {"public": "https://private.invalid"},
+    {"public": None},
+    {"public": "one two three four five six seven"},
+    {"gap": None},
+    {"internal": " "},
+    {"internal": ["invalid"]},
+])
+def test_search_form_correction_precedes_recall_and_provider_calls(bad_form):
+    events = []
+    initial = {**look(), "internal": "invalid draft phrase", "gap": "invalid draft claim", **bad_form}
+    replies = iter([initial, look(), done("P2")])
+
+    def ask(prompt):
+        events.append("ask")
+        assert "private.invalid" not in prompt and "invalid draft" not in prompt
+        return next(replies)
+
+    def recall(query):
+        events.append(("recall", query))
+        return memory(query)
+
+    def provider(name, query):
+        events.append(("provider", query))
+        return search(name, query)
+
+    result = investigate("test", recall, ask, search=provider)
+    assert result["status"] == "sourced"
+    assert events == [
+        ("recall", "test"), "ask", "ask", ("recall", look()["internal"]),
+        ("provider", "output monitoring"), ("provider", "output monitoring"), "ask",
+    ]
+
+
+@pytest.mark.parametrize(("correction", "error"), [
+    (look("https://private.invalid"), "short public academic terms"),
+    ({"action": "hold"}, "correction stopped"),
+])
+def test_invalid_correction_or_hold_never_queries(correction, error):
+    with pytest.raises(ValueError, match=error):
+        run({"action": "search"}, correction, provider=lambda *_: pytest.fail("unexpected egress"))
+
+
+def test_form_correction_is_used_once_even_across_queries():
+    queries = []
+
+    def provider(_, query):
+        queries.append(query)
+        return {"results": []}
+
+    with pytest.raises(ValueError, match="missing search purpose"):
+        run({"action": "search"}, look(), {**look("memory control"), "gap": None}, provider=provider)
+    assert queries == ["output monitoring", "output monitoring"]
+
+
+def test_operator_hold_can_stop_form_correction():
+    def guard():
+        raise ValueError("operator hold")
+
+    def ask(prompt):
+        assert "重新填写" not in prompt
+        return {"action": "search"}
+
+    with pytest.raises(ValueError, match="operator hold"):
+        investigate("test", memory, ask, check=guard, search=lambda *_: pytest.fail("unexpected egress"))
+
+
+@pytest.mark.parametrize("correct_form", [False, True])
+def test_single_native_session_feeds_decision_and_replays(monkeypatch, tmp_path, correct_form):
     turns, created = [], []
+    replies = iter(([look("https://private.invalid")] if correct_form else []) + [look(), done("K1", "P2")])
     def api(path, body=None, key=None):
         if path == "/api/sessions":
             created.append(key)
@@ -83,7 +152,7 @@ def test_single_native_session_feeds_decision_and_replays(monkeypatch, tmp_path)
         assert len(view["messages"]) == 2 and view["messages"][0]["content"] == prompt
         assert (sid, agent, model) == ("s1", "one", "model")
         return dict(turn=str(len(turns)), usage={"totalTokens": 1},
-                    answer=json.dumps(look() if len(turns) == 2 else done("K1", "P2")))
+                    answer=json.dumps(next(replies)))
 
     monkeypatch.setitem(sys.modules, "delivery", SimpleNamespace(accept_detail=check))
     monkeypatch.setitem(sys.modules, "semantic_review", SimpleNamespace(parsed=lambda r: json.loads(r["answer"])))
@@ -109,14 +178,18 @@ def test_single_native_session_feeds_decision_and_replays(monkeypatch, tmp_path)
     monkeypatch.setattr(astra, "_advice", advice)
     state = dict(mode="auto", active=None, revision=3, guidance="goal")
     facts = {"result": "seal"}
-    kwargs = dict(receipt_dir=tmp_path / "receipts", check=lambda: None, external=True)
+    kwargs = dict(receipt_dir=tmp_path / "receipts", check=lambda: None, external=not correct_form)
     result = astra.counsel_with_search(v, state, facts, "test", "proof", **kwargs)
-    assert result["research"]["status"] == "sourced" and len(result["research"]["turns"]) == 2
+    assert result["research"]["status"] == "sourced"
+    assert len(result["research"]["turns"]) == 2 + correct_form
     assert astra.direction(state, result["facts"], result["votes"]) == "diagnose"
     assert astra.direction(state, facts, result["votes"]) == "hold"
 
     assert astra.counsel_with_search(v, state, facts, "test", "proof", **kwargs) == result
-    assert sorted(calls) == ["launcher", "manager"] and created == ["proof"] and len(turns) == 4
+    assert sorted(calls) == ["launcher", "manager"] and created == ["proof"]
+    assert [turn["metadata"]["clientSubmissionId"] for turn in turns[::2]] == [
+        f"proof-{i}" for i in range(2 + correct_form)
+    ]
 
     with pytest.raises(ValueError, match="binding changed"):
         astra.counsel_with_search(v, dict(state, revision=4), facts, "test", "proof", **kwargs)
@@ -130,7 +203,7 @@ def test_valid_multi_concept_query_and_citations_in_body():
     query = "prospective memory delayed intention spontaneous retrieval monitoring completed intention inhibition interruption"
     assert paper_query(query) == query
     with pytest.raises(ValueError, match="six public"):
-        run(look(query))
+        run(look(query), look(query), provider=lambda *_: pytest.fail("unexpected egress"))
     reply = done("K1", "K1")
     reply["test"] = "中断实验参考P2，待验证"
     with pytest.raises(ValueError, match="unassessed paper"):
