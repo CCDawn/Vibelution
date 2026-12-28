@@ -3809,6 +3809,49 @@ class LLMClient:
             anthropic_backend=self._anthropic_backend,
         )
 
+    def _browser_batch_tool(self, messages, tools, metadata, *, stream, has_image):
+        """Only the first explicit browser batch may opt out of default reasoning."""
+        if (
+            not stream or has_image or not messages or not tools or not metadata
+            or self.role != "primary" or metadata.get("agentMode") != "chat"
+            or not metadata.get("sessionId") or not metadata.get("turnId")
+            or self.provider.kind != "aliyun" or self.profile.model != "qwen3.6-plus"
+            or self.protocol_route.wire_protocol != WireProtocol.CHAT_COMPLETIONS
+            or self.profile.thinking_type or self.profile.reasoning_effort
+            or self.profile.default_reasoning_effort
+        ):
+            return None
+        # Session context may append system instructions after the user.
+        # Never look past a tool result or assistant response to find a request.
+        for message in reversed(messages):
+            role, content = _message_role_and_content(message)
+            if role == "system":
+                continue
+            if role != "user":
+                return None
+            text = extract_text_content(content)
+            # Only narrow a request that explicitly selects this single tool.
+            if "action=browser" not in text or "steps" not in text:
+                return None
+            # The ordinary chat projection adds a section heading to the request.
+            if not re.match(
+                r"\s*(?:## [^\n]{1,64}\n\s*)?(?:请)?(?:只用|仅用|只使用|仅使用|use only)\s*desktop_control_tool\b",
+                text, re.IGNORECASE,
+            ):
+                return None
+            break
+        else:
+            return None
+        for tool in tools:
+            if isinstance(tool, dict):
+                function = tool.get("function")
+                name = function.get("name") if isinstance(function, dict) else None
+            else:
+                name = getattr(tool, "name", None)
+            if name == "desktop_control_tool":
+                return tool
+        return None
+
     def _build_payload(
         self,
         messages: List[Any],
@@ -4007,10 +4050,17 @@ class LLMClient:
             else 0
         )
         capture_turn_provider_message_count(len(provider_messages))
+        request_profile = self.profile
+        batch_tool = self._browser_batch_tool(
+            projection_messages, selected_tools, metadata, stream=stream, has_image=has_image_content,
+        )
+        if batch_tool is not None:
+            selected_tools = [batch_tool]
+            request_profile = self.profile.model_copy(update={"thinking_type": "disabled"})
         build_input = PayloadBuildInput(
             messages=provider_messages,
             tools=selected_tools,
-            profile=self.profile,
+            profile=request_profile,
             provider=self.provider,
             adapter=self.adapter,
             route=self.protocol_route,

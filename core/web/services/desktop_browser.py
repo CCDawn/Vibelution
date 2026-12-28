@@ -130,12 +130,31 @@ def _read_scroll(connection, window, before, direction, guard):
 
 def _read_click(connection, window, before, guard, *, follow_scroll):
     # Never re-click. A changed title cannot safely be followed under an old window match.
-    deadline = time.monotonic() + (4.0 if follow_scroll else 2.5)
+    deadline = time.monotonic() + (10.0 if follow_scroll else 2.5)
+    interval = 0.12
     landing = None
+    allow_gap = follow_scroll
     while True:
         guard()
         try:
             after = connection.snapshot(window)
+        except ComputerBlocked:
+            # Chromium can detach the old accessibility tree before publishing
+            # the new one. Only re-read, once, with the original window pinned.
+            if not allow_gap or time.monotonic() >= deadline:
+                return None, False
+            guard()
+            if not any(
+                row.get("window_id") == window["hwnd"]
+                and row.get("pid") == window["pid"] and row.get("title") == window["title"]
+                for row in connection.windows()
+            ):
+                return None, False
+            landing = None
+            allow_gap = False
+            time.sleep(0.12)
+            continue
+        try:
             check_document(after)
         except ComputerBlocked:
             return None, False
@@ -151,7 +170,11 @@ def _read_click(connection, window, before, guard, *, follow_scroll):
             landing = None
         if time.monotonic() >= deadline:
             return after, False
-        time.sleep(0.12)
+        # Back off while the original page remains. Once a candidate lands,
+        # confirm it promptly without repeating the approved click.
+        time.sleep(interval if landing is None else 0.12)
+        if follow_scroll:
+            interval = min(0.5, interval * 1.5)
 
 
 def run_browser(connection, window, before, steps, guard, progress):

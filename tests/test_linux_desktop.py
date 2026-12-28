@@ -344,3 +344,66 @@ def test_browser_waits_for_caret_without_retyping_or_ignoring_focus(monkeypatch)
     with pytest.raises(ValueError, match="occluded"):
         fields.fill(node, args, "", atspi, x11, guard)
     assert sent == ["a"]
+
+
+def test_suggestion_requires_own_focused_field_and_adjacent_accessible_list():
+    from types import SimpleNamespace as NS
+
+    from core.infrastructure.linux_browser_fields import (
+        SuggestionPending,
+        field_suggestion,
+    )
+
+    state = NS(VISIBLE=1, SHOWING=2, DEFUNCT=3, FOCUSED=4)
+    atspi = NS(CoordType=NS(SCREEN=0), StateType=state)
+    visible = {1, 2, 4}
+
+    def control(role, rect=None, child=None):
+        return NS(
+            app=NS(bus_name="chrome"), clear_cache=lambda: None,
+            get_state_set=lambda: NS(contains=visible.__contains__),
+            get_extents=lambda _: rect, get_role=lambda: NS(value_nick=role),
+            get_child_count=lambda: int(child is not None), get_child_at_index=lambda _: child,
+        )
+
+    box = control("list-box")
+    rect = NS(x=65, y=31, width=75, height=25)
+    frame = control("frame", rect, box)
+    app = control("application", child=frame)
+    app.get_process_id = lambda: 42
+    field = control("entry", NS(x=20, y=10, width=80, height=20))
+    field.get_application = lambda: app
+    bounds = (65, 31, 75, 25)
+    assert field_suggestion(field, atspi, 42, bounds)
+    assert not field_suggestion(field, atspi, 41, bounds)
+    assert not field_suggestion(field, atspi, 42, (65, 29, 75, 25))
+    assert not field_suggestion(field, atspi, 42, (100, 31, 75, 25))
+    with pytest.raises(SuggestionPending):
+        field_suggestion(field, atspi, 42, (66, 31, 75, 25))
+    visible.remove(state.FOCUSED)
+    assert not field_suggestion(field, atspi, 42, bounds)
+    visible.add(state.FOCUSED)
+    box.app.bus_name = "other"
+    assert not field_suggestion(field, atspi, 42, bounds)
+    box.app.bus_name = "chrome"
+    box.get_role = lambda: NS(value_nick="dialog")
+    assert not field_suggestion(field, atspi, 42, bounds)
+
+
+def test_browser_waits_for_initial_focus_but_stops_on_focus_loss(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from core.infrastructure import linux_browser_fields as fields
+
+    sent = []
+    focuses = iter([False, False, True, True, False])
+    monkeypatch.setattr(fields, "_field", lambda *_: True)
+    monkeypatch.setattr(fields, "_text", lambda *_: "".join(sent))
+    monkeypatch.setattr(fields.time, "sleep", lambda _: None)
+    node = NS(grab_focus=lambda: True, get_state_set=lambda: NS(contains=lambda _: next(focuses)))
+    text = NS(get_n_selections=lambda _: 0, get_caret_offset=lambda _: len(sent))
+    atspi = NS(Text=text, StateType=NS(FOCUSED=1))
+    x11 = NS(printable_keys=lambda value: {c: c for c in value}, key=lambda _, c: sent.append(c))
+    with pytest.raises(ValueError):
+        fields.fill(node, {"action": "set_value", "value": "ab", "xid": 1}, "", atspi, x11, lambda: None)
+    assert sent == ["a"]
