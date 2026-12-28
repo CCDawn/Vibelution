@@ -142,7 +142,53 @@ def prompt(evidence):
     )
 
 
+def _sync_code_parameters(attempt):
+    """Advance a stale parameter snapshot before creating a new pinned session."""
+    from core.web.services import session_service as sessions
+    from core.web.services.agent_config_authority import canonical_agent_config_payload
+    from core.web.services.external_management.native import NativeAgentGateway
+    from core.web.services.external_management.store import digest
+
+    agent_id = attempt["agentId"]
+    gateway = NativeAgentGateway(sessions.PROJECT_ROOT)
+    directory = gateway._owners()
+    with directory.agent_session_lifecycle_transaction(), directory._STATE_LOCK:
+        store = gateway._control_store()
+        if store is None:
+            raise NativeDecisionError("native_config_missing")
+        current = store.repository.get_current_agent_config(agent_id)
+        if not current or digest(current["config"]) == attempt["configHash"]:
+            return  # The directory initializes missing snapshots on first use.
+        raw = directory._find_agent(directory.load_state(), agent_id)
+        if (
+            not raw
+            or raw.get("status") != "active"
+            or raw.get("createdBy") != "kaggle_research"
+        ):
+            raise NativeDecisionError("native_binding_changed")
+        live = canonical_agent_config_payload(raw)
+        live["toolPolicy"] = directory._effective_agent_tool_policy(
+            live["toolPolicy"], live["delegationPolicy"]
+        )
+        expected = dict(current["config"])
+        for key in ("reasoningEffortBySlot", "modelParametersByRef"):
+            expected[key] = live[key]
+        if live != expected or digest(live) != attempt["configHash"]:
+            raise NativeDecisionError("native_binding_changed")
+        store.repository.compare_and_swap_agent_config(
+            agent_id=agent_id,
+            expected_config_revision_id=current["configRevisionId"],
+            display_name=raw["displayName"],
+            kind=raw["kind"],
+            status=raw["status"],
+            config=live,
+            source="kaggle_code_parameters",
+        ).result(timeout=3)
+
+
 def create(attempt):
+    if attempt.get("mode") == "code":
+        _sync_code_parameters(attempt)
     return native.create(
         attempt,
         {"flow": {"name": "Squares in Squares"}},

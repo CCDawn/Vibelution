@@ -117,3 +117,59 @@ def test_debug_never_returns_freeform_output():
     assert not algorithm_driver.diagnostic(b"KG_DEBUG ValueError 1\nexample")
     assert not algorithm_driver.diagnostic(b"X" * 200)
     assert "第 12 行" in algorithm_driver.diagnostic(b"KG_DEBUG NameError 12")
+
+
+@pytest.mark.parametrize("drift", ["effort", "permissions", "model"])
+def test_code_session_sync_keeps_prior_pin(request, drift):
+    from core.web.services import session_service as sessions
+    from core.web.services.external_management.native import NativeAgentGateway
+    from core.web.services.external_management.store import digest
+
+    q, _, scheduled, _ = request.getfixturevalue("native_env")
+    agent = native_run.role_agent(q.team, "method")
+    gateway = NativeAgentGateway(sessions.PROJECT_ROOT)
+    initial = native_run.bind(q.team, agent, "method")
+    old = native_run.create({**initial, "key": "old-kaggle-pin", "round": 1})
+    current = gateway.current_compiled(agent)
+    assert digest(current) == initial["configHash"]
+    directory = gateway._owners()
+    directory.update_agent_instance(agent, reasoning_effort_by_slot={"dialogue": "low"})
+    updated = native_run.bind(q.team, agent, "method")
+    assert initial["configHash"] != updated["configHash"]
+    if drift != "effort":
+        repo = gateway._control_store().repository
+        before = repo.get_current_agent_config(agent)
+        alien = {
+            **current,
+            **({"toolPolicy": {}} if drift == "permissions" else {"llmBindings": {}}),
+        }
+        repo.compare_and_swap_agent_config(
+            agent_id=agent,
+            expected_config_revision_id=before["configRevisionId"],
+            display_name=current["displayName"],
+            kind="assistant",
+            status="active",
+            config=alien,
+            source="test",
+        ).result(3)
+    run = autonomy.Research(q)
+    run.start(
+        q._view().snapshotId,
+        "sync",
+        native_agent_id=native_run.lead_agent(q.team),
+        team_mode=True,
+        code_mode=True,
+    )
+    state = run.step()
+    if drift != "effort":
+        assert state["reason"] == "native_binding_changed" and not scheduled
+        assert gateway.current_compiled(agent) == alien
+        return
+    assert len(scheduled) == 1, state["reason"]
+    assert (
+        digest(gateway.compiled(agent, scheduled[0]["session_id"]))
+        == updated["configHash"]
+    )
+    repo = gateway._control_store().repository
+    old_id = repo.get_session(old, include_archived=True)["agentConfigRevisionId"]
+    assert repo.get_agent_config_revision(agent, old_id)["config"] == current
