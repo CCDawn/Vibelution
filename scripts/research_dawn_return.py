@@ -738,6 +738,11 @@ def recorded_proposal(root, team, handoff, state):
     require(release["source"] == hashes["program.json"], "wrong training code")
     _check_return(root, batch, seal, marker, state)
     label = batch.name.split("-")[0]
+    if spec["operation"] == "dawn-ctm-autonomy":
+        from scripts.research_dawn_astra import verified_ctm
+
+        summary = verified_ctm(batch, hashes, exp, handoff)
+        return _planning_draft(label, parent, handoff["knowledgeId"], summary)
     science = root / "reviews" / (label + "-science")
     note_path = science / "verified-result-note.json"
     kb_path = science / "kb-result-receipt.json"
