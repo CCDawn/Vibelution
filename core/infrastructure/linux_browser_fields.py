@@ -70,13 +70,19 @@ def _field(node, states):
     )
 
 
+class TextUpdating(ValueError):
+    """The text and its advertised length came from different revisions."""
+
+
 def _text(node, atspi):
     count = atspi.Text.get_character_count(node)
     if not 0 <= count <= 8000:
         raise ValueError
     value = atspi.Text.get_text(node, 0, count)
-    if not isinstance(value, str) or len(value) != count:
+    if not isinstance(value, str) or len(value) > 8000:
         raise ValueError
+    if len(value) != count:
+        raise TextUpdating
     return value
 
 
@@ -214,10 +220,14 @@ def field_suggestion(node, atspi, pid, bounds):
         if (rect.x, rect.y, rect.width, rect.height) != bounds:
             continue
         box = frame.get_child_at_index(0)
-        return bool(
-            box and box.app.bus_name == node.app.bus_name and box.get_role().value_nick == "list-box"
-            and _visible(box.get_state_set(), states)
-        )
+        if not box:
+            raise SuggestionPending
+        if box.app.bus_name != node.app.bus_name or box.get_role().value_nick != "list-box":
+            return False
+        box.clear_cache()
+        if not _visible(box.get_state_set(), states):
+            raise SuggestionPending
+        return True
     raise SuggestionPending
 
 
@@ -261,12 +271,16 @@ def fill(node, args, old, atspi, x11, guard):
 
     def check(prefix):
         expected = base + prefix if prefix else old
-        deadline = time.monotonic() + 0.24
+        deadline = time.monotonic() + 0.5
         while True:
             focused()
             # Chromium delivers text, selection and caret notifications separately.
             # Wait for them to agree before sending the next character, never resend.
-            if _text(node, atspi) == expected:
+            try:
+                current = _text(node, atspi)
+            except TextUpdating:
+                current = None
+            if current == expected:
                 selections = atspi.Text.get_n_selections(node)
                 if not prefix and old and not append:
                     if selections != 1:

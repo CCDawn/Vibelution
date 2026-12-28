@@ -311,7 +311,7 @@ class Driver:
                 def guard():
                     # The popup follows the caret. X11 and AT-SPI publish its
                     # new coordinates separately. Never type during a mismatch.
-                    deadline = time.monotonic() + 0.18
+                    deadline = time.monotonic() + 0.4
                     while True:
                         try:
                             return check_target()

@@ -375,6 +375,10 @@ def test_suggestion_requires_own_focused_field_and_adjacent_accessible_list():
     field.get_application = lambda: app
     bounds = (65, 31, 75, 25)
     assert field_suggestion(field, atspi, 42, bounds)
+    box.get_state_set = lambda: NS(contains=lambda _: False)
+    with pytest.raises(SuggestionPending):
+        field_suggestion(field, atspi, 42, bounds)
+    box.get_state_set = lambda: NS(contains=visible.__contains__)
     assert not field_suggestion(field, atspi, 41, bounds)
     assert not field_suggestion(field, atspi, 42, (65, 29, 75, 25))
     assert not field_suggestion(field, atspi, 42, (100, 31, 75, 25))
@@ -407,3 +411,23 @@ def test_browser_waits_for_initial_focus_but_stops_on_focus_loss(monkeypatch):
     with pytest.raises(ValueError):
         fields.fill(node, {"action": "set_value", "value": "ab", "xid": 1}, "", atspi, x11, lambda: None)
     assert sent == ["a"]
+
+
+def test_browser_waits_for_consistent_character_count_without_replaying(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from core.infrastructure import linux_browser_fields as fields
+
+    sent = []
+    reads = iter(["", "", "", "", "a", "ab"])
+    monkeypatch.setattr(fields, "_field", lambda *_: True)
+    monkeypatch.setattr(fields.time, "sleep", lambda _: None)
+    node = NS(grab_focus=lambda: True, get_state_set=lambda: NS(contains=lambda _: True))
+    text = NS(
+        get_n_selections=lambda _: 0, get_caret_offset=lambda _: len(sent),
+        get_character_count=lambda _: len(sent), get_text=lambda *_: next(reads),
+    )
+    atspi = NS(Text=text, StateType=NS(FOCUSED=1))
+    x11 = NS(printable_keys=lambda value: {c: c for c in value}, key=lambda _, c: sent.append(c))
+    fields.fill(node, {"action": "set_value", "value": "ab", "xid": 1}, "", atspi, x11, lambda: None)
+    assert sent == ["a", "b"]

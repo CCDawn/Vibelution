@@ -143,7 +143,9 @@ describe("platform version authenticated SSE", () => {
     let secondController: ReadableStreamDefaultController<Uint8Array> | null = null;
     const fetchMock = vi.fn()
       .mockRejectedValueOnce(new TypeError("network down"))
+      .mockResolvedValueOnce(Response.json({ controlToken: "refreshed" }))
       .mockImplementationOnce(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        expect(new Headers(init?.headers).get("X-Vibelution-Control-Token")).toBe("refreshed");
         secondSignal = init?.signal;
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
@@ -169,7 +171,8 @@ describe("platform version authenticated SSE", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/control-token");
     expect(states).toEqual(["connecting", "reconnecting", "connected"]);
 
     secondController?.enqueue(new TextEncoder().encode("data: {\"type\":\"version.ping\"}\n\n"));
@@ -181,7 +184,7 @@ describe("platform version authenticated SSE", () => {
     expect(secondSignal?.aborted).toBe(true);
     expect(secondCancel).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("stops automatic retry on a terminal 403 and reports unavailable", async () => {

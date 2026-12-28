@@ -3810,7 +3810,7 @@ class LLMClient:
         )
 
     def _browser_batch_tool(self, messages, tools, metadata, *, stream, has_image):
-        """Only the first explicit browser batch may opt out of default reasoning."""
+        """Scope the compact request to one explicit batch and its immediate reply."""
         if (
             not stream or has_image or not messages or not tools or not metadata
             or self.role != "primary" or metadata.get("agentMode") != "chat"
@@ -3821,26 +3821,36 @@ class LLMClient:
             or self.profile.default_reasoning_effort
         ):
             return None
-        # Session context may append system instructions after the user.
-        # Never look past a tool result or assistant response to find a request.
-        for message in reversed(messages):
-            role, content = _message_role_and_content(message)
-            if role == "system":
-                continue
-            if role != "user":
+        # Match the structured call ID, never infer success or intent from page text.
+        history = (m for m in reversed(messages) if _message_role_and_content(m)[0] != "system")
+        message = next(history, None)
+        if isinstance(message, ToolMessage):
+            assistant = next(history, None)
+            if not isinstance(assistant, AIMessage) or len(assistant.tool_calls) != 1:
                 return None
-            text = extract_text_content(content)
-            # Only narrow a request that explicitly selects this single tool.
-            if "action=browser" not in text or "steps" not in text:
-                return None
-            # The ordinary chat projection adds a section heading to the request.
-            if not re.match(
-                r"\s*(?:## [^\n]{1,64}\n\s*)?(?:请)?(?:只用|仅用|只使用|仅使用|use only)\s*desktop_control_tool\b",
-                text, re.IGNORECASE,
+            call = assistant.tool_calls[0]
+            args = call.get("args") or {}
+            if (
+                not message.tool_call_id or call.get("id") != message.tool_call_id
+                or call.get("name") != "desktop_control_tool"
+                or args.get("action") != "browser" or not args.get("steps")
             ):
                 return None
-            break
-        else:
+            message = next(history, None)
+        if message is None:
+            return None
+        role, content = _message_role_and_content(message)
+        if role != "user":
+            return None
+        text = extract_text_content(content)
+        # Only narrow a request that explicitly selects this single tool.
+        if "action=browser" not in text or "steps" not in text:
+            return None
+        # The ordinary chat projection adds a section heading to the request.
+        if not re.match(
+            r"\s*(?:## [^\n]{1,64}\n\s*)?(?:请)?(?:只用|仅用|只使用|仅使用|use only)\s*desktop_control_tool\b",
+            text, re.IGNORECASE,
+        ):
             return None
         for tool in tools:
             if isinstance(tool, dict):
@@ -3849,7 +3859,8 @@ class LLMClient:
             else:
                 name = getattr(tool, "name", None)
             if name == "desktop_control_tool":
-                return tool
+                schema = getattr(getattr(tool, "args_schema", None), "browser_batch_schema", None)
+                return schema() if callable(schema) else tool
         return None
 
     def _build_payload(
