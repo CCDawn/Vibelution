@@ -283,6 +283,16 @@ npm --prefix web test -- --run src/routes/chat/chatHandTestSubstitute.test.ts sr
 - `ChatGroupCenterSurface.test.tsx` — SSR markup for group/bus empty/active states
 - `cliAgentRunModel.test.ts` — CLI tab id / close-active / tool-call run extraction
 
+### Optional live chat probe
+
+Set `VIBELUTION_WORKBENCH_BASE` to the HTTP(S) origin of an isolated workbench that already has a session. Run from the repository root with the variable set in the same shell.
+
+```bash
+npm --prefix web test -- --run src/routes/chat/chatHandTestSubstitute.test.ts
+```
+
+The probe uses the standard workbench client for the session list, detail and event stream. It checks that the first `session_initial` frame belongs to the selected session and closes the stream without sending a message. Leave the variable unset for offline runs.
+
 ## Rules
 
 1. Do not open a second session stream; reuse existing stream controllers.
