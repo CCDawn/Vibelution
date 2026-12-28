@@ -1,0 +1,25 @@
+import shared from "./kagglePanels.styles";
+
+export default {
+  ...shared,
+  panel: "grid min-w-0 gap-4 p-4 text-vui-sm text-vui-fg-primary",
+  header: "flex flex-wrap items-center justify-between gap-2",
+  body: "@container grid min-w-0 gap-3 tabular-nums",
+  hint: "text-vui-xs text-vui-fg-secondary [overflow-wrap:anywhere]",
+  phases: "grid list-none grid-cols-3 gap-1 p-0 @xl:grid-cols-6",
+  phase: "rounded bg-vui-surface-inset px-2 py-1 text-center text-vui-xs text-vui-fg-secondary",
+  phaseCurrent: "rounded bg-vui-accent-cool/15 px-2 py-1 text-center text-vui-xs font-semibold text-vui-fg-primary",
+  agents: "grid min-w-0 list-none gap-2 p-0 @sm:grid-cols-2 @3xl:grid-cols-5",
+  agent: "grid min-w-0 content-start gap-1 rounded bg-vui-surface-inset p-2",
+  rounds: "grid min-w-0 gap-2 @2xl:grid-cols-3",
+  round: "grid min-w-0 content-start gap-2 rounded bg-vui-surface-inset p-3",
+  bars: "grid gap-1",
+  barLabel: "flex items-baseline justify-between gap-2 text-vui-xs",
+  value: "font-medium tabular-nums",
+  track: "relative mt-1 h-1.5 overflow-hidden rounded-full bg-vui-surface-row",
+  fill: "absolute inset-y-0 left-0 rounded-full",
+  overlap: "absolute inset-y-0 left-0 rounded-full bg-vui-fg-primary/70",
+  combined: "bg-vui-accent-cool",
+  laneA: "bg-vui-accent-cool/65",
+  laneB: "bg-vui-accent-cool/40",
+} as const;

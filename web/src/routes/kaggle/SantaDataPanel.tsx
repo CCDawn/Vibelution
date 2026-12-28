@@ -4,6 +4,7 @@ import { Globe } from "lucide-react";
 import { readSantaData, santaDataCommand, type Competition, type SantaDataAction } from "../../api/kaggle";
 import { VButton, VMetricChip, VPanel, VStatusChip } from "../../components/vui";
 import { KaggleWindow } from "./KaggleWindow";
+import { SantaResearchPanel } from "./SantaResearchPanel";
 import styles from "./SantaDataPanel.styles";
 
 export function SantaDataPanel({item,zh}:{item:Competition;zh:boolean}) {
@@ -60,6 +61,7 @@ export function SantaDataPanel({item,zh}:{item:Competition;zh:boolean}) {
       <VButton variant="secondary" onPress={toggle} isDisabled={disabled}>{busy?t("取消等待","Cancel"):t("等待新下载 · 10 分钟","Watch downloads · 10 min")}</VButton>
     </div>
     {s?.updatedAt && <span className={styles.note}>{t("最近检查 ","Last check ")+new Date(s.updatedAt).toLocaleString()}</span>}
+    <SantaResearchPanel item={item} zh={zh} datasetVerified={s?.status==="verified" && !!dataset?.contract && !query.isError}/>
     {open && <KaggleWindow zh={zh} close={close} url={item.snapshot.url} watching={busy}
       toggleWatch={disabled?undefined:toggle} replayed={s?.status==="verified"?dataset?.rows:undefined}/>}
   </VPanel>;

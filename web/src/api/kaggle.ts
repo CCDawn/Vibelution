@@ -202,6 +202,50 @@ export function santaDataCommand({teamId,researchProjectId,campaignId,snapshotId
   return post<SantaData>(root+"/"+encodeURIComponent(campaignId)+"/santa-data",{teamId,researchProjectId,snapshotId,action});
 }
 
+export type SantaResearchAction = "start_proxy" | "start_dataset" | "stop";
+export type SantaResearch = {
+  status: "idle" | "running" | "stopping" | "stopped" | "completed" | "failed";
+  runId: string | null;
+  source: "proxy" | "dataset" | null;
+  model: string;
+  phase: string;
+  round: number;
+  roundLimit: number;
+  calls: number;
+  callLimit: number;
+  rows: number;
+  baseline: number | null;
+  best: number | null;
+  bronze: number;
+  bronzeAt: string;
+  reason: string | null;
+  submissionEligible: false;
+  agents: Array<{ role: string; status: string; note: string }>;
+  rounds: Array<{
+    round: number;
+    a: number | null;
+    b: number | null;
+    best: number;
+    improved: number;
+    overlap: number;
+    plans: string[];
+  }>;
+};
+
+export function readSantaResearch({ teamId, researchProjectId, campaignId }: Competition) {
+  const path = root + "/" + encodeURIComponent(campaignId) + "/santa-research";
+  return fetchJson<SantaResearch>(path + "?" + new URLSearchParams({ teamId, researchProjectId }));
+}
+
+export function santaResearchCommand(
+  { teamId, researchProjectId, campaignId, snapshotId }: Competition,
+  action: SantaResearchAction,
+  runId: string | null,
+) {
+  const path = root + "/" + encodeURIComponent(campaignId) + "/santa-research";
+  return post<SantaResearch>(path, { teamId, researchProjectId, snapshotId, action, runId });
+}
+
 export type PuzzleLayout = {
   side: number | null;
   covered: number;

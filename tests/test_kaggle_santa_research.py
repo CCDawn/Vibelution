@@ -1,0 +1,203 @@
+"""Run the public Santa operator contract against isolated projects and fixtures."""
+
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from core.research.kaggle import santa, santa_trials, santa_worker, study_store
+from core.web.services.team_workflow.kaggle import santa_native, santa_research
+from tests.test_kaggle_santa_data import zip_data  # noqa: F401
+from tests.test_kaggle_workspace import client  # noqa: F401
+
+
+@pytest.fixture
+def project(request, monkeypatch):
+    api = request.getfixturevalue("client")
+    view = api.post(
+        "/api/kaggle/projects",
+        json={"url": "https://www.kaggle.com/competitions/santa-2026"},
+    ).json()
+    url = "/api/kaggle/campaigns/" + view["campaignId"] + "/santa-research"
+    scope = {k: view[k] for k in ("teamId", "researchProjectId")}
+    monkeypatch.setattr(santa_native, "bindings", lambda _: {})
+    return (
+        api,
+        url,
+        scope,
+        {
+            **scope,
+            "snapshotId": view["snapshotId"],
+            "runId": None,
+            "action": "start_proxy",
+        },
+    )
+
+
+def test_intent_fence_and_stop(project, monkeypatch):
+    api, url, scope, body = project
+    assert api.get(url, params=scope).json()["status"] == "idle"
+    assert api.post(url, json={**body, "action": "start_dataset"}).status_code == 409
+    assert api.post(url, json={**body, "snapshotId": "0" * 64}).status_code == 409
+    assert api.post(url, json={**body, "action": "submit"}).status_code == 422
+    calls = []
+    monkeypatch.setattr(santa_research, "_schedule", calls.append)
+    started = api.post(url, json=body).json()
+    assert started["submissionEligible"] is False
+    assert started["status"] == "running"
+    assert api.post(url, json=body).status_code == 409
+    assert api.post(url, json={**body, "runId": started["runId"]}).status_code == 409
+    assert len(calls) == 1
+    assert (
+        api.post(
+            url, json={**body, "action": "stop", "runId": started["runId"]}
+        ).json()["status"]
+        == "stopping"
+    )
+    calls[0].drive()
+    assert api.get(url, params=scope).json()["status"] == "stopped"
+    api.headers.clear()
+    assert api.get(url, params=scope).status_code == 403
+
+
+def test_parallel_blind_review_and_replay(project, monkeypatch):
+    api, url, scope, body = project
+    seen = []
+    waiting = threading.Barrier(2, timeout=10)
+
+    def ask(*, role, context, **_kwargs):
+        seen.append((role, context))
+        if role != "lead":
+            waiting.wait()
+        answer = {
+            "method": {"radices": [2, 3], "order": "asc", "reuse": True},
+            "engineer": {"radices": [7], "order": "desc", "reuse": False},
+            "critic": {"challenge": "A"},
+            "reviewer": {"verdict": "both"},
+            "lead": {"choice": "stop"},
+        }[role]
+        return {**answer, "note": "ok"}, {"usageKnown": True}, ""
+
+    monkeypatch.setattr(santa_native, "ask", ask)
+    captured = []
+    start = santa_research._schedule
+
+    def schedule(run):
+        captured.append(run)
+        start(run)
+
+    monkeypatch.setattr(santa_research, "_schedule", schedule)
+    assert api.post(url, json=body).json()["source"] == "proxy"
+    for _ in range(320):
+        view = api.get(url, params=scope).json()
+        if view["status"] != "running":
+            break
+        time.sleep(0.1)
+    assert view["status"] == "completed", view
+    assert len(seen) == view["calls"] == 5
+    assert all("plans" not in c for _, c in seen[:2])
+    assert all("critique" not in c for _, c in seen[:4])
+    assert "critique" in seen[-1][1]
+    assert view["rounds"][0]["improved"] > 0 and view["rounds"][0]["overlap"] > 0
+    assert view["best"] < view["baseline"]
+    folder = captured[0].folder
+    record = study_store.read(folder / "run.json")
+    assert len(record["calls"]) == 5 and "history" not in view
+    puzzles = (folder / "puzzles.csv").read_bytes()
+    assert (
+        santa.evaluate(puzzles, (folder / "best-1.csv").read_bytes()).score
+        == view["best"]
+    )
+    assert view["best"] <= min(view["rounds"][0]["a"], view["rounds"][0]["b"])
+
+
+def test_worker_cancel_before_launch_and_effective_duplicate():
+    with pytest.raises(InterruptedError):
+        santa_worker.run(Path("."), "unused", {}, lambda: True)
+    sample = {"radices": [2, 3], "order": "asc", "reuse": False}
+    assert santa_trials.signature(sample) == santa_trials.signature(
+        {**sample, "order": "given", "radices": [3, 2]}
+    )
+    assert santa_trials.signature(sample) != santa_trials.signature(
+        {**sample, "order": "desc"}
+    )
+
+
+def test_no_unverified_promotion_or_hidden_retry(project, monkeypatch):
+    api, url, _scope, body = project
+
+    def reject(**kwargs):
+        return None, {"usageKnown": False}, "native_usage_unknown"
+
+    monkeypatch.setattr(santa_native, "ask", reject)
+    monkeypatch.setattr(santa_research, "_schedule", lambda run: run.drive())
+    view = api.post(url, json=body).json()
+    assert view["reason"] == "native_usage_unknown"
+    assert view["calls"] == 2 and view["status"] == "failed"
+    assert not view["rounds"] and view["best"] == view["baseline"]
+
+
+def test_dataset_only_uses_current_authenticated_archive(
+    project, monkeypatch, request, tmp_path
+):
+    from core.research.kaggle import santa_study
+    from core.web.services.team_workflow.kaggle import santa_data, santa_data_archive
+
+    api, url, scope, body = project
+    blob = request.getfixturevalue("zip_data")
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir(mode=0o700)
+    f = downloads / "santa-2026.zip"
+    f.write_bytes(blob)
+    f.chmod(0o600)
+    monkeypatch.setattr(santa_data_archive, "_downloads", lambda: downloads)
+    monkeypatch.setattr(santa_data_archive, "_QUIET_NS", 0)
+    monkeypatch.setattr(santa_study, "contract", lambda _: "b" * 64)
+    monkeypatch.setattr(
+        santa_data_archive,
+        "validate",
+        lambda data, **kw: santa_data.santa_archive.replay_archive(data),
+    )
+    monkeypatch.setattr(
+        santa_data,
+        "_schedule",
+        lambda path, state: santa_data._run(path, state, lambda: False),
+    )
+    monkeypatch.setattr(santa_research, "_schedule", lambda run: run.drive())
+
+    def fake(*, role, **kwargs):
+        a = {
+            "method": {"radices": [7], "order": "asc", "reuse": True},
+            "engineer": {"radices": [3], "order": "desc", "reuse": False},
+            "critic": {"challenge": "A"},
+            "reviewer": {"verdict": "B"},
+            "lead": {"choice": "stop"},
+        }[role]
+        return {**a, "note": "ok"}, {"usageKnown": True}, ""
+
+    monkeypatch.setattr(santa_native, "ask", fake)
+    data_url = url.replace("santa-research", "santa-data")
+    assert (
+        api.post(
+            data_url,
+            json={
+                **scope,
+                "snapshotId": body["snapshotId"],
+                "action": "import_existing",
+            },
+        ).status_code
+        == 200
+    )
+    assert api.get(data_url, params=scope).json()["status"] == "verified"
+    f.unlink()
+    ds = {**body, "action": "start_dataset"}
+    result = api.post(url, json=ds).json()
+    assert (
+        result["source"] == "dataset"
+        and result["best"] == 0
+        and result["submissionEligible"] is False
+    )
+    assert result["rounds"][0]["a"] is None and result["rounds"][0]["b"] == 0
+    monkeypatch.setattr(santa_study, "contract", lambda _: "a" * 64)
+    assert api.post(url, json={**ds, "runId": result["runId"]}).status_code == 409

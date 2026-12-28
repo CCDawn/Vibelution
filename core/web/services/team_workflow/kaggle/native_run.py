@@ -1,4 +1,4 @@
-"""Squares decision tasks on the platform's native Session admission and journal."""
+"""Kaggle decisions on the native Session admission and journal."""
 
 from __future__ import annotations
 
@@ -14,6 +14,11 @@ from core.web.services.team_workflow.generic import native
 from . import results, trials
 
 PROVIDER = "native-session"
+SANTA_MODEL = (
+    "deepseek_official",
+    "deepseek_official/deepseek-flash",
+    "deepseek-flash",
+)
 _SUCCESS = {"ready", "completed", "done", "success", "succeeded"}
 
 
@@ -54,7 +59,7 @@ def role_agent(team_id, role):
     return lead[0]
 
 
-def bind(team_id, agent_id, role="lead"):
+def bind(team_id, agent_id, role="lead", *, mode=None):
     from core.web.services import session_service as sessions
     from core.web.services.agent_config_authority import canonical_agent_config_payload
     from core.web.services.external_management.native import NativeAgentGateway
@@ -79,8 +84,10 @@ def bind(team_id, agent_id, role="lead"):
         "allowSubagents"
     ):
         raise NativeDecisionError("native_requires_text_only")
+    # Santa validates the effective per-agent effort. The runtime resolver
+    # reads model parameters from Agent metadata, while the pin hashes config.
     route = sessions.resolve_agent_llm(
-        config,
+        agent if mode == "santa" else config,
         config=sessions.get_config(),
         fallback_to_dialogue=False,
     )
@@ -88,6 +95,14 @@ def bind(team_id, agent_id, role="lead"):
         raise NativeDecisionError("native_provider_disabled")
     if route.config.llm.get_profile(profile_id="primary").fallback:
         raise NativeDecisionError("native_model_fallback_enabled")
+    if mode == "santa":
+        if (route.provider_id, route.model_id, route.model) != SANTA_MODEL:
+            raise NativeDecisionError("santa_requires_deepseek_flash")
+        if (
+            route.reasoning_effort_requested != "low"
+            or not route.reasoning_effort_effective
+        ):
+            raise NativeDecisionError("santa_requires_low_reasoning")
     return {
         "agentId": agent_id,
         "configHash": digest(config),
@@ -125,6 +140,10 @@ def intent(state, evidence):
 
 
 def prompt(evidence):
+    if evidence.get("mode") == "santa":
+        from core.research.kaggle import santa_protocol
+
+        return santa_protocol.prompt(evidence["role"], evidence["context"])
     if evidence.get("mode") == "code":
         from core.research.kaggle import algorithm_protocol
 
@@ -187,11 +206,12 @@ def _sync_code_parameters(attempt):
 
 
 def create(attempt):
-    if attempt.get("mode") == "code":
+    mode = attempt.get("mode")
+    if mode in {"code", "santa"}:
         _sync_code_parameters(attempt)
     return native.create(
         attempt,
-        {"flow": {"name": "Squares in Squares"}},
+        {"flow": {"name": "Santa 2026" if mode == "santa" else "Squares in Squares"}},
         {"label": f"科研决策 · {attempt['round']}"},
     )
 
@@ -202,7 +222,8 @@ def lookup(attempt, evidence):
 
 
 def submit(team_id, attempt, evidence):
-    current = bind(team_id, attempt["agentId"], attempt.get("role", "lead"))
+    options = {"mode": "santa"} if attempt.get("mode") == "santa" else {}
+    current = bind(team_id, attempt["agentId"], attempt.get("role", "lead"), **options)
     if any(attempt[key] != value for key, value in current.items()):
         raise NativeDecisionError("native_binding_changed")
     return native.submit_pinned(
@@ -305,7 +326,11 @@ def settle(attempt, result):
         reason = "native_invalid_decision"
     else:
         try:
-            if attempt.get("mode") == "code":
+            if attempt.get("mode") == "santa":
+                from core.research.kaggle import santa_protocol
+
+                decision = santa_protocol.parse(attempt["role"], text)
+            elif attempt.get("mode") == "code":
                 from core.research.kaggle import algorithm_protocol
 
                 decision = algorithm_protocol.parse(attempt["role"], text)

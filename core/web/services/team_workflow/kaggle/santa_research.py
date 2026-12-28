@@ -1,0 +1,274 @@
+"""Bounded Santa runs in the native Kaggle team's private campaign workspace."""
+
+from __future__ import annotations
+
+import io
+import os
+import time
+import zipfile
+from contextvars import copy_context
+from pathlib import Path
+from threading import Thread
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+from core.infrastructure.file_lock import cross_process_file_lock
+from core.research.kaggle import (
+    santa,
+    santa_archive,
+    santa_study,
+    santa_trials,
+    study_store,
+)
+from core.research.kaggle.channels import digest
+
+from ..research_runtime.operator_authorization import require_server_operator
+from ..storage_durability import inter_process_lock
+from . import campaigns, native_run, santa_data, santa_native, workspace
+
+Action = Literal["start_proxy", "start_dataset", "stop"]
+_ACTIVE = ("running", "stopping")
+
+
+class Agent(BaseModel):
+    role: str
+    status: Literal["waiting", "running", "done", "failed"] = "waiting"
+    note: str = ""
+
+
+class Round(BaseModel):
+    round: int
+    a: int | None
+    b: int | None
+    best: int
+    improved: int
+    overlap: int
+    plans: list[str]
+
+
+class Status(BaseModel):
+    status: Literal["idle", "running", "stopping", "completed", "stopped", "failed"] = (
+        "idle"
+    )
+    runId: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    source: Literal["proxy", "dataset"] | None = None
+    model: str = "deepseek_official/deepseek-flash"
+    phase: str = "preparing"
+    round: int = 0
+    roundLimit: int = 3
+    calls: int = 0
+    callLimit: int = 20
+    rows: int = 0
+    baseline: int | None = None
+    best: int | None = None
+    # Published leaderboard observation, not a guarantee or an official score.
+    bronze: int = 123595
+    bronzeAt: str = "2026-12-28T22:53:00+08:00"
+    reason: str | None = None
+    submissionEligible: Literal[False] = False
+    agents: list[Agent] = Field(
+        default_factory=lambda: [Agent(role=k) for k in native_run.ROLES]
+    )
+    rounds: list[Round] = Field(default_factory=list)
+
+
+def _location(scope):
+    if scope.teamId != workspace.TEAM or scope.researchProjectId != "kaggle-santa-2026":
+        raise PermissionError("command_forbidden")
+    path, view = santa_data._access(scope)
+    home = path.parent.parent / "santa-research"
+    santa_data._unlinked(home)
+    return home, view
+
+
+def _identity(pid):
+    # Never replay a dispatch after a restart. Linux start ticks distinguish PID reuse.
+    try:
+        return Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def _current(home, scope):
+    path = home / "current.json"
+    santa_data._unlinked(path)
+    if not path.exists():
+        return Status()
+    record = study_store.read(path)
+    if (
+        record["scope"] != scope.model_dump()
+        or record["owner"] != require_server_operator().operator_id
+    ):
+        raise PermissionError("command_forbidden")
+    view = Status.model_validate(record["view"])
+    if view.status in _ACTIVE:
+        if _identity(record["pid"]) != record["startTicks"]:
+            view.status = "failed"
+            view.reason = "worker_interrupted"
+        elif (home / view.runId / "stop").exists():
+            view.status = "stopping"
+    return view
+
+
+def status(scope):
+    home, _ = _location(scope)
+    return _current(home, scope)
+
+
+def _dataset(scope, view):
+    path, _ = santa_data._access(scope)
+    record = santa_data._read(path, scope)
+    if not record or record.result.status != "verified" or not record.result.dataset:
+        raise campaigns.CampaignConflict("先核验 Santa 题集")
+    if record.authorizedBy != require_server_operator().operator_id:
+        raise PermissionError("command_forbidden")
+    ds = record.result.dataset
+    if (
+        ds.snapshotId != view.snapshotId
+        or not ds.contract
+        or ds.contract != santa_study.contract(view.snapshot)
+    ):
+        raise campaigns.CampaignConflict("请按当前比赛版本重新核验题集")
+    return ds
+
+
+def _load_data(scope, ds):
+    if not ds:
+        return santa_trials.proxy()
+    path, _ = santa_data._access(scope)
+    archive = santa_data._artifact(path, ds.archiveSha256)
+    santa_data._check_artifact(archive, ds)
+    with archive.open("rb") as stream:
+        raw = stream.read(santa_archive.MAX_ARCHIVE + 1)
+    if digest(raw) != ds.archiveSha256:
+        raise campaigns.CampaignConflict("题集已变化")
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        names = ["puzzles.csv", "sample_submission.csv"]
+        inputs = [z.read(name) for name in names]
+    if any(
+        digest(data) != ds.hashes[name]
+        for data, name in zip(inputs, names, strict=True)
+    ):
+        raise campaigns.CampaignConflict("题集摘要不一致")
+    return tuple(inputs)
+
+
+class Run:
+    def __init__(self, home, scope, snapshot, ds, bindings):
+        self.view = Status(
+            status="running", source="dataset" if ds else "proxy", runId=uuid4().hex
+        )
+        self.scope = scope
+        self.ds = ds
+        self.bindings = bindings
+        self.home = home
+        self.folder = home / self.view.runId
+        self.folder.mkdir(mode=0o700)
+        self.snapshot = snapshot
+        self.stop = self.folder / "stop"
+        self.deadline = time.monotonic() + 3600
+        self.record = {
+            "scope": scope.model_dump(),
+            "owner": require_server_operator().operator_id,
+            "snapshotId": snapshot,
+            "sourceId": ds.archiveSha256 if ds else santa_trials.PROXY_VERSION,
+            "pid": os.getpid(),
+            "startTicks": _identity(os.getpid()),
+            "startedAt": time.time(),
+            "evaluator": santa.EVALUATOR,
+            "calls": [],
+            "history": [],
+        }
+
+    def save(self):
+        self.record["view"] = self.view.model_dump()
+        self.record["updatedAt"] = time.time()
+        study_store.write(self.folder / "run.json", self.record)
+        study_store.write(self.home / "current.json", self.record)
+
+    def stopped(self):
+        return self.stop.exists() or time.monotonic() >= self.deadline
+
+    def check(self):
+        if self.stopped():
+            raise InterruptedError
+        if _location(self.scope)[1].snapshotId != self.snapshot:
+            raise campaigns.CampaignConflict("比赛版本已变化")
+
+    def drive(self):
+        from .santa_driver import execute
+
+        try:
+            self.check()
+            execute(self, *_load_data(self.scope, self.ds))
+            self.check()
+            self.view.status = "completed"
+        except InterruptedError:
+            self.view.status = "stopped"
+            self.view.reason = "operator_stopped" if self.stop.exists() else "deadline"
+        except Exception as exc:  # noqa: BLE001 - persist a bounded failure for the detached worker
+            self.view.status = "failed"
+            self.view.reason = self.view.reason or type(exc).__name__
+        finally:
+            for agent in self.view.agents:
+                if agent.status == "running":
+                    agent.status = "failed"
+            self.view.phase = "done"
+            with cross_process_file_lock(self.home / "command"):
+                if self.stop.exists():
+                    self.view.status = "stopped"
+                    self.view.reason = "operator_stopped"
+                self.save()
+            campaigns._event(
+                self.scope.campaignId,
+                "santa_research",
+                self.view.status,
+                runId=self.view.runId,
+                calls=self.view.calls,
+            )
+
+
+def _schedule(run):
+    Thread(
+        target=copy_context().run,
+        args=(run.drive,),
+        name="kaggle-santa-research",
+        daemon=True,
+    ).start()
+
+
+def command(scope, action, snapshot_id, run_id):
+    home, _ = _location(scope)
+    home.mkdir(mode=0o700, exist_ok=True)
+    with (
+        cross_process_file_lock(home / "command"),
+        inter_process_lock(home.parent / "update"),
+    ):
+        _, view = _location(scope)
+        current = _current(home, scope)
+        if current.runId != run_id:
+            raise campaigns.CampaignConflict("运行已更新，请刷新")
+        if action == "stop":
+            if current.status in _ACTIVE:
+                target = home / current.runId / "stop"
+                santa_data._unlinked(target)
+                target.touch(mode=0o600, exist_ok=True)
+                current.status = "stopping"
+            return current
+        campaigns._expect(view, snapshot_id)
+        if current.status in _ACTIVE or action not in ("start_dataset", "start_proxy"):
+            raise campaigns.CampaignConflict("研究任务已在运行或操作无效")
+        ds = _dataset(scope, view) if action == "start_dataset" else None
+        bindings = santa_native.bindings(scope.teamId)
+        run = Run(home, scope, view.snapshotId, ds, bindings)
+        run.save()
+        try:
+            _schedule(run)
+        except Exception:
+            run.view.status = "failed"
+            run.view.reason = "worker_unavailable"
+            run.save()
+            raise
+        return run.view.model_copy(deep=True)

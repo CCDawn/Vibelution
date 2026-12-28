@@ -44,6 +44,8 @@
 @source "../../routes/kaggle/SquaresCouncilPanel.styles.ts";
 @source "../../routes/kaggle/SquaresCodePanel.styles.ts";
 @source "../../routes/kaggle/SquaresEvolutionPanel.styles.ts";
+@source "../../routes/kaggle/SantaResearchPanel.styles.ts";
+@source "../../routes/kaggle/kagglePanels.styles.ts";
 @source "../../routes/SupervisedReviewRoute.tsx";
 @source "../../routes/SupervisedReviewRoute.styles.ts";
 @source "../../routes/Supervised*.tsx";

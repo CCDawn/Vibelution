@@ -20,6 +20,7 @@ from core.web.services.team_workflow.kaggle import (
     inline_browser,
     layouts,
     santa_data,
+    santa_research,
     server_browser,
     submissions,
     workspace,
@@ -292,6 +293,48 @@ def kaggle_santa_data(request: Request, campaign_id: str, payload: SantaDataComm
         )
         return santa_data.command(
             scope, payload.action, expected_snapshot_id=payload.snapshotId
+        )
+
+
+class SantaResearchCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    teamId: str = Field(min_length=1, max_length=160)
+    researchProjectId: str = Field(min_length=1, max_length=160)
+    snapshotId: str = Field(pattern="^[a-f0-9]{64}$")
+    action: santa_research.Action
+    runId: str | None = Field(pattern="^[a-f0-9]{32}$")
+
+
+@router.get(
+    _PATH + "/{campaign_id}/santa-research", response_model=santa_research.Status
+)
+def kaggle_santa_research(
+    request: Request, campaign_id: str, teamId: str, researchProjectId: str
+):
+    with _server_browser_operator(request):
+        return santa_research.status(
+            santa_data.Scope(
+                teamId=teamId,
+                researchProjectId=researchProjectId,
+                campaignId=campaign_id,
+            )
+        )
+
+
+@router.post(
+    _PATH + "/{campaign_id}/santa-research", response_model=santa_research.Status
+)
+def kaggle_santa_research_command(
+    request: Request, campaign_id: str, payload: SantaResearchCommand
+):
+    with _server_browser_operator(request):
+        scope = santa_data.Scope(
+            teamId=payload.teamId,
+            researchProjectId=payload.researchProjectId,
+            campaignId=campaign_id,
+        )
+        return santa_research.command(
+            scope, payload.action, payload.snapshotId, payload.runId
         )
 
 
