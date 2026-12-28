@@ -1083,12 +1083,21 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     launcherGate.current = true;
     setLauncherPending(true);
     setFeedback("");
+    let timeout: number | undefined;
     try {
-      const opened = destination === "modelConnection"
-        ? await openLauncherModelConnectionFromAssistant()
+      const request = destination === "modelConnection"
+        ? openLauncherModelConnectionFromAssistant()
         : destination === "projects"
-          ? await openLauncherProjectsFromAssistant()
-          : await openLauncherConversationFromAssistant();
+          ? openLauncherProjectsFromAssistant()
+          : openLauncherConversationFromAssistant();
+      // Bound the float's wait only. Native presentation is deduplicated by destination.
+      const opened = embedded ? await request : await Promise.race([
+        request,
+        new Promise<never>((_, reject) => {
+          timeout = window.setTimeout(() => reject(new Error(lang === "zh"
+            ? "启动器未响应，请重试。" : "Launcher did not respond. Try again.")), 12_000);
+        }),
+      ]);
       if (!opened) throw new Error(destination === "projects"
         ? (lang === "zh" ? "未能打开项目管理，请重试。" : "Could not open projects. Try again.")
         : destination === "modelConnection"
@@ -1096,7 +1105,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
           : (lang === "zh" ? "未能打开对话，请重试。" : "Could not open chat. Try again."));
     }
     catch (error) { if (mounted.current) setFeedback(errorMessage(error, lang)); }
-    finally { launcherGate.current = false; if (mounted.current) setLauncherPending(false); }
+    finally {
+      window.clearTimeout(timeout);
+      launcherGate.current = false;
+      if (mounted.current) setLauncherPending(false);
+    }
   }
 
   function openModelConnectionSettings() {
@@ -2146,7 +2159,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     void client.invalidateQueries({ queryKey: composerCacheUsageQueryKey("assistant", status.data?.assistant.agentId || "", sessionId), exact: true });
   };
 
-  const petNotice = Boolean(transientStatusFeedback)
+  const petNotice = launcherPending || Boolean(transientStatusFeedback)
     || feedback || attentionStatusText || firstLoadUnavailable || statusRetryPending || (!waitingForBackend && statusHardDown);
   if (!embedded) return <main className={petStyles.root} data-vui-domain-recipe="launcher-assistant"
     data-expanded="false" data-tone={tone} aria-label={displayName}
@@ -2155,13 +2168,14 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     <div className={petStyles.stage}>
       <div className={petStyles.toolbar}>
         <span className={petStyles.status} role="status" aria-live="polite" data-notice={Boolean(petNotice)} hidden={!preferences.showStatus && !petNotice}>
-          <span className={petStyles.statusDot} aria-hidden="true" />{statusText}
+          <span className={petStyles.statusDot} aria-hidden="true" />
+          {launcherPending ? (lang === "zh" ? "正在打开…" : "Opening…") : feedback || statusText}
         </span>
         <VNativeButton className={petStyles.close} aria-label={copy.hide} onClick={() => void hide()}><X size={14} /></VNativeButton>
       </div>
       <VNativeButton className={petStyles.characterButton} aria-label={lang === "zh" ? "打开对话" : "Open chat"}
         aria-haspopup="menu" aria-expanded={petMenuOpen} aria-controls="launcher-assistant-pet-menu"
-        disabled={launcherPending} onClick={characterClicked}
+        aria-busy={launcherPending} onClick={characterClicked}
         onContextMenu={event => {
           event.preventDefault();
           openPetMenuAt(event.clientX, event.clientY);

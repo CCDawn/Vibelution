@@ -64,11 +64,10 @@ export function DesktopPetCharacter({
   tone,
 }: DesktopPetCharacterProps) {
   if (characterId === "dafeiyu") {
-    if (!classicWhale) {
-      return <img src={plushWhale} alt={name} draggable={false} data-character="plush-whale"
-        data-animation-state={animationState} data-tone={tone} />;
-    }
-    return <WhaleRigCharacter animationState={animationState} name={name} tone={tone} />;
+    const plush = <img src={plushWhale} alt={name} draggable={false} data-character="plush-whale"
+      data-animation-state={animationState} data-tone={tone} />;
+    if (!classicWhale) return plush;
+    return <WhaleRigCharacter animationState={animationState} name={name} tone={tone} fallback={plush} />;
   }
   return <XiaoLuoCharacter animationState={animationState} name={name} tone={tone} />;
 }
