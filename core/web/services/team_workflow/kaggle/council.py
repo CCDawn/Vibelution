@@ -66,6 +66,11 @@ def _observations(state):
 
 
 def evidence(state, measured):
+    if state["council"].get("mode") == "code":
+        from . import algorithm
+
+        return algorithm.evidence(state, measured)
+
     from core.research.kaggle import squares_recipes
 
     panel = state["council"]
@@ -158,6 +163,10 @@ def accept(state, answer):
     from core.research.kaggle import squares_council
 
     panel = state["council"]
+    if panel.get("mode") == "code":
+        from . import algorithm
+
+        return algorithm.accept(state, answer)
     row = panel["rounds"][-1]
     facts = state["reservation"]
     role = panel["phase"]
@@ -188,14 +197,24 @@ def accept(state, answer):
 
 
 def retry(state, receipt):
-    """One automatic repair per role and round, charged to the original grant."""
+    """Bound repairs per role and round, charged to the original grant."""
     row = state["council"]["rounds"][-1]
     role = state["council"]["phase"]
+    code_mode = state["council"].get("mode") == "code"
+    if code_mode:
+        from . import algorithm
+
+        algorithm.repair(row, role)
     used = row.setdefault("retried", [])
-    if role in used or state["budget"]["calls"] >= state["budget"]["maxCalls"]:
+    limit = 2 if code_mode else 1
+    if (
+        used.count(role) >= limit
+        or state["budget"]["calls"] >= state["budget"]["maxCalls"]
+    ):
         return False
     used.append(role)
-    row["retry"] = "请严格按本轮可选范围、复核约束和字段要求重新输出一份 JSON。"
+    if not code_mode:
+        row["retry"] = "请严格按本轮可选范围、复核约束和字段要求重新输出一份 JSON。"
     state["declined"].append(
         {"taskId": receipt["taskId"], "reason": receipt["failure"]}
     )
@@ -228,6 +247,10 @@ def pair(state, trial, folder):
     row = panel["rounds"][-1]
     if trial.get("arm") != "fixed":
         row["adaptive"] = _result(trial)
+        if panel.get("mode") == "code":
+            from . import algorithm
+
+            algorithm.feedback(row, trial)
         state["pairedCandidate"] = trial
         panel["phase"] = "fixed"
         route = row["fixedRoute"]
@@ -286,9 +309,14 @@ def _metrics(rows, arm):
 def project(state):
     panel = state["council"]
     return {
+        **{k: panel[k] for k in ("mode", "startScore") if k in panel},
         "phase": panel["phase"],
         "rounds": [
-            {k: v for k, v in row.items() if k not in ("retried", "collision", "retry")}
+            {
+                k: v
+                for k, v in row.items()
+                if k not in ("retried", "collision", "retry", "draft", "repair")
+            }
             for row in panel["rounds"]
         ],
         "metrics": {

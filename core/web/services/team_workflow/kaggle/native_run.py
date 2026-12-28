@@ -107,6 +107,7 @@ def intent(state, evidence):
     return {
         **binding,
         **({"role": role} if role else {}),
+        **({"mode": "code"} if evidence.get("mode") == "code" else {}),
         "key": key,
         "taskId": key,
         "evidenceId": evidence["id"],
@@ -114,12 +115,20 @@ def intent(state, evidence):
         "sessionId": "",
         "turnId": "",
         "status": "reserved",
-        "deadline": min(state["budget"]["deadline"], time.time() + proposals.TIMEOUT),
+        "deadline": min(
+            state["budget"]["deadline"],
+            time.time()
+            + proposals.TIMEOUT * (2 if evidence.get("mode") == "code" else 1),
+        ),
         "promptHash": sha256_hex(prompt(evidence)),
     }
 
 
 def prompt(evidence):
+    if evidence.get("mode") == "code":
+        from core.research.kaggle import algorithm_protocol
+
+        return algorithm_protocol.prompt(evidence["role"], evidence)
     if "role" in evidence:
         from core.research.kaggle.squares_council import prompt as council_prompt
 
@@ -250,7 +259,11 @@ def settle(attempt, result):
         reason = "native_invalid_decision"
     else:
         try:
-            if role := attempt.get("role"):
+            if attempt.get("mode") == "code":
+                from core.research.kaggle import algorithm_protocol
+
+                decision = algorithm_protocol.parse(attempt["role"], text)
+            elif role := attempt.get("role"):
                 from core.research.kaggle.squares_council import parse
 
                 decision = parse(role, text)

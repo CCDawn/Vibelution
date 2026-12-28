@@ -151,6 +151,11 @@ def assess(q, state, job):
         return {
             "outcome": "failed",
             "failure": job["failureCode"],
+            **(
+                {"debug": job.get("failureReason")}
+                if state.get("council", {}).get("mode") == "code"
+                else {}
+            ),
             "score": None,
             "cpuNs": None,
         }

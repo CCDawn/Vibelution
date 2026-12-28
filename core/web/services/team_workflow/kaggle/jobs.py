@@ -307,9 +307,9 @@ class KaggleJobs:
                 return
         shutil.rmtree(folder)
 
-    def _fail(self, job, reason):
+    def _fail(self, job, reason, detail=None):
         failed = self.batch.fail_job(
-            **_fence(job), failure_code=reason, failure_reason=reason
+            **_fence(job), failure_code=reason, failure_reason=detail or reason
         )
         campaigns._event(
             self.campaign, "solver_failed", "failed", jobId=job["jobId"], reason=reason
@@ -407,9 +407,14 @@ class KaggleJobs:
                 or path.stat().st_size > squares.MAX_BYTES
             ):
                 raise ValueError("输出文件无效")
-            completed = results.publish(
-                self.batch, job, _fence(job), path.read_bytes(), state
-            )
+            from core.research.kaggle.algorithm_driver import diagnostic
+
+            data = path.read_bytes()
+            if hint := diagnostic(data):
+                return self._fail(job, "invalid_output", hint)
+            completed = results.publish(self.batch, job, _fence(job), data, state)
+        except squares.CandidateError as exc:
+            return self._fail(job, "invalid_output", str(exc)[:180])
         except ResearchBatchConflictError as exc:
             if exc.reason != "artifact_kind_conflict":
                 raise

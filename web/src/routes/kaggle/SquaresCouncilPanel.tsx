@@ -1,3 +1,4 @@
+import { SquaresCodePanel } from "./SquaresCodePanel";
 import { SquaresMonitor } from "./SquaresMonitor";
 import type { Competition, CouncilAnswers, CouncilMetrics, CouncilResult, CouncilRound, CouncilState, NativeReceipt, ResearchState } from "../../api/kaggle";
 import { VMetricChip, VPanel, VStatusChip } from "../../components/vui";
@@ -26,6 +27,12 @@ export function squaresCouncilBudget(zh: boolean) {
   return text(zh,
     "团队实验最多 3 轮、6 次本地求解、20 次模型调用，零提交。每轮两种策略从同一自适应当前最佳候选起步，各用 30 秒 CPU 和同一种子。分数越低越好。",
     "Up to 3 rounds, 6 local solves, and 20 model calls, with zero submissions. Each pair starts from the adaptive strategy’s current best, with 30 CPU seconds per strategy and the same seed. Lower scores are better.");
+}
+
+export function squaresCodeBudget(zh: boolean) {
+  return text(zh,
+    "五角色编写、调试和优化 Python 算法。在本地隔离环境求解，最多 3 轮、20 次模型调用、6 次求解，零提交。",
+    "Five roles write, debug and improve Python algorithms. Solves run in local isolation. Up to 3 rounds, 20 model calls and 6 solves, with zero submissions.");
 }
 
 function NativeUsage({ decision, receipts, zh }: {
@@ -161,7 +168,10 @@ export function SquaresCouncilPanel({ item, runId, baseline, council, status, de
   item: Competition; runId?: string; baseline?: number; council: CouncilState; status: ResearchState["status"];
   decision?: NativeReceipt | null; receipts?: NativeReceipt[]; zh: boolean;
 }) {
-  const title = text(zh, "团队实验", "Team experiment");
+  const codeMode = council.mode === "code";
+  const title = codeMode
+    ? text(zh, "AI 编写算法", "AI algorithm development")
+    : text(zh, "团队实验", "Team experiment");
   return <VPanel ariaLabel={title} className={styles.panel}>
     <div className={styles.heading}>
       <h2 className={styles.title}>{title}</h2>
@@ -171,6 +181,7 @@ export function SquaresCouncilPanel({ item, runId, baseline, council, status, de
     </div>
     {runId && <SquaresMonitor item={item} runId={runId} baseline={baseline} status={status} council={council}
       decision={decision} receipts={receipts} zh={zh}/>}
+    {codeMode && <SquaresCodePanel rounds={council.rounds} roleLabel={role => label(zh, role)} zh={zh} />}
     <details>
       <summary className={styles.summary}>{zh ? "团队用量、假设与复核记录" : "Usage, hypotheses and reviews"}</summary>
       <div className={styles.stack}>

@@ -215,9 +215,9 @@ def command(
 ):
     q = KaggleJobs(team, project, campaign)
     research = Research(q)
-    if action == "start_team" and team != native_run.TEAM_ID:
+    if action in {"start_team", "start_code"} and team != native_run.TEAM_ID:
         raise PermissionError("command_forbidden")
-    if action in {"start", "start_team"}:
+    if action in {"start", "start_team", "start_code"}:
         view = q._view()
         campaigns._expect(view, snapshot)
         if not view.latest:
@@ -229,7 +229,8 @@ def command(
             key,
             expected_revision=revision,
             native_agent_id=native_agent_id,
-            team_mode=action == "start_team",
+            team_mode=action in {"start_team", "start_code"},
+            code_mode=action == "start_code",
         )
     else:
         state = research.status()

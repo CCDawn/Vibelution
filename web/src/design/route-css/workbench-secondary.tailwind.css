@@ -42,6 +42,7 @@
 @source "../../routes/kaggle/SquaresMonitor.styles.ts";
 @source "../../routes/kaggle/SquaresPlots.styles.ts";
 @source "../../routes/kaggle/SquaresCouncilPanel.styles.ts";
+@source "../../routes/kaggle/SquaresCodePanel.styles.ts";
 @source "../../routes/SupervisedReviewRoute.tsx";
 @source "../../routes/SupervisedReviewRoute.styles.ts";
 @source "../../routes/Supervised*.tsx";

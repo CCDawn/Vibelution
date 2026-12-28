@@ -35,6 +35,15 @@ const council: CouncilState = {
     lesson: "保留缩小空隙的约束",
   }],
 };
+const codeSource = 'def solve():\n    return "<script>example</script>"';
+const codeCouncil: CouncilState = {
+  ...council, mode: "code", startScore: 10.5,
+  rounds: [{
+    ...council.rounds[0],
+    programs: { method: { source: codeSource, sha256: "a".repeat(64), targets: [5, 10] } },
+    diagnostics: [{ role: "engineer", message: "第 5 题没有通过重叠检查" }],
+  }],
+};
 let host: HTMLDivElement;
 let root: Root;
 let client: QueryClient;
@@ -75,7 +84,8 @@ beforeEach(() => {
     if (options?.method === "POST") {
       const { action } = JSON.parse(String(options.body));
       const status = action === "pause" ? "paused" : action === "stop" ? "stopped" : "running";
-      state = { ...state, status, revision: state.revision + 1, council: action === "start_team" ? council : state.council };
+      const nextCouncil = action === "start_team" ? council : action === "start_code" ? codeCouncil : state.council;
+      state = { ...state, status, revision: state.revision + 1, council: nextCouncil };
     }
     return state;
   });
@@ -215,6 +225,54 @@ describe("Squares team experiment", () => {
     expect(commands()).toEqual([]);
   });
 
+  it("starts code mode through the research command and reads code updates by polling", async () => {
+    await render();
+    for (const message of ["编写、调试和优化 Python 算法", "本地隔离", "3 轮、20 次模型调用、6 次求解，零提交"]) {
+      expect(host.textContent).toContain(message);
+    }
+    await press("开始 AI 编写算法");
+    expect(commands()).toEqual([expect.objectContaining({
+      teamId: item.teamId, researchProjectId: item.researchProjectId, snapshotId: item.snapshotId,
+      action: "start_code", expectedRevision: 1, key: expect.any(String),
+    })]);
+    expect(host.textContent).toContain("起始分数10.500000");
+    expect(host.querySelector('svg[aria-label="各轮得分对比"]')).not.toBeNull();
+    const panel = host.querySelector('section[aria-label="代码迭代与调试"]')!;
+    const code = panel.querySelector("pre code")!;
+    const source = code.closest("details")!;
+    expect(source.open).toBe(false);
+    await act(async () => source.querySelector("summary")?.click());
+    expect(source.open).toBe(true);
+    expect(code.textContent).toBe(codeSource);
+    expect(code.querySelector("script")).toBeNull();
+    expect(panel.textContent).toContain("第 5 题没有通过重叠检查");
+
+    state = { ...state, council: { ...codeCouncil, phase: "engineer", rounds: [...codeCouncil.rounds, {
+      round: 2, answers: {}, programs: {
+        engineer: { source: "def improved(): pass", sha256: "b".repeat(64), targets: [5], parent: "a".repeat(64) },
+      },
+    }] } };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2050); });
+    expect(panel.textContent).toContain("def improved(): pass");
+    expect(panel.textContent).toContain("源版本 aaaaaaaaaa");
+    await press("代码 · 第 1 轮");
+    expect(panel.textContent).toContain(codeSource);
+    expect(panel.textContent).not.toContain("def improved(): pass");
+    await press("最新代码");
+    expect(panel.textContent).toContain("def improved(): pass");
+    expect(commands()).toHaveLength(1);
+  });
+
+  it("applies the same start guard to team and code modes", async () => {
+    await render({ ...item, localScoring: false });
+    for (const label of ["开始团队实验", "开始 AI 编写算法"]) {
+      const button = [...host.querySelectorAll("button")].find(element => element.textContent?.trim() === label);
+      expect(button?.disabled).toBe(true);
+      await press(label);
+    }
+    expect(commands()).toEqual([]);
+  });
+
   it("starts the existing solo mode with the original action", async () => {
     await render();
     await press("负责人单独实验");
@@ -228,6 +286,7 @@ describe("Squares team experiment", () => {
   ])("limits the team entry to the native Squares campaign", async competition => {
     await render(competition);
     expect(host.textContent).not.toContain("开始团队实验");
+    expect(host.textContent).not.toContain("开始 AI 编写算法");
     expect(host.textContent).toContain("开始 3 轮实验");
   });
 });

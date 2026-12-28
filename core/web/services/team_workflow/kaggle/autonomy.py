@@ -78,6 +78,7 @@ class Research:
         expected_revision=None,
         native_agent_id=None,
         team_mode=False,
+        code_mode=False,
     ):
         if (
             type(rounds) is not int
@@ -86,6 +87,8 @@ class Research:
             or len(key) > 128
         ):
             raise ValueError("轮数或幂等键无效")
+        if code_mode and not team_mode:
+            raise ValueError("自主编程需要团队授权")
         if team_mode and (self.q.team != native_run.TEAM_ID or rounds != 3):
             raise ValueError("团队实验仅限 Kaggle 团队三轮授权")
         if self.q.team == native_run.TEAM_ID and native_agent_id is None:
@@ -98,6 +101,7 @@ class Research:
                     old["snapshotId"] != snapshot_id
                     or old["budget"]["rounds"] != rounds
                     or ("council" in old) != team_mode
+                    or (old.get("council", {}).get("mode") == "code") != code_mode
                     or old.get("nativeBinding", {}).get("agentId") != native_agent_id
                 ):
                     raise campaigns.CampaignConflict("同一操作不能更改授权")
@@ -188,6 +192,10 @@ class Research:
                 )
             if team_mode:
                 council.initialize(state, old)
+                if code_mode:
+                    from . import algorithm
+
+                    algorithm.initialize(state)
             return self._save(state, "autonomy_started")
 
     def command(self, action, revision, key):
@@ -385,7 +393,12 @@ class Research:
         if decision.purpose == "stop":
             s["stopDecision"] = plan
             return self._halt(s, "model_stop")
-        code = trials.package(self.folder, decision.solver)
+        solver = decision.solver
+        if evidence.get("mode") == "code":
+            from core.research.kaggle.algorithm_driver import prepare
+
+            solver = prepare(solver, decision.targets)
+        code = trials.package(self.folder, solver)
         if any(
             r["codeSha256"] == code and r["input"] == s["best"]["csvSha256"]
             for r in s["history"]

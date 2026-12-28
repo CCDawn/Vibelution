@@ -159,7 +159,7 @@ class KaggleResearchCommand(BaseModel):
     teamId: str = Field(min_length=1, max_length=160)
     researchProjectId: str = Field(min_length=1, max_length=160)
     snapshotId: str = Field(pattern="^[a-f0-9]{64}$")
-    action: Literal["start", "start_team", "pause", "resume", "stop"]
+    action: Literal["start", "start_team", "start_code", "pause", "resume", "stop"]
     expectedRevision: int = Field(ge=0)
     key: str = Field(min_length=1, max_length=128)
 

@@ -6,7 +6,7 @@ export type Competition = CompetitionScope & {
   snapshot: { slug: string; url: string; deadline?: string | null; numAllowedNow?: number | null; userHasEntered?: boolean | null; observedAt?: string };
   latest: { score: number; accepted: number; missing: number } | null;
 };
-export type ResearchAction = "start" | "start_team" | "pause" | "resume" | "stop";
+export type ResearchAction = "start" | "start_team" | "start_code" | "pause" | "resume" | "stop";
 export type NativeReceipt = {
   taskId: string; agentId: string; sessionId: string; turnId: string; modelId: string;
   round: number; status: string; role?: keyof CouncilAnswers;
@@ -41,9 +41,17 @@ export type CouncilResult = {
   verificationRunId?: string | null;
   jobId?: string | null;
 };
+type CouncilProgram = {
+  source: string;
+  sha256: string;
+  targets: number[];
+  parent?: string;
+};
 export type CouncilRound = {
   round: number;
   answers: CouncilAnswers;
+  programs?: Partial<Record<"method" | "engineer", CouncilProgram>>;
+  diagnostics?: { role: string; message: string }[];
   route?: string;
   fixedRoute?: string;
   lesson?: string;
@@ -60,6 +68,8 @@ export type CouncilMetrics = {
   gainPerCpuSecond: number | null;
 };
 export type CouncilState = {
+  mode?: "code";
+  startScore?: number;
   phase: string;
   rounds: CouncilRound[];
   metrics: { adaptive: CouncilMetrics; fixed: CouncilMetrics };
