@@ -1,0 +1,97 @@
+"""Guard the CTM handoff and operator priority with private synthetic data."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from core.assistant_runtime.dawn_control import handle_launcher_user_text
+from core.research.workflow.dawn_control import DawnControl
+from scripts import research_dawn_astra as astra
+
+
+def test_launcher_controls_invalidate_advice(tmp_path):
+    control = DawnControl(tmp_path / "control.db")
+
+    def launcher(message):
+        reply = handle_launcher_user_text("/dawn " + message, transport=control.handle)
+        assert reply.ok
+        return reply.response
+
+    state = launcher("status")
+    vote = dict(role="manager", model=astra.MODEL, decision="run", subject="p",
+                revision=state["revision"], session="original")
+    peer = dict(vote, role="launcher", session="other")
+    assert astra.route(vote, peer, state) == "run"
+    for changes in ({"session": "original"}, {"decision": "hold"}, {"subject": "q"},
+                    {"role": "manager"}, {"model": "other"}, {"revision": False}):
+        assert astra.route(vote, dict(peer, **changes), state) == "hold"
+    assert astra.route(vote, peer, dict(state, active="job")) == "hold"
+    assert astra.route(vote, peer, launcher("takeover")) == "hold"
+    assert launcher("guide 优先核验开口时机")["guidance"] == "优先核验开口时机"
+    returned = launcher("return")
+    assert returned["mode"] == "auto" and astra.route(vote, peer, returned) == "hold"
+    assert launcher("pause")["mode"] == "paused"
+    assert launcher("resume")["mode"] == "auto"
+
+
+def test_decisions_are_read_only_and_separate(tmp_path, monkeypatch):
+    calls = []
+
+    def call(args, **kw):
+        assert args[-1] == "-" and "--ephemeral" in args and "--ignore-user-config" in args
+        assert args[args.index("-m")+1] == "gpt-6.3-astra"
+        assert args[args.index("--sandbox")+1] == "read-only"
+        assert "OPENAI_API_KEY" not in kw["env"]
+        issuer = "manager" if "常驻科研负责人" in kw["input"].decode() else "launcher"
+        calls.append((issuer, kw["cwd"]))
+        answer = json.dumps(dict(choice="a", decision="run", reason=issuer))
+        items = [dict(type="thread.started", thread_id=issuer),
+                 dict(type="item.completed", item=dict(type="agent_message", text=answer)),
+                 dict(type="turn.completed")]
+        return SimpleNamespace(returncode=0, stdout=b"\n".join(json.dumps(i).encode() for i in items))
+
+    monkeypatch.setattr(astra.subprocess, "run", call)
+    state = dict(mode="auto", active=None, revision=8, guidance="范围")
+    votes = astra.counsel(state, {"result": "x"}, ["a"])
+    assert astra.route(*votes, state) == "run"
+    assert len(set(x[1] for x in calls)) == 2
+    with pytest.raises(ValueError):
+        astra.counsel(dict(state, mode="manual"), {}, ["a"])
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("issue", ["clean", "review", "same", "file", "kb", "promote", "forged"])
+def test_signed_ctm_handoff(tmp_path, issue):
+    def put(name, **info):
+        payload = astra.canonical(info)
+        (tmp_path / name).write_bytes(payload)
+        return astra.digest(payload)
+
+    hashes = {"release.json": put("release.json", revision=7)}
+    stats = dict(events=6)
+    st = put("stats.json", **stats)
+    seal = put("result.json", round="r", release=hashes["release.json"], measurement=stats,
+               training=True, updates=1, baseUpdated=False, promote=False, sources={"stats.json": st})
+    hashes["result.json"] = seal
+    reviews = []
+    for role in ("lead", "peer"):
+        ref = dict(session="s" if issue == "same" else role, agent=role, turn="t")
+        reviews.append(put(f"post-{role}.json", identity=ref, answer=dict(
+            verdict="hold" if issue == "review" else "accept", result=seal)))
+    audit = put("acceptance.json", round="r", result=seal, promote=False, text="ok",
+                release=hashes["release.json"], review=reviews)
+    pins = {**hashes, "stats.json": st, "acceptance.json": audit,
+            "package-verified.json": put("package-verified.json", **hashes)}
+    common = dict(round="r", summary="ok", promote=issue == "promote", pins=pins)
+    signoff = put("signoff.json", **common, baseUpdated=False, modelsUpdated=True, experiment="e")
+    put("evidence_receipt.json", **common, signoff=signoff, review=audit)
+    put("kb-receipt.json", round="r", item="x" if issue == "kb" else "k", audit=audit, source="source")
+    exp = dict(reviewSummary="invalid" if issue == "forged" else audit, experimentId="e")
+    if issue == "file":
+        put("stats.json", events=7)
+    args = tmp_path, hashes, exp, dict(roundId="r", knowledgeId="k")
+    if issue == "clean":
+        assert astra.verified_ctm(*args) == "ok"
+    else:
+        with pytest.raises(ValueError):
+            astra.verified_ctm(*args)
