@@ -4,7 +4,7 @@ import { Globe } from "lucide-react";
 import { readSantaData, santaDataCommand, type Competition, type SantaDataAction } from "../../api/kaggle";
 import { VButton, VMetricChip, VPanel, VStatusChip } from "../../components/vui";
 import { KaggleWindow } from "./KaggleWindow";
-import styles from "./KaggleRoute.styles";
+import styles from "./SantaDataPanel.styles";
 
 export function SantaDataPanel({item,zh}:{item:Competition;zh:boolean}) {
   const t=(cn:string,en:string)=>zh?cn:en;

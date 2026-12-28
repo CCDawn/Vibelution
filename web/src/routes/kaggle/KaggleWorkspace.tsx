@@ -7,7 +7,7 @@ import {
 } from "../../api/kaggle";
 import { VButton, VInput, VPanel, VStatusChip } from "../../components/vui";
 import { CampaignPanel } from "./KaggleRoute";
-import styles from "./KaggleRoute.styles";
+import styles from "./KaggleWorkspace.styles";
 import { SantaDataPanel } from "./SantaDataPanel";
 import { ServerBrowser } from "./ServerBrowser";
 
