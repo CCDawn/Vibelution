@@ -276,3 +276,38 @@ def test_director_rejects_impossible_deltas():
     for update in ({}, dict(input_tokens=90), dict(cached_input_tokens=120, input_tokens=101)):
         with pytest.raises(ValueError):
             astra._turn_usage(dict(t, **update), {"cumulative": t})
+
+
+@pytest.mark.parametrize("failure", ["gap", "foreign", "stale", "timeout"])
+def test_search_refuses_unusable_evidence_before_dual_review(tmp_path, monkeypatch, failure):
+    from scripts import research_dawn_search
+
+    state = dict(mode="auto", active=None, revision=3, guidance="goal")
+    bridge = SimpleNamespace(reader="reader", ds="model", verify_role=lambda _: None)
+    calls = []
+
+    def lookup(*args, **kwargs):
+        calls.append("lookup")
+        if failure == "timeout":
+            raise TimeoutError("pending reader")
+        if failure == "stale":
+            bridge.ds = "changed"
+            kwargs["check"]()
+        answer = dict(refs=[], finding="unknown", risk="no data", test="repeat", paperFit={})
+        fields = dict(status="gap", answer=answer, evidence={}, history=[dict(internal="question", found=[])])
+        return dict(**fields, evidenceDigest=astra.digest(astra.canonical(fields)),
+                    agent="foreign" if failure == "foreign" else bridge.reader,
+                    model=bridge.ds, session="s1", turns=[{"turn": "one"}])
+
+    monkeypatch.setattr(research_dawn_search, "native_lookup", lookup)
+    monkeypatch.setattr(astra, "counsel", lambda *args, **kwargs: pytest.fail("unusable source sent to review"))
+    kwargs = dict(receipt_dir=tmp_path / "receipts", check=lambda: None)
+    with pytest.raises((ValueError, TimeoutError), match={
+        "gap": "evidence gap", "foreign": "unbound", "stale": "reader or model changed", "timeout": "pending reader",
+    }[failure]):
+        astra.counsel_with_search(bridge, state, {}, "question", "request", **kwargs)
+    bridge.ds = "model"
+    replay_error = "evidence gap" if failure == "gap" else "pending reconciliation"
+    with pytest.raises(ValueError, match=replay_error):
+        astra.counsel_with_search(bridge, state, {}, "question", "request", **kwargs)
+    assert calls == ["lookup"]

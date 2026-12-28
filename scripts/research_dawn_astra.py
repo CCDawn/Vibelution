@@ -1,6 +1,7 @@
 """Dawn CTM evidence and independent, advisory Codex decisions on msa2."""
 
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import json
 import os
 import re
@@ -228,6 +229,112 @@ def counsel(state, facts, choices, *, session_dir=None):
         if max(v["usage"]["input_tokens"] for v in votes) < 32768:
             publish(ledger, dict(marker, roles=roles), replace=True)
         return votes
+
+
+def counsel_with_search(
+    bridge, state, facts, question, request_id, *, receipt_dir, check,
+    external=False, session_dir=None,
+):
+    """Gather reader evidence, then run the existing independent direction review.
+
+    The caller supplies its authorized Dawn bridge, private receipt directory,
+    a unique request ID, and a read-only guard that raises on stale authority.
+    """
+    from scripts.research_dawn_continuation import exclusive, publish
+    from scripts.research_dawn_search import native_lookup
+
+    require(state["mode"] == "auto" and state["active"] is None, "operator hold")
+    require(isinstance(question, str) and 0 < len(question.strip()) <= 1000, "invalid question")
+    require(isinstance(request_id, str) and re.fullmatch(r"[a-z0-9-]{3,80}", request_id),
+            "invalid request id")
+    require(isinstance(facts, dict) and "researchSearch" not in facts
+            and type(external) is bool and callable(check), "invalid research decision inputs")
+    state, facts = json.loads(canonical([state, facts]))
+    agent, model = bridge.reader, bridge.ds
+
+    def guard():
+        check()
+        require((bridge.reader, bridge.ds) == (agent, model), "reader or model changed")
+
+    guard()
+    bridge.verify_role(agent)
+    receipt_dir = Path(receipt_dir)
+    require(receipt_dir.is_absolute() and receipt_dir.resolve() == receipt_dir,
+            "invalid research receipt directory")
+    receipt_dir.mkdir(mode=0o700, exist_ok=True)
+    require(receipt_dir.stat().st_mode & 0o077 == 0, "research receipt directory must be private")
+    receipt = receipt_dir / (request_id + ".json")
+    lock = receipt.with_suffix(".lock")
+    require(not lock.is_symlink(), "indirect research lock")
+    binding = digest(canonical([
+        "dawn-counsel-search-v1", request_id, state, facts, question, external,
+        agent, model, str(session_dir) if session_dir is not None else None,
+    ]))
+
+    with exclusive(lock):
+        guard()
+        existing = receipt.exists() or receipt.is_symlink()
+        if existing:
+            saved = read(receipt)
+            require(saved["binding"] == binding, "research request binding changed")
+            require("result" in saved, "research request pending reconciliation")
+            require(digest(canonical(saved["result"])) == saved["digest"], "research receipt changed")
+            research, votes = saved["result"]
+        else:
+            # Reserve before a native session or decision can be submitted.
+            publish(receipt, {"binding": binding})
+            research = native_lookup(bridge, question, request_id, external=external, check=guard)
+
+        summary = _research_summary(research, agent, model, question)
+        if summary is None:
+            if not existing:
+                guard()
+                result = [research, None]
+                publish(receipt, {"binding": binding, "result": result,
+                                  "digest": digest(canonical(result))}, replace=True)
+            raise ValueError("research evidence gap")
+        decision_facts = {**facts, "researchSearch": summary}
+        if not existing:
+            guard()
+            votes = counsel(state, decision_facts, DIRECTIONS, session_dir=session_dir)
+        packet = dict(revision=state["revision"], guidance=state["guidance"], facts=decision_facts)
+        subject = digest(canonical([packet, DIRECTIONS]))
+        require(len(votes) == 2 and votes[0]["session"] and votes[1]["session"]
+                and votes[0]["session"] != votes[1]["session"]
+                and all(v["role"] == role and v["model"] == MODEL and v["subject"] == subject
+                        and type(v["revision"]) is int and v["revision"] == state["revision"]
+                        and _complete(v.get("review"))
+                        for role, v in zip(("manager", "launcher"), votes, strict=True)),
+                "unbound direction review")
+        guard()
+        if not existing:
+            result = [research, votes]
+            publish(receipt, {"binding": binding, "result": result,
+                              "digest": digest(canonical(result))}, replace=True)
+        return dict(facts=decision_facts, votes=votes, research=research)
+
+
+def _research_summary(research, agent, model, question):
+    fields = {key: research[key] for key in ("status", "answer", "evidence", "history")}
+    require(research["agent"] == agent and research["model"] == model
+            and research["session"] and research["turns"]
+            and research["history"][0]["internal"] == question
+            and digest(canonical(fields)) == research["evidenceDigest"],
+            "unbound research evidence")
+    if research["status"] == "gap":
+        return None
+    require(research["status"] in ("reuse", "sourced"), "invalid research outcome")
+    answer = research["answer"]
+    refs = [key for key in answer["refs"]
+            if answer["paperFit"].get(key, {}).get("relation") != "insufficient"]
+    require(refs, "empty research evidence")
+    return dict(
+        digest=research["evidenceDigest"], question=question,
+        finding=answer["finding"], risk=answer["risk"], test=answer["test"],
+        sources={key: {**research["evidence"][key], "excerpt": research["evidence"][key]["excerpt"][:320]}
+                 for key in refs},
+        paperFit={key: answer["paperFit"][key] for key in refs if key in answer["paperFit"]},
+    )
 
 
 def _complete(review):

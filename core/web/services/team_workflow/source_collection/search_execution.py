@@ -2179,9 +2179,21 @@ def _execute_source_collection_query(query: dict[str, Any], *, max_results: int,
     rows = s._normalize_int(max_results, default=s.SOURCE_COLLECTION_SEARCH_EXECUTION_DEFAULT_RESULTS_PER_QUERY, minimum=1, maximum=s.SOURCE_COLLECTION_SEARCH_EXECUTION_MAX_RESULTS_PER_QUERY)
     if provider == s.SOURCE_COLLECTION_SEARCH_PROVIDER_ARXIV:
         return s._execute_arxiv_source_collection_query(query_text, rows=rows, provider=provider, fallback_source_type=str(query.get("sourceType") or ""))
+    published_after = query.get("publishedAfter")
+    if published_after is not None and (
+        not isinstance(published_after, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", published_after)
+    ):
+        return {"provider": provider, "results": [], "error": "Invalid publication date."}
+    if provider == s.SOURCE_COLLECTION_SEARCH_PROVIDER_OPENALEX and published_after:
+        return _execute_openalex_source_collection_query(
+            query_text, rows=rows, provider=provider,
+            fallback_source_type=str(query.get("sourceType") or ""), published_after=published_after,
+        )
     if provider == s.SOURCE_COLLECTION_SEARCH_PROVIDER_OPENALEX:
         return s._execute_openalex_source_collection_query(query_text, rows=rows, provider=provider, fallback_source_type=str(query.get("sourceType") or ""))
     search_url = s._crossref_search_url(query_text, rows=rows)
+    if published_after:
+        search_url += "&" + urllib.parse.urlencode({"filter": f"from-pub-date:{published_after}"})
     # The mailto contact keeps the request in Crossref's polite pool; the
     # reported searchUrl stays free of the contact parameter.
     request_url = _source_collection_url_with_mailto(search_url)
@@ -2249,6 +2261,7 @@ def _execute_openalex_source_collection_query(
     rows: int,
     provider: str,
     fallback_source_type: str,
+    published_after: str | None = None,
 ) -> dict[str, Any]:
     """Run one metadata-only OpenAlex works query on the background thread.
 
@@ -2262,6 +2275,8 @@ def _execute_openalex_source_collection_query(
     """
     s = _service()
     search_url = s._openalex_search_url(query_text, per_page=rows)
+    if published_after:
+        search_url += "&" + urllib.parse.urlencode({"filter": f"from_publication_date:{published_after}"})
     try:
         payload_bytes = _source_collection_rate_limited_http_get(
             search_url,
