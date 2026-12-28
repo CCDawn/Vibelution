@@ -970,6 +970,9 @@ def _reset_bootstrap_state() -> None:
 
 
 def _stub_team_checks_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.web.services.team import kaggle_research
+
+    monkeypatch.setattr(kaggle_research, "team_missing", lambda: False)
     monkeypatch.setattr(team_service, "evolution_system_teams_missing", lambda: False)
     monkeypatch.setattr(team_service, "ai_search_system_team_missing", lambda: False)
     monkeypatch.setattr(team_service, "challenge_cup_research_team_missing", lambda: False)

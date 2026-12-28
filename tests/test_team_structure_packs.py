@@ -328,13 +328,14 @@ def test_system_bootstrap_required_steps_orders_missing_checks(monkeypatch) -> N
         "evolution_system_teams_missing",
         lambda: (_ for _ in ()).throw(AssertionError("retired evolution probe must not run")),
     )
+    monkeypatch.setattr(system_bootstrap.kaggle_research, "team_missing", lambda: calls.append("kaggle") or True)
     monkeypatch.setattr(facade, "ai_search_system_team_missing", lambda: calls.append("ai_search") or False)
     monkeypatch.setattr(facade, "challenge_cup_research_team_missing", lambda: calls.append("challenge") or True)
     monkeypatch.setattr(facade, "knowledge_expansion_team_agents_need_repair", lambda: calls.append("knowledge") or False)
 
     steps = system_bootstrap._system_team_bootstrap_required_steps()
-    assert steps == ["challenge_cup_research_team"]
-    assert calls == ["ai_search", "challenge", "knowledge"]
+    assert steps == ["kaggle_research_team", "challenge_cup_research_team"]
+    assert calls == ["kaggle", "ai_search", "challenge", "knowledge"]
 
 
 def test_system_bootstrap_materializes_challenge_team_without_retired_evolution(
