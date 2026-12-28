@@ -130,3 +130,38 @@ def test_direction_is_grounded_and_independent(monkeypatch):
         assert astra.direction(state, facts, [dict(votes[0], **delta), votes[1]]) == "hold"
     for action in astra.DIRECTIONS:
         assert astra.direction(state, facts, [dict(v, choice=action) for v in votes]) == action
+
+
+@pytest.mark.parametrize("action", ["experiment", "diagnose", "architecture", "search", "stop"])
+def test_direction_governs_next_draft(tmp_path, action):
+    from scripts.research_dawn_return import _directed_draft
+
+    state = dict(mode="auto", active=None, revision=3, guidance="goal")
+    facts = dict(result="seal", item="kb")
+    subject = astra.digest(astra.canonical([dict(revision=3, guidance="goal", facts=facts),
+                                            astra.DIRECTIONS]))
+    handoff = dict(roundId="p", knowledgeId="kb")
+    roles = ["manager", "launcher"]
+    votes = [dict(role=r, model=astra.MODEL, session=r, subject=subject, decision="run",
+                  choice=action, revision=3, review={k: r for k in astra._REVIEW}) for r in roles]
+    data = astra.canonical(dict(votes=votes, facts=facts, action=action))
+    (tmp_path / "next-direction.json").write_bytes(data)
+    ticket = dict(autoLaunch=False, parent="p", result="seal", revision=3,
+                  action=action, options=roles, review=astra.digest(data))
+    path = tmp_path / "next-action.json"
+    path.write_bytes(astra.canonical(ticket))
+
+    def draft(config):
+        return _directed_draft(tmp_path, "example", handoff, "seal", config)
+
+    plan = draft(state)
+    if action == "stop":
+        assert plan is None
+    else:
+        assert all(r in plan["question"] for r in roles)
+        assert set(plan) == {"title", "parent", "knowledge", "question", "falsifier"}
+    assert draft(dict(state, guidance="new goal")) is None
+    for update in [dict(autoLaunch=True), dict(review="bad"), dict(parent="other")]:
+        path.write_bytes(astra.canonical(dict(ticket, **update)))
+        with pytest.raises(ValueError):
+            draft(state)

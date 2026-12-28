@@ -742,6 +742,8 @@ def recorded_proposal(root, team, handoff, state):
         from scripts.research_dawn_astra import verified_ctm
 
         summary = verified_ctm(batch, hashes, exp, handoff)
+        if "scope-direction.json" in read(batch / "result.json", seal)["sources"]:
+            return _directed_draft(batch, label, handoff, seal, state)
         return _planning_draft(label, parent, handoff["knowledgeId"], summary)
     science = root / "reviews" / (label + "-science")
     note_path = science / "verified-result-note.json"
@@ -832,4 +834,32 @@ def _planning_draft(label, parent, knowledge, content):
         + context
         + "」",
         "falsifier": "未增加可区分的新证据、重复原实验或对照无法排除替代解释时，退回改案。",
+    }
+
+def _directed_draft(batch, label, handoff, seal, state):
+    """Turn two independent, current recommendations into a planning-only handoff."""
+    from scripts.research_dawn_astra import direction
+
+    record = read(batch / "next-action.json")
+    require(record["autoLaunch"] is False and record["parent"] == handoff["roundId"]
+            and record["result"] == seal and record["revision"] == state["revision"],
+            "stale direction")
+    review = read(batch / "next-direction.json", record["review"])
+    votes = review["votes"]
+    facts = review["facts"]
+    require(facts["result"] == seal and facts["item"] == handoff["knowledgeId"],
+            "unrelated direction evidence")
+    action = direction(state, facts, votes)
+    if action in ("stop", "hold"):
+        return None
+    steps = [v["review"]["next_step"] for v in votes]
+    require(review["action"] == action == record["action"] and steps == record["options"],
+            "direction changed")
+    kind = {"diagnose": "机制诊断", "experiment": "实验验证",
+            "architecture": "结构调整", "search": "补查资料"}[action]
+    return {
+        "parent": handoff["roundId"], "knowledge": handoff["knowledgeId"],
+        "title": f"Dawn · {label} 后续{kind}",
+        "question": f"双助理建议{kind}。负责人提议「{steps[0]}」。Launcher 提议「{steps[1]}」。",
+        "falsifier": "不能同时满足两份审查中的条件，或无新增证据及可改变的决策，停止执行并重新审查。",
     }
