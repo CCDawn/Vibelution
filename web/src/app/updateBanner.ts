@@ -17,13 +17,24 @@ export function isUpdateBannerVerdict(verdict: CodeFreshnessVerdict | undefined 
   return verdict === "backend_behind" || verdict === "backend_and_frontend_behind" || verdict === "frontend_behind";
 }
 
+// Older desktop hosts set both update flags when a development build has
+// no provenance. Preserve independently confirmed source or build changes.
+export function isLauncherIdentityMissing(freshness: LauncherFreshness | null | undefined): boolean {
+  const reason = freshness?.shellReason;
+  return reason === "missing_provenance" || reason === "missing_binary" || reason === "missing_bundle" || reason === "missing_package";
+}
+
 export function isLauncherUpdateAvailable(freshness: LauncherFreshness | undefined | null): boolean {
+  if (freshness && isLauncherIdentityMissing(freshness)) {
+    return freshness.current === false || Boolean(freshness.runningBuild?.id && freshness.availableBuild?.id
+      && freshness.runningBuild.id !== freshness.availableBuild.id);
+  }
   return Boolean(freshness && (freshness.current === false || freshness.shellStale || freshness.updateAvailable));
 }
 
 /** Only a complete native read can supersede a failed attempt. */
 export function isLauncherBuildCurrent(freshness: LauncherFreshness | undefined): boolean {
-  return freshness?.current === true && freshness.availableBuildState === "ready"
+  return freshness?.current === true && !isLauncherIdentityMissing(freshness) && freshness.availableBuildState === "ready"
     && Boolean(freshness.runningBuild?.id && freshness.runningBuild.id === freshness.availableBuild?.id)
     && !isLauncherUpdateAvailable(freshness) && !freshness.refreshError && !freshness.updateInProgress;
 }
@@ -34,7 +45,7 @@ export function isLauncherBuildCurrent(freshness: LauncherFreshness | undefined)
  * the built frontend can be applied by the much shorter workbench restart.
  */
 export function updateRestartTarget(freshness: LauncherFreshness | undefined | null): "shell" | "workbench" | "unknown" {
-  if (!freshness) return "unknown";
+  if (!freshness || (isLauncherIdentityMissing(freshness) && !isLauncherUpdateAvailable(freshness))) return "unknown";
   if (freshness.shellStale === true) return "shell";
   const runningCommit = String(freshness.runningBuild?.sourceCommit ?? "").trim();
   const headCommit = String(freshness.diskHeadCommit ?? freshness.headCommit ?? "").trim();

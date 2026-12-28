@@ -318,7 +318,7 @@ function Get-WorkbenchNativeWindows {
         $titleBuilder = [System.Text.StringBuilder]::new($textLength + 1)
         $null = [Vibelution.DesktopCanary.NativeWindowApi]::GetWindowText($Handle, $titleBuilder, $titleBuilder.Capacity)
         $windowTitle = $titleBuilder.ToString()
-        if ($windowTitle -eq $workbenchWindowTitle -or $windowTitle -eq "Vibelution 工作台" -or $windowTitle.EndsWith($workbenchWindowTitleSuffix)) {
+        if ($windowTitle -eq $workbenchWindowTitle -or $windowTitle -in @("Vibelution 工作台", "Vibelution 开发工作台", "Vibelution 测试工作台") -or $windowTitle.EndsWith($workbenchWindowTitleSuffix)) {
             $matches.Add([pscustomobject]@{
                 Handle = $Handle
                 ProcessId = [int]$processId

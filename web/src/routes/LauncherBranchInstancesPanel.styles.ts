@@ -20,7 +20,7 @@ const styles = {
   mobileMeta: "flex min-w-0 max-w-full flex-wrap items-center text-vui-sm gap-x-3 gap-y-1",
   mobileMetaItem: "min-w-0 max-w-full",
   mobileGitStatus: "min-w-0 max-w-full [&>span]:min-w-0 [&>span]:max-w-full [&>span]:flex-wrap",
-  mobileActions: "ml-auto flex min-w-0 max-w-full flex-col gap-1",
+  mobileActions: "flex w-full min-w-0 max-w-full flex-col gap-1",
   listFooter: "flex shrink-0 justify-between border-t border-vui-border-subtle px-6 py-3 text-vui-xs text-vui-fg-tertiary",
   runtimeRunning: "text-[var(--state-success)]",
   runtimeFailed: "text-[var(--state-error)]",

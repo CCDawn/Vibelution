@@ -29,6 +29,13 @@ import {
 } from "./updateBanner";
 
 describe("resolveUpdateRestartTarget", () => {
+  it("ignores legacy update flags for an unidentified desktop without hiding confirmed differences", () => {
+    const read = { current: null, label: "", shellStale: true, updateAvailable: true, runningBuild: null,
+      shellReason: "missing_provenance", availableBuildState: "not_built" as const };
+    expect(isLauncherUpdateAvailable(read)).toBe(false);
+    expect(updateRestartTarget(read)).toBe("unknown");
+    expect(isLauncherUpdateAvailable({ ...read, shellReason: "provenance_mismatch" })).toBe(true);
+  });
   it("waits for a fresh version before choosing the restart target", async () => {
     let resolve!: (value: { current: boolean; label: string }) => void;
     const readFreshness = vi.fn(() => new Promise<{ current: boolean; label: string }>((done) => { resolve = done; }));

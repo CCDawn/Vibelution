@@ -243,12 +243,12 @@ def test_list_branch_instances_covers_worktrees_and_local_refs(tmp_path):
     assert by_id["main"]["kind"] == "main"
     assert by_id["main"]["current"] is True
     assert by_id["main"]["shortName"] == "main"
-    assert by_id["main"]["workbenchTitle"] == "Vibelution 工作台 · main"
+    assert by_id["main"]["workbenchTitle"] == "Vibelution 工作台"
     assert by_id["main"]["launcherTitle"] == "Vibelution 启动管理"
     assert by_id["worktree:feat-task"]["shortName"] == "branch+codex/feat-task"
-    assert by_id["worktree:feat-task"]["workbenchTitle"] == "Vibelution 测试工作台 · codex/feat-task"
+    assert by_id["worktree:feat-task"]["workbenchTitle"] == "Vibelution 测试工作台"
     assert payload["currentShortName"] == "main"
-    assert payload["currentWorkbenchTitle"] == "Vibelution 工作台 · main"
+    assert payload["currentWorkbenchTitle"] == "Vibelution 工作台"
     assert by_id["worktree:feat-task"]["legacy"] is False
     assert by_id["worktree:feat-task"]["alive"] is False
     assert by_id["worktree:feat-task"]["observedState"] == "idle"
@@ -302,6 +302,28 @@ def test_pool_external_nested_worktrees_get_distinct_ids(tmp_path):
     assert nav["shortName"] == "branch+codex/nav-preview"
 
 
+def test_window_titles_follow_environment_without_changing_checkout_identity(tmp_path):
+    project = _init_repo(tmp_path / "Vibelution-dev")
+    short = _git(project, "rev-parse", "--short=9", "HEAD")
+    release = tmp_path / "releases" / f"vibe-{short}"
+    task = project / ".worktrees" / "sample"
+    _git(project, "worktree", "add", "--detach", str(release))
+    _git(project, "worktree", "add", "-b", release.name, str(task))
+
+    inventory = list_branch_instances(project)
+    for root, expected in (
+        (project, "Vibelution 开发工作台"),
+        (release, "Vibelution 工作台"),
+        (task, "Vibelution 测试工作台"),
+    ):
+        row = next(item for item in inventory["items"] if item["path"] == str(root))
+        identity = workspace.current_branch_instance_identity(root)
+        assert row["workbenchTitle"] == identity["currentWorkbenchTitle"] == expected
+        assert row["id"] == identity["currentId"]
+        assert row["shortName"] == identity["currentShortName"]
+        assert identity["currentLauncherTitle"] == "Vibelution 启动管理"
+
+
 def test_pool_external_detached_checkout_short_name_stays_leaf(tmp_path):
     project = _init_repo(tmp_path / "OtherApp")
     external = tmp_path / "codex-wt" / "spike-detached" / "Vibelution"
@@ -322,7 +344,7 @@ def test_pool_external_detached_checkout_short_name_stays_leaf(tmp_path):
     assert "/" not in short_name
     assert ":" not in short_name
     assert "\\" not in short_name
-    assert detached["workbenchTitle"] == "Vibelution 测试工作台 · Vibelution"
+    assert detached["workbenchTitle"] == "Vibelution 测试工作台"
     assert detached["launcherTitle"] == "Vibelution 启动管理"
 
 

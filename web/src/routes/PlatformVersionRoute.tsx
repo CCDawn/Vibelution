@@ -52,7 +52,7 @@ const COPY = {
     fileDiffersRunning: "与运行版本不一致",
     fileRunningUnknown: "运行版本未知，无法比较",
     fileUnreported: "未报告",
-    versionExplainer: "运行版本取自上次启动时的版本文件。工作台记录版本随变更记录更新。",
+    versionExplainer: "运行版本取自工作台启动时的版本文件。变更记录单独编号，见下方详情。",
     build: "记录序号",
     runningBuild: "运行中的前端构建",
     buildUnavailable: "暂时无法读取",
@@ -97,7 +97,7 @@ const COPY = {
     fileDiffersRunning: "differs from running version",
     fileRunningUnknown: "running version unknown; comparison unavailable",
     fileUnreported: "not reported",
-    versionExplainer: "The running version comes from the version file at startup. The workbench record follows the change history.",
+    versionExplainer: "The running version is read at startup. See details for the separate change history number.",
     build: "Record number",
     runningBuild: "Running frontend build",
     buildUnavailable: "temporarily unavailable",
@@ -285,12 +285,6 @@ export function PlatformVersionRoute() {
             data-running-state={runningVersionState}
             data-running-version={runningVersion}
           />
-          <VMetricChip
-            label={copy.recorded}
-            value={recordedVersionValue}
-            data-version-kind="workbench-record-version"
-            data-record-version={recordedVersion}
-          />
           {runningBuildState === "reported" && !serving.warning ? <VStatusChip tone="neutral">
             {lang === "zh" ? "前端已就绪" : "Frontend ready"}
           </VStatusChip> : null}
@@ -328,6 +322,12 @@ export function PlatformVersionRoute() {
         <details data-version-details>
           <summary className={styles.disclosureSummary}>{lang === "zh" ? "版本记录详情" : "Version record details"}</summary>
           <VDenseToolbar ariaLabel={copy.recorded}>
+            <VMetricChip
+              label={copy.recorded}
+              value={recordedVersionValue}
+              data-version-kind="workbench-record-version"
+              data-record-version={recordedVersion}
+            />
             <VMetricChip label={copy.build} value={data ? `#${data.build}` : "—"} />
             <VMetricChip
               label={copy.patchProgress}

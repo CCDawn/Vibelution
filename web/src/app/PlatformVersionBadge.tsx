@@ -180,12 +180,13 @@ export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: P
               : "后端未报告当前运行版本。"}
           </span>
         ) : null}
-        {hasVersion ? <>
-          <span data-version-kind="workbench-record-version" data-record-version={version}>
+        {hasVersion ? <details>
+          <summary className="cursor-pointer">{en ? "Change history details" : "变更记录详情"}</summary>
+          <span className="block" data-version-kind="workbench-record-version" data-record-version={version}>
             {en ? "Workbench recorded version" : "工作台记录版本"} · {formatVersion(version)}
           </span>
           <span>{en ? "Record number" : "记录序号"} {build} · {en ? "Patch progress" : "小版本进度"} {patch}/{perMinor}</span>
-        </> : (
+        </details> : (
           <span data-version-notice={snapshotStale ? "unavailable" : "loading"}>
             {snapshotStale ? staleNotice : (en ? "Reading the version record…" : "正在读取版本记录…")}
           </span>

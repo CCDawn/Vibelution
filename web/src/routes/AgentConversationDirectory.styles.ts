@@ -20,7 +20,7 @@ const styles = {
   agentRow:
     "agentRow !grid !h-auto !min-h-[52px] !w-full min-w-0 max-w-full " +
     "grid-cols-[36px_minmax(0,1fr)_auto] !items-stretch !justify-items-stretch !justify-start " +
-    "gap-x-[9px] gap-y-1 rounded-[8px] !border-0 [border:0] !bg-transparent px-2 !py-1.5 " +
+    "gap-x-[9px] gap-y-1 rounded-[var(--vui-radius-panel-soft)] !border-0 [border:0] !bg-transparent px-2 !py-1.5 " +
     "text-left !font-normal shadow-none transition-[background-color] hover:!border-transparent hover:!bg-vui-surface-card " +
     "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color-mix(in_srgb,var(--accent-cool)_38%,transparent)]",
   agentRowActive:

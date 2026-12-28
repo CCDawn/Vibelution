@@ -757,7 +757,7 @@ describe("AppShell layout contract", () => {
     expect(bannerRegion).toContain("isDisabled={updateBannerRestartDisabled}");
     expect(bannerRegion).toContain("{updateBannerRestartNotice}");
     expect(bannerRegion).toContain("title={updateBannerRestartNotice || updateBannerRestartActionLabel}");
-    expect(shellSource).toContain("activeWorkRestartNotice = (activeWorkIndicator?.items.length ?? 0) > 0");
+    expect(shellSource).toContain("activeWorkRestartNotice = activeWorkLabels");
     expect(shellSource).toContain("updateBannerRestartNotice = updatePreparationActive");
     // Background preparation stays non-blocking and owns the banner state.
     expect(shellSource).toContain("const updatePreparationActive = restartPhase === \"preparing\"");
@@ -767,9 +767,9 @@ describe("AppShell layout contract", () => {
     expect(shellSource).toContain("const updateBannerVisible = updatePreparationActive");
     expect(shellSource).toContain("(reloadActionActive && !reloadNoticeDismissed)");
     expect(shellSource).toContain("(legacyBannerChannelActive || switchRejectedRestartDemand)");
-    // The initial restart overlay explains interruption using task labels only.
+    // The initial restart overlay explains interruption using task labels and any research warning.
     expect(shellSource).toContain("restartActiveWorkNoticeMessage(lang, activeWorkLabels)");
-    expect(shellSource).toContain("const activeWorkLabels = [...new Set(activeWorkIndicator?.items.map((item) => item.label)");
+    expect(shellSource).toContain("const activeWorkLabels = [...new Set([...(activeWorkIndicator?.items.map((item) => item.label) ?? []), researchWarning].filter(Boolean))]");
     const restartWaitEffect = shellSource.slice(
       shellSource.indexOf('if (!restartRequested || !workbench)'),
       shellSource.indexOf("useEffect(() => clearRestartCompletionDismissTimer"),

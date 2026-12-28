@@ -402,6 +402,19 @@ def test_desktop_shell_panel_not_stale_when_owner_differs(tmp_path: Path, monkey
     assert panel["action"] == "none"
 
 
+@pytest.mark.parametrize("reason", ["missing_provenance", "missing_bundle"])
+def test_unknown_desktop_build_neither_prompts_nor_claims_current(tmp_path, monkeypatch, reason):
+    electron_bin = tmp_path / "electron.exe"
+    electron_bin.touch()
+    _patch_unpackaged_shell(monkeypatch, stale=True, reason=reason, electron_bin=electron_bin)
+
+    panel = code_freshness.resolve_desktop_shell_freshness(project_root=tmp_path)
+
+    assert panel["unpackaged"]["rawStale"] is True
+    assert not panel["current"] and not panel["stale"]
+    assert panel["action"] == "none"
+
+
 def test_desktop_shell_panel_missing_binary_never_prompts(tmp_path: Path, monkeypatch) -> None:
     electron_bin = tmp_path / "electron.exe"
     _patch_unpackaged_shell(

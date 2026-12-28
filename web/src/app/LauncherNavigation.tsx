@@ -44,7 +44,7 @@ export function launcherUpdatesLinkState(location: { pathname: string; search?: 
   return path ? { [LAUNCHER_UPDATES_RETURN_STATE_KEY]: path } : undefined;
 }
 
-export function LauncherNavigation({ lang, onNavigate, taskContent, updateAvailable = false, updateFailed = false, updateInProgress = false }: { lang:"zh"|"en"; items:LauncherBranchInstance[]; onNavigate?:()=>void; taskContent?:ReactNode; updateAvailable?:boolean; updateFailed?:boolean; updateInProgress?:boolean }) {
+export function LauncherNavigation({ lang, onNavigate, taskContent, updateAvailable = false, needsBuild = false, updateFailed = false, updateInProgress = false }: { lang:"zh"|"en"; items:LauncherBranchInstance[]; onNavigate?:()=>void; taskContent?:ReactNode; updateAvailable?:boolean; needsBuild?:boolean; updateFailed?:boolean; updateInProgress?:boolean }) {
   const location = useLocation();
   const navigate = useNavigate();
   const pathname = location.pathname.replace(/\/+$/, "");
@@ -57,7 +57,8 @@ export function LauncherNavigation({ lang, onNavigate, taskContent, updateAvaila
   const desktopBridge = hasLauncherIpcBridge();
   const showUpdateEntry = desktopBridge && (updateAvailable || updateFailed || updateInProgress);
   const updateBadgeLabel = updateFailed ? (lang === "zh" ? "失败" : "Failed")
-    : updateInProgress ? (lang === "zh" ? "进行中" : "In progress") : (lang === "zh" ? "有新版" : "New");
+    : updateInProgress ? (lang === "zh" ? "进行中" : "In progress")
+      : needsBuild ? (lang === "zh" ? "待构建" : "Build needed") : (lang === "zh" ? "有新版" : "New");
   const selected = pathname.endsWith("/model-connection") ? "model-connection" : pathname.endsWith("/updates") ? "updates" : pathname.endsWith("/tools") ? view === "maintenance" ? "maintenance" : "diagnostics" : view === "settings" ? "settings" : "branches";
   const visibleSettingsEntries = desktopBridge ? settingsEntries : settingsEntries.filter(entry => entry.id !== "updates");
   const settingsSelected = !assistant && selected !== "branches" && (selected !== "updates" || (desktopBridge && !showUpdateEntry));

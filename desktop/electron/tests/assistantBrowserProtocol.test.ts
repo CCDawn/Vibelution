@@ -8,7 +8,7 @@ const state = { pages: [{ id: pageId, url: "https://example.com/", title: "Examp
 const row = { deliveryId, action: "browser_interact", pageId, snapshotId, elementRef: "1", url: "https://example.com/path?q=one#section", elementName: "Save", operation: "click" } as const;
 const claim = (r: unknown) => parseMainControlClaim({ schemaVersion: 1, request: r });
 function setup() {
-  const browser = { getState: vi.fn((): BrowserState => state), previewInteraction: vi.fn(async () => ({ pageId, snapshotId, elementRef: "1", url: row.url, title: "Example", name: "Save", role: "button" })),
+  const browser = { agentProfileId: vi.fn(() => "global"), getOperatorState: vi.fn(() => state), getState: vi.fn((): BrowserState => state), previewInteraction: vi.fn(async () => ({ pageId, snapshotId, elementRef: "1", url: row.url, title: "Example", name: "Save", role: "button" })),
     click: vi.fn(async () => {}), fill: vi.fn(async () => {}), open: vi.fn(async () => state), ensure: vi.fn(async () => state), select: vi.fn(() => state), back: vi.fn(async () => {}), forward: vi.fn(async () => {}), reload: vi.fn(async () => {}), snapshot: vi.fn(async () => ({ pageId, snapshotId, url: row.url, title: "Example", untrusted: true, text: "visible", elements: [] })), setBounds: vi.fn(), requestTakeover: vi.fn(async () => state) };
   const ensureWorkspace = vi.fn(async () => {});
   const control = createBrowserMainControl({ browser: () => browser as unknown as AssistantBrowser, ensureWorkspace });
@@ -143,6 +143,22 @@ describe("private browser protocol", () => {
     expect(await invokeOperatorBrowser(f.browser as unknown as AssistantBrowser, { operation: "bounds", bounds: null })).toEqual(state);
     expect(f.browser.setBounds).toHaveBeenCalledWith(null);
     await expect(invokeOperatorBrowser(f.browser as unknown as AssistantBrowser, { operation: "bounds", bounds: { x: 0, y: 0, width: -1, height: 1 } })).rejects.toThrow();
+  });
+  it("strictly validates the operator-only profile commands", () => {
+    const commands = [
+      { operation: "createProfile", kind: "account", label: "Personal 🚀" },
+      { operation: "switchProfile", profileId: "global" },
+      { operation: "clearProfile", profileId: "global" },
+      { operation: "allowAgent", profileId: "global", allowed: false },
+    ];
+    for (const command of commands) {
+      expect(parseOperatorBrowserCommand(command)).toEqual(command);
+      expect(() => parseOperatorBrowserCommand({ ...command, source: "assistant" })).toThrow("BROWSER_SOURCE_INVALID");
+      expect(() => claim({ ...command, deliveryId, action: command.operation })).toThrow("ASSISTANT_MAIN_CONTROL_INVALID");
+    }
+    expect(() => parseOperatorBrowserCommand({ ...commands[0], label: "\ud800" })).toThrow("BROWSER_SOURCE_INVALID");
+    expect(() => parseOperatorBrowserCommand({ ...commands[0], kind: "global" })).toThrow("BROWSER_SOURCE_INVALID");
+    expect(() => parseOperatorBrowserCommand({ ...commands[2], profileId: "../global" })).toThrow("BROWSER_SOURCE_INVALID");
   });
   it("retains the existing non-browser transport contract", () => {
     const old = { deliveryId, action: "launcher_theme_set", operation: "set", theme: "dark" };

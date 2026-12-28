@@ -105,6 +105,38 @@ describe("shared Launcher update topbar", () => {
     expect(host.textContent).toContain("本次未重启");
   });
 
+  it("keeps a still-unknown task recheck inside the dialog with a working cancel action", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "unknown" });
+    await mount();
+    await click("更新并重启");
+    await click("重新检测任务");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("仍有任务状态无法确认");
+    await click("取消");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("keeps cancellation available if the task recheck fails", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "unknown" });
+    await mount();
+    await click("更新并重启");
+    api.getLauncherFreshness.mockRejectedValue(new Error("offline"));
+    await click("重新检测任务");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("检测失败");
+    expect(button("仍要重启").disabled).toBe(true);
+    await click("取消");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("does not offer to restart a desktop with missing build metadata", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, current: null, runningBuild: null, availableBuild: null,
+      shellReason: "missing_provenance", shellStale: true, availableBuildState: "not_built" });
+    await mount();
+    expect(host.textContent).toContain("无法确认版本");
+    expect(host.textContent).not.toMatch(/更新并重启|发现更新|已是最新/);
+    expect(button("重新检测")).toBeTruthy();
+  });
+
   it("lets users recheck unknown tasks from confirmation without requesting a restart", async () => {
     api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "unknown" });
     await mount();
@@ -140,6 +172,24 @@ describe("shared Launcher update topbar", () => {
     expect(details.open).toBe(false);
     expect(details.textContent).toContain("对话 7 · 正式运行 1 · 类型未确认 2");
     expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("explains a platform limitation without inferring idle or weakening confirmation", async () => {
+    vi.stubGlobal("vibelutionLauncherAssistant", { hostSupported: false });
+    try {
+      api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "unknown",
+        activeWorkScopes: { workbench: 0, branches: 0, assistant: null } });
+      await mount();
+      await click("更新并重启");
+      const message = document.querySelector('[role="dialog"]')?.textContent;
+      expect(message).toContain("个人助理 仅支持 Windows");
+      expect(message).toContain("仍要重启");
+      expect(message).not.toContain("当前空闲");
+      await click("取消");
+      expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("distinguishes a busy assistant from exact task counts", async () => {
@@ -207,7 +257,7 @@ describe("shared Launcher update topbar", () => {
   it("shows not-built honestly while keeping the existing prepare-and-restart action", async () => {
     api.getLauncherFreshness.mockResolvedValue({ ...available, availableBuild: null, availableBuildState: "not_built" });
     await mount();
-    expect(host.textContent).toContain("有更新，待构建");
+    expect(host.textContent).toContain("需要构建桌面应用");
     expect(host.textContent).not.toContain("bbbbbbbbbbbb");
     expect(host.textContent).not.toContain("misleading-commit");
     expect(button("更新并重启")).toBeTruthy();

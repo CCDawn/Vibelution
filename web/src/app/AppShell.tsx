@@ -1427,8 +1427,8 @@ export function AppShell() {
     if (pathname.startsWith("/logs")) return t("navLogs");
     if (pathname.startsWith("/git")) return t("navGit");
     if (pathname.startsWith("/aux")) return auxCenterLabel;
-    return t("appTitle");
-  }, [auxCenterLabel, lang, location.pathname, t]);
+    return workbenchWindowTitle;
+  }, [auxCenterLabel, lang, location.pathname, t, workbenchWindowTitle]);
   const handleReturnNavigation = useCallback(() => {
     if (!returnNavigationTarget) {
       return;

@@ -8,7 +8,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+import { fetchSessionDetail, isFetchAbortError, listSessions } from "../../api/chat";
+import { BACKEND_HEALTH_TIMEOUT_MS, resetControlTokenForTests } from "../../api/client";
+import { consumeGuardedEventStream } from "./guardedEventStream";
 
 import { planAppliedAssistantDeltaDrain } from "../chatStreamApplyController";
 import { routeSessionStreamEvent } from "../chatSessionStreamProtocol";
@@ -428,41 +432,57 @@ const liveWorkbenchBase = process.env.VIBELUTION_WORKBENCH_BASE?.trim();
 
 describe("chat hand-test substitute: optional live runtime probe", () => {
   it.skipIf(!liveWorkbenchBase)("probes health/sessions/chat/sse when explicitly enabled", async () => {
-    const base = liveWorkbenchBase!;
-    const health = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(2500) });
-    expect(health.ok).toBe(true);
-    const healthJson = await health.json() as { status?: string };
-    expect(healthJson.status).toBe("ok");
-
-    const sessionsRes = await fetch(`${base}/api/sessions`, { signal: AbortSignal.timeout(5000) });
-    expect(sessionsRes.ok).toBe(true);
-    const sessions = await sessionsRes.json() as Array<{ id?: string }> | { items?: Array<{ id?: string }> };
-    const list = Array.isArray(sessions) ? sessions : (sessions.items ?? []);
-    expect(list.length).toBeGreaterThan(0);
-    const sessionId = String(list[0]?.id || "");
-    expect(sessionId).toBeTruthy();
-
-    const detailRes = await fetch(`${base}/api/sessions/${encodeURIComponent(sessionId)}`, {
-      signal: AbortSignal.timeout(8000),
-    });
-    expect(detailRes.ok).toBe(true);
-
-    const chatRes = await fetch(`${base}/chat`, { signal: AbortSignal.timeout(5000) });
-    expect(chatRes.ok).toBe(true);
-
-    const sseRes = await fetch(
-      `${base}/api/sessions/${encodeURIComponent(sessionId)}/events?initial=light`,
-      { signal: AbortSignal.timeout(3000) },
-    );
-    expect(sseRes.ok).toBe(true);
-    const reader = sseRes.body?.getReader();
-    expect(reader).toBeTruthy();
-    if (!reader) {
-      return;
+    // Supply Node's missing base URL only. The workbench client owns authorization
+    // and the stream reader handles partial frames and connection cleanup.
+    const base = new URL(liveWorkbenchBase!);
+    if (!["http:", "https:"].includes(base.protocol) || base.username || base.password) {
+      throw new Error("Expected an HTTP(S) workbench URL without credentials");
     }
-    const { value } = await reader.read();
-    reader.cancel().catch(() => undefined);
-    const text = value ? new TextDecoder().decode(value) : "";
-    expect(text).toContain("session_initial");
+    const networkFetch = globalThis.fetch;
+    const deadline = AbortSignal.timeout(18_000);
+    resetControlTokenForTests();
+    vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+      const url = new URL(path, base);
+      if (url.origin !== base.origin) throw new Error("Unexpected workbench origin");
+      const signal = init?.signal ? AbortSignal.any([deadline, init.signal]) : deadline;
+      return networkFetch(url, { ...init, signal, redirect: "error" });
+    });
+    try {
+      const health = await fetch("/api/health", { signal: AbortSignal.timeout(BACKEND_HEALTH_TIMEOUT_MS) });
+      expect(health.ok).toBe(true);
+      expect((await health.json()).status).toBe("ok");
+
+      const [session] = await listSessions();
+      expect(session?.id).toBeTruthy();
+      const detail = await fetchSessionDetail(session.id, {
+        transcriptScope: "none",
+        includeSecondary: false,
+        signal: AbortSignal.timeout(8000),
+      });
+      expect(detail.id).toBe(session.id);
+
+      const chat = await fetch("/chat", { signal: AbortSignal.timeout(5000) });
+      expect(chat.ok).toBe(true);
+      expect(await chat.text()).toContain('id="root"');
+
+      const done = new AbortController();
+      try {
+        await consumeGuardedEventStream({
+          url: `/api/sessions/${encodeURIComponent(session.id)}/events?initial=light`,
+          signal: AbortSignal.any([done.signal, AbortSignal.timeout(5000)]),
+          onFrame: ({ event, data }) => {
+            if (event !== "session_initial") return;
+            expect(JSON.parse(data).sessionId).toBe(session.id);
+            done.abort();
+          },
+        });
+      } catch (error) {
+        if (!done.signal.aborted || !isFetchAbortError(error)) throw error;
+      }
+      expect(done.signal.aborted, "No session_initial frame received").toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      resetControlTokenForTests();
+    }
   }, 20_000);
 });

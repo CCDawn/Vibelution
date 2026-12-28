@@ -1,3 +1,4 @@
+import { workbenchDisplayTitle } from "../app/instanceWindowTitle";
 import { CLIENT_START_BLOCK_REFRESH_REQUIRED, type LauncherBranchInstance } from "../api/launcher";
 
 export const BRANCH_INSTANCE_PAGE_SIZE = 8;
@@ -824,7 +825,7 @@ export function formatFrontendStatus(item: LauncherBranchInstance, isZh: boolean
 }
 
 export function formatWorkbenchStatus(item: LauncherBranchInstance, isZh: boolean): string {
-  const title = String(item.runtime.window.title || item.workbenchTitle || `${item.shortName || item.branch || item.id}${isZh ? " 台" : " Workbench"}`);
+  const title = workbenchDisplayTitle(item, item.runtime.window.title);
   return `${title} · ${instanceWindowOpen(item) ? (isZh ? "已打开" : "Open") : (isZh ? "未打开" : "Closed")}`;
 }
 

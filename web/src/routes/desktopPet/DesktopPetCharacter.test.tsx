@@ -12,6 +12,8 @@ let root: Root, host: HTMLDivElement;
 let resolve: (module: Live2dModule) => void;
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  // Keep the real src attribute, but use an inert child window for message tests.
+  vi.spyOn(HTMLIFrameElement.prototype, "src", "get").mockReturnValue("about:blank");
   mock.lang = "zh";
   vi.clearAllMocks();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
@@ -20,7 +22,7 @@ beforeEach(() => {
     report("ready"); return { setState: mock.setState, dispose: mock.dispose };
   });
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
+afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 async function render(state: PetAnimationState = "idle") {
   await act(async () => root.render(<DesktopPetCharacter characterId="xiaoluo" name="小洛" tone="idle" animationState={state} />));
 }
@@ -96,4 +98,66 @@ describe("Live2D desktop pet", () => {
     await render();
     expect(host.querySelector("span[title]")?.getAttribute("title")).toContain("Xiao Luo model");
   });
+});
+
+it("replaces only the failed whale frame, ignores stale messages and bounds retries", async () => {
+  const whale = (state: PetAnimationState) => act(async () => root.render(
+    <DesktopPetCharacter characterId="dafeiyu" classicWhale name="大肥鲸" tone="idle" animationState={state} />,
+  ));
+  const message = async (source: Window, type: string) => {
+    await act(async () => { window.dispatchEvent(new MessageEvent("message", { source, data: { type } })); });
+  };
+  vi.useFakeTimers();
+  try {
+    await whale("idle");
+    const first = host.querySelector("iframe")!.contentWindow!;
+    vi.spyOn(first, "postMessage").mockImplementation(() => {});
+    await message(first, "dafeiyu-rig-ready");
+    await message(first, "dafeiyu-rig-error");
+    expect(host.querySelector('[data-character="plush-whale"]')).toBeTruthy();
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    const second = host.querySelector("iframe")!.contentWindow!;
+    expect(second).not.toBe(first);
+    await message(first, "dafeiyu-rig-ready");
+    expect(host.querySelector('[data-renderer-status="loading"]')).toBeTruthy();
+    const post = vi.spyOn(second, "postMessage").mockImplementation(() => {});
+    await whale("thinking");
+    await message(second, "dafeiyu-rig-ready");
+    expect(post).toHaveBeenCalledWith({ type: "dafeiyu-state", state: "thinking" }, window.location.origin);
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "dafeiyu-motion-preference" }), window.location.origin);
+    await message(second, "dafeiyu-rig-error");
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(host.querySelector("iframe")).toBeNull();
+    expect(host.querySelector('[data-character="plush-whale"]')).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("waits for the window to be shown before timing out or rebuilding a silent rig", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(
+      <DesktopPetCharacter characterId="dafeiyu" classicWhale name="大肥鲸" tone="idle" animationState="idle" />,
+    ));
+    const original = host.querySelector("iframe");
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(host.querySelector("iframe")).toBe(original);
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
+    expect(host.querySelector('[data-character="plush-whale"]')).toBeTruthy();
+    hidden.mockReturnValue(true);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(host.querySelector("iframe")).toBeNull();
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(host.querySelector("iframe")).toBeTruthy();
+    expect(host.querySelector("iframe")).not.toBe(original);
+  } finally {
+    vi.useRealTimers();
+  }
 });

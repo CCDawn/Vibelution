@@ -149,6 +149,15 @@ describe("Assistant host restart bridge", () => {
     await expect(restartAssistantHost("config_apply")).resolves.toBeNull();
   });
 
+  it("does not invoke an unsupported assistant host after saving or on request", async () => {
+    const invoke = vi.fn();
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke, hostSupported: false });
+    expect(hasAssistantHostRestartBridge()).toBe(false);
+    await expect(restartAssistantHost("config_apply")).resolves.toBeNull();
+    await expect(restartAssistantHost("user_request")).resolves.toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("maps a ready restart to restarted and forwards the bounded reason", async () => {
     const invoke = vi.fn().mockResolvedValue({ restarted: true, state: "ready" });
     vi.stubGlobal("vibelutionLauncherAssistant", { invoke });

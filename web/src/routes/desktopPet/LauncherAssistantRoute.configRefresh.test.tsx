@@ -89,7 +89,9 @@ function finishSettingsTurn() {
 
 describe("Launcher config refresh through real query cycles", () => {
   it("opens the native conversation inside Launcher without floating-window actions", async () => {
+    const previous = document.title;
     await renderAssistant();
+    expect(document.title).toBe(previous);
     expect(calls("openLauncher")).toBe(0);
     expect(calls("setExpanded")).toBe(0);
     expect(calls("send")).toBe(0);

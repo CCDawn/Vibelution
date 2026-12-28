@@ -1192,14 +1192,14 @@ export function LauncherToolsRoute() {
         maintenancePanelTitle: "项目维护",
         maintenanceEmptyItems: "无须清理",
         maintenanceOwnerLauncher: "启动器管理",
-        maintenanceHint: "清理与恢复初始化由 Launcher 生成计划、校验档位和 planHash，有进行中的任务时不会执行；默认保留用户会话和 Agent/Team 结构。",
+        maintenanceHint: "先预览清理范围，再确认执行。默认保留会话、智能体和团队。有进行中的任务时不会执行。",
         maintenanceProfile: "维护档位",
         maintenanceCleanStart: "干净启动",
         maintenanceFactoryRuntime: "恢复初始化",
         maintenanceCustom: "自选",
         maintenancePreview: "生成预览",
         maintenanceApply: "确认执行",
-        maintenancePlanReady: "维护计划已就绪",
+        maintenancePlanReady: "预览已生成，尚未执行",
         maintenancePlanEmpty: "当前计划没有可执行目标。",
         maintenancePlanMissingForProfile: "当前档位尚未生成预览，请先生成预览。",
         maintenancePlanProfileMismatch: "当前档位与预览计划不一致，请重新生成预览。",
@@ -1228,7 +1228,7 @@ export function LauncherToolsRoute() {
         cleanupTargets: "目标",
         cleanupEstimated: "预计释放",
         cleanupSkipped: "跳过",
-        cleanupRequiresConfirm: "确认执行当前开发者清理计划？执行前会再次校验 planId、planHash、目标白名单和开发者模式状态。",
+        cleanupRequiresConfirm: "确认执行当前开发者清理计划？执行前会再次核对预览、允许清理的范围和开发者模式状态。",
         cleanupDisabledOff: "沙盒关闭时不能生成或执行开发期清理计划",
         cleanupApplied: "清理计划已执行",
         technicalDetailAvailable: "技术详情已保留在悬停提示和高级诊断里。",
@@ -1479,14 +1479,14 @@ export function LauncherToolsRoute() {
         maintenancePanelTitle: "Project maintenance",
         maintenanceEmptyItems: "Nothing to clean",
         maintenanceOwnerLauncher: "Managed by Launcher",
-        maintenanceHint: "Cleanup and restore initialization are planned by Launcher, validated with profile and planHash, and do not run while a task is in progress. The default keeps user sessions and Agent/Team structure.",
+        maintenanceHint: "Review the cleanup scope before confirming. Sessions, agents and teams are kept by default. Cleanup waits until all tasks finish.",
         maintenanceProfile: "Maintenance profile",
         maintenanceCleanStart: "Clean start",
         maintenanceFactoryRuntime: "Restore initialization",
         maintenanceCustom: "Custom",
         maintenancePreview: "Preview",
         maintenanceApply: "Apply",
-        maintenancePlanReady: "Maintenance plan ready",
+        maintenancePlanReady: "Preview ready. No changes made.",
         maintenancePlanEmpty: "This profile has no executable targets.",
         maintenancePlanMissingForProfile: "Generate a preview for the selected profile first.",
         maintenancePlanProfileMismatch: "The selected profile does not match this preview plan. Generate a new preview.",
@@ -1515,7 +1515,7 @@ export function LauncherToolsRoute() {
         cleanupTargets: "targets",
         cleanupEstimated: "Estimated",
         cleanupSkipped: "skipped",
-        cleanupRequiresConfirm: "Apply this developer cleanup plan? Vibelution will re-check planId, planHash, whitelist targets, and developer mode before executing.",
+        cleanupRequiresConfirm: "Apply this developer cleanup plan? Vibelution will recheck the preview, allowed targets and developer mode before proceeding.",
         cleanupDisabledOff: "Sandbox must be enabled before preview or apply",
         cleanupApplied: "Cleanup plan applied",
         technicalDetailAvailable: "Technical detail is kept in hover titles and advanced diagnostics.",
@@ -1529,7 +1529,9 @@ export function LauncherToolsRoute() {
   const routeSection = searchParams.get("view") === "maintenance" ? "maintenance" : "diagnostics";
   const routeHeading = routeSection === "maintenance" ? copy.maintenanceViewTitle : copy.diagnosticsViewTitle;
   const requestedInstanceId = searchParams.get("instance")?.trim() ?? "";
-  const [notice, setNotice] = useState<LauncherNotice>({ tone: "neutral", text: "" });
+  const [diagnosticNotice, setNotice] = useState<LauncherNotice>({ tone: "neutral", text: "" });
+  const [maintenanceNotice, setMaintenanceNotice] = useState<LauncherNotice>({ tone: "neutral", text: "" });
+  const notice = routeSection === "maintenance" ? maintenanceNotice : diagnosticNotice;
   const [lastControlOperation, setLastControlOperation] = useState<LauncherOperation | null>(null);
   const [trackedCommand, setTrackedCommand] = useState<LauncherTrackedCommand | null>(null);
   const [lifecycleIntents, setLifecycleIntents] = useState<LifecycleIntentTable>({});
@@ -1877,7 +1879,7 @@ export function LauncherToolsRoute() {
     onSuccess: (response) => {
       setCleanupPlan(null);
       const failureCount = response.failures?.length ?? 0;
-      setNotice({
+      setMaintenanceNotice({
         tone: failureCount > 0 ? "warning" : response.setting.enabled ? "warning" : "success",
         text: failureCount > 0
           ? `${response.message || copy.developerModeUpdated} · ${failureCount} ${copy.sandboxCleanupFailedTargets}`
@@ -1889,7 +1891,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.configWorkspace() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMaintenanceNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
   const resetDeveloperSandboxMutation = useMutation({
@@ -1897,7 +1899,7 @@ export function LauncherToolsRoute() {
     onSuccess: (response) => {
       setCleanupPlan(null);
       const failureCount = response.failures?.length ?? 0;
-      setNotice({
+      setMaintenanceNotice({
         tone: failureCount > 0 ? "warning" : "success",
         text: failureCount > 0
           ? `${response.message || copy.developerModeUpdated} · ${failureCount} ${copy.sandboxCleanupFailedTargets}`
@@ -1909,19 +1911,19 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.configWorkspace() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMaintenanceNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
   const cleanupPreviewMutation = useMutation({
     mutationFn: previewLauncherDeveloperCleanup,
     onSuccess: (response) => {
       setCleanupPlan(response.plan);
-      setNotice({ tone: response.plan.targetCount > 0 ? "warning" : "neutral", text: response.message || copy.cleanupPlanReady });
+      setMaintenanceNotice({ tone: response.plan.targetCount > 0 ? "warning" : "neutral", text: copy.cleanupPlanReady });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherDeveloperNoiseOverview() });
     },
     onError: (error) => {
       setCleanupPlan(null);
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMaintenanceNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
   const cleanupApplyMutation = useMutation({
@@ -1929,7 +1931,7 @@ export function LauncherToolsRoute() {
     onSuccess: (response) => {
       setCleanupPlan(null);
       const failedCount = response.failed?.length ?? 0;
-      setNotice({
+      setMaintenanceNotice({
         tone: response.ok ? "success" : "warning",
         text: failedCount > 0
           ? `${copy.cleanupApplied} · ${failedCount} ${copy.cleanupFailedTargets}`
@@ -1939,7 +1941,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherStatus() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMaintenanceNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherDeveloperNoiseOverview() });
     },
   });
@@ -1950,7 +1952,7 @@ export function LauncherToolsRoute() {
         ?? normalizeMaintenanceProfileId(variables.profileId)
         ?? maintenanceProfile;
       setMaintenancePlansByProfile((plans) => ({ ...plans, [planProfile]: response.plan }));
-      setNotice({ tone: response.plan.targetCount > 0 ? "warning" : "neutral", text: response.message || copy.maintenancePlanReady });
+      setMaintenanceNotice({ tone: "neutral", text: "" });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherMaintenanceSummary() });
     },
     onError: (error, variables) => {
@@ -1960,7 +1962,7 @@ export function LauncherToolsRoute() {
         delete nextPlans[failedProfile];
         return nextPlans;
       });
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMaintenanceNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
   const maintenanceApplyMutation = useMutation({
@@ -1972,7 +1974,7 @@ export function LauncherToolsRoute() {
         delete nextPlans[appliedProfile];
         return nextPlans;
       });
-      setNotice({ tone: response.ok ? "success" : "warning", text: response.message || copy.maintenanceApplied });
+      setMaintenanceNotice({ tone: response.ok ? "success" : "warning", text: response.message || copy.maintenanceApplied });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherMaintenanceSummary() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherStatus() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.conversations() });
@@ -1985,7 +1987,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.logRoots() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      setMaintenanceNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherMaintenanceSummary() });
     },
   });
@@ -2560,8 +2562,8 @@ export function LauncherToolsRoute() {
     && launcherOperationSettledByStatus(trackedCommand.operation, { projectIsOpen, projectIsPartial, projectIsClosed }),
   );
   const shouldClearStaleLifecycleNotice = Boolean(
-    notice.source === "lifecycle-control"
-    && notice.tone === "error"
+    diagnosticNotice.source === "lifecycle-control"
+    && diagnosticNotice.tone === "error"
     && status
     && !statusQuery.isError
     && !controlMutation.isPending
@@ -2596,13 +2598,13 @@ export function LauncherToolsRoute() {
     }
     const message = resultMessage(trackedResult, trackedCommand.operation, uiLang);
     const tone = presentation.tone;
-    if (notice.text !== message || notice.tone !== tone) {
+    if (diagnosticNotice.text !== message || diagnosticNotice.tone !== tone) {
       setNotice({ tone, text: message, source: "lifecycle-control" });
     }
     setTrackedCommand(null);
     setLastControlOperation(null);
     clearControlledProjectLifecycleOperation();
-  }, [notice.text, notice.tone, trackedCommand, trackedResult, uiLang]);
+  }, [diagnosticNotice.text, diagnosticNotice.tone, trackedCommand, trackedResult, uiLang]);
 
   useEffect(() => {
     if (!trackedCommandSettledByStatus) {

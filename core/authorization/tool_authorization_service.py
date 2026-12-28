@@ -14,6 +14,16 @@ from .tool_policy_evaluator import evaluate_tool_policy, normalize_legacy_tool_p
 from .tool_policy_models import AuthorizationDecision, TurnToolGrant
 
 
+# Desktop actions use different identity and approval contracts. A mixed or
+# migrated policy must never expose both sets of entry points to the model.
+_ASSISTANT_DESKTOP_TOOLS = (
+    "personal_assistant_desktop_observe_tool",
+    "personal_assistant_desktop_action_tool",
+    "personal_assistant_computer_observe_tool",
+    "personal_assistant_computer_action_tool",
+)
+
+
 MAX_TERMINAL_WAITS_PER_SESSION = 8
 MAX_TERMINAL_WAITS_PER_TURN = 16
 # 执行上下文携带的决策级 deny 规则上限：ruleId 审计富化用，超出部分由
@@ -410,6 +420,10 @@ def _resolve_authorization(
         runtime_values.get("externallyBlockedTools")
         or runtime_values.get("externally_blocked_tools")
     )
+    if agent.get("roleKey") == "personal_assistant":
+        externally_blocked_tools.append("desktop_control_tool")
+    else:
+        externally_blocked_tools.extend(_ASSISTANT_DESKTOP_TOOLS)
     turn_cache_key = _turn_decision_cache_key(
         agent_id=_coerce_text(runtime_values.get("agentId") or agent.get("agentId")).strip(),
         policy=policy,

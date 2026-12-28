@@ -50,6 +50,7 @@ async function renderCollapsedFloat() {
 
 it("opens from the character without duplicate chat or idle controls", async () => {
   const invoke = await renderCollapsedFloat();
+  expect(document.title).toBe("Vibelution 个人助理");
   const stage = container.querySelector<HTMLElement>(".desktop-pet-stage")!;
   expect(stage.querySelector(".desktop-assistant-chat-cue")).toBeNull();
   expect(stage.querySelector('[role="status"]')?.getAttribute("data-notice")).toBe("false");
@@ -69,4 +70,32 @@ it("opens from the character without duplicate chat or idle controls", async () 
   expect(model).toBeTruthy();
   await act(async () => model!.click());
   expect(invoke).toHaveBeenCalledWith({ operation: "openLauncherModelConnection" });
+});
+
+it("keeps the float interactive and deduplicates clicks while the launcher is slow", async () => {
+  const invoke = await renderCollapsedFloat();
+  const button = container.querySelector<HTMLButtonElement>(".desktop-pet-character-button")!;
+  const status = container.querySelector(".desktop-pet-status")!;
+  vi.useFakeTimers();
+  try {
+    let finish!: (result: { opened: boolean }) => void;
+    invoke.mockImplementationOnce(() => new Promise<{ opened: boolean }>(resolve => { finish = resolve; }));
+    await act(async () => button.click());
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(status.textContent).toContain("正在打开");
+    await act(async () => button.click());
+    expect(invoke.mock.calls.filter(([request]) => request.operation === "openLauncherConversation")).toHaveLength(1);
+    await act(async () => button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => vi.advanceTimersByTimeAsync(12_000));
+    expect(status.textContent).toContain("重试");
+    expect(button.getAttribute("aria-busy")).not.toBe("true");
+    await act(async () => button.click());
+    expect(invoke.mock.calls.filter(([request]) => request.operation === "openLauncherConversation")).toHaveLength(2);
+    await act(async () => finish({ opened: false }));
+    expect(status.textContent).not.toContain("重试");
+  } finally {
+    vi.useRealTimers();
+  }
 });

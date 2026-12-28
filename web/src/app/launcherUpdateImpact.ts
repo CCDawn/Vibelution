@@ -1,3 +1,4 @@
+import { assistantHostUnsupported } from "../api/assistantPlatform";
 import type { LauncherFreshness } from "../api/types";
 
 export function updateImpact(data: LauncherFreshness | undefined, zh: boolean) {
@@ -7,6 +8,10 @@ export function updateImpact(data: LauncherFreshness | undefined, zh: boolean) {
     Boolean(scopes && Object.values(scopes).some(value => value === null));
   // The resident assistant exposes a busy flag, not a task census.
   const assistantBusy = (scopes?.assistant ?? 0) > 0;
+  const unsupported = scopes?.assistant === null && assistantHostUnsupported();
+  const assistantStatus = assistantBusy ? (zh ? "忙碌" : "busy")
+    : scopes?.assistant === 0 ? (zh ? "空闲" : "idle")
+    : unsupported ? (zh ? "仅支持 Windows" : "Windows only") : null;
   const count = assistantBusy || unknown ? undefined : data?.activeWorkCount;
   const summary = active && count && count > 0
     ? (zh ? "有 " + count + " 个进行中的任务。" : count + (count === 1 ? " task is running. " : " tasks are running. "))
@@ -15,7 +20,7 @@ export function updateImpact(data: LauncherFreshness | undefined, zh: boolean) {
     ? ([
         [zh ? "当前工作台" : "Workbench", scopes.workbench],
         [zh ? "其他分支" : "Other branches", scopes.branches],
-        [zh ? "个人助理" : "Assistant", assistantBusy ? (zh ? "忙碌" : "busy") : scopes.assistant === 0 ? (zh ? "空闲" : "idle") : null],
+        [zh ? "个人助理" : "Assistant", assistantStatus],
       ] as const).map(([label, value]) => label + " " + (value ?? (zh ? "未知" : "unknown"))).join(" · ")
     : (zh ? "检查范围包括工作台、其他分支和个人助理" : "Includes the workbench, other branches and assistant");
   const research = data?.activeWorkGroups?.research ?? 0;
@@ -23,7 +28,10 @@ export function updateImpact(data: LauncherFreshness | undefined, zh: boolean) {
   const researchNotice = data?.researchUnavailable
     ? (zh ? "科研状态暂时无法确认，请先核对实验进度。" : "Research status is unavailable. Check experiment progress first. ")
     : research > 0 ? (zh ? "有科研轮次正在执行或收尾。" : "Research is running or under review. ") : "";
-  const detail = unknown && !data?.researchUnavailable ? (zh ? "部分任务状态无法确认。" : "Some task states could not be verified. ") : "";
+  const detail = !unknown || data?.researchUnavailable ? ""
+    : unsupported && scopes.workbench !== null && scopes.branches !== null
+      ? (zh ? "此设备无法核实个人助理状态。" : "Assistant status cannot be checked on this device. ")
+      : (zh ? "部分任务状态无法确认。" : "Some task states could not be verified. ");
   const warning = active || unknown
     ? (zh ? "更新会中断任务并保存已有记录。自动恢复情况尚未确认，建议任务结束后再更新。"
       : "Updating interrupts tasks and saves existing records. Automatic recovery is unverified. Wait for tasks to finish if possible.")

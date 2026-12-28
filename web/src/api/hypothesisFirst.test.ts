@@ -172,12 +172,12 @@ describe("hypothesis-first API", () => {
         result: { selectionId: "hsel-1" },
       }),
     ];
-    const fetchMock = vi.fn(async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (input === "/api/control-token") return Response.json({ controlToken: "fixture" });
       const next = responses.shift();
       return next ? next() : new Response("{}", { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
-    seedControlTokenForTests();
     try {
       const pending = executeHypothesisFirstCommand("team-1", "SCI-002", action, { candidateIds: ["candidate-1"] });
       const settled = vi.fn();
@@ -245,8 +245,10 @@ describe("hypothesis-first API", () => {
           statusCode: 409,
         },
       }));
-    vi.stubGlobal("fetch", fetchMock);
-    seedControlTokenForTests();
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      input === "/api/control-token"
+        ? Promise.resolve(Response.json({ controlToken: "fixture" }))
+        : fetchMock(input, init));
     try {
       const pending = executeHypothesisFirstCommand("team-1", "SCI-002", action, { decision: "accepted" });
       const captured: unknown[] = [];

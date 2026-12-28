@@ -494,7 +494,7 @@ function legacyBranchInstanceRuntime(item: LauncherBranchInstancePayload): Launc
     window: {
       open: windowOpen,
       pid: windowPid,
-      title: String(item.workbenchTitle || item.shortName || item.branch || item.id || ""),
+      title: String(item.workbenchTitle || ""),
       titleObserved: false,
     },
   };

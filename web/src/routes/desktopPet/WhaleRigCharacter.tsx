@@ -2,6 +2,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ReactElement,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
@@ -14,6 +15,7 @@ import styles from "./WhaleRigCharacter.styles";
 type WhaleRigCharacterProps = {
   animationState: PetAnimationState;
   name: string;
+  fallback: ReactElement;
   tone: PetActivityTone;
 };
 
@@ -28,10 +30,11 @@ function targetOrigin(): string {
   return window.location.origin === "null" ? "*" : window.location.origin;
 }
 
-export function WhaleRigCharacter({ animationState, name, tone }: WhaleRigCharacterProps) {
+export function WhaleRigCharacter({ animationState, name, tone, fallback }: WhaleRigCharacterProps) {
   const { lang } = useShellI18n();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const readyRef = useRef(false);
+  const lastRetry = useRef(-Infinity);
   const latestState = useRef(animationState);
   latestState.current = animationState;
   const [status, setStatus] = useState<Live2dStatus>("loading");
@@ -46,7 +49,7 @@ export function WhaleRigCharacter({ animationState, name, tone }: WhaleRigCharac
 
   useEffect(() => {
     function receive(event: MessageEvent<WhaleRigEvent>) {
-      if (event.source !== frameRef.current?.contentWindow) {
+      if (!frameRef.current || event.source !== frameRef.current.contentWindow) {
         return;
       }
       if (event.data?.type === "dafeiyu-rig-ready") {
@@ -58,6 +61,7 @@ export function WhaleRigCharacter({ animationState, name, tone }: WhaleRigCharac
           reduced: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
         });
       } else if (event.data?.type === "dafeiyu-rig-error") {
+        readyRef.current = false;
         setStatus("error");
       }
     }
@@ -67,6 +71,33 @@ export function WhaleRigCharacter({ animationState, name, tone }: WhaleRigCharac
       window.removeEventListener("message", receive);
     };
   }, []);
+
+  useEffect(() => {
+    if (status === "ready") return;
+    // Hidden Electron windows can suspend animation frames. Only time visible
+    // loading, and allow one automatic rebuild per 30s before staying plush.
+    let timer: number | undefined;
+    function schedule() {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      if (status === "loading") {
+        timer = window.setTimeout(() => {
+          if (!readyRef.current) setStatus("error");
+        }, 12_000);
+      } else if (performance.now() - lastRetry.current >= 30_000) {
+        timer = window.setTimeout(() => {
+          lastRetry.current = performance.now();
+          setStatus("loading");
+        }, 600);
+      }
+    }
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [status]);
 
   useEffect(() => {
     if (readyRef.current) {
@@ -104,9 +135,8 @@ export function WhaleRigCharacter({ animationState, name, tone }: WhaleRigCharac
     }
   }
 
-  const message = status === "error"
-    ? (lang === "zh" ? "大肥鲸加载失败，请重新打开个人助理窗口" : "The whale failed to load. Reopen the personal assistant.")
-    : (lang === "zh" ? "正在加载大肥鲸…" : "Loading the whale…");
+  if (status === "error") return fallback;
+  const message = lang === "zh" ? "正在加载大肥鲸…" : "Loading the whale…";
 
   return (
     <span

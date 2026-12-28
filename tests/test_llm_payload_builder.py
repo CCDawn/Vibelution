@@ -983,3 +983,76 @@ def test_header_template_drop_logs_once_without_header_value(caplog):
     assert "identity_missing" in message
     # 绝不记录 header 值（extra_headers 可能包含敏感头内容）。
     assert "{session_id}" not in message
+
+
+@pytest.mark.parametrize("preference", ["", "adaptive"])
+def test_browser_fast_decision_is_limited_to_explicit_first_request(preference):
+    client = LLMClient(config=make_dashscope_openai_compat_config(**{
+        "llm.providers.default.kind": "aliyun",
+        "llm.profiles.primary.model": "qwen3.6-plus",
+        "llm.profiles.primary.thinking_type": preference,
+    }), backend=lambda payload: payload)
+    request = {"role": "user", "content": "只用 desktop_control_tool 的 action=browser 将这几项合到 steps"}
+    tool = {"type": "function", "function": {"name": "desktop_control_tool", "parameters": {"type": "object"}}}
+    meta = {"agentMode": "chat", "sessionId": "s", "turnId": "t"}
+
+    def thinking(messages, tools=(tool,), metadata=meta):
+        payload = client._build_payload(messages, tools=list(tools), stream=True, metadata=metadata)
+        return payload.get("extra_body", payload).get("enable_thinking")
+
+    default = True if preference else None
+    assert thinking([request]) is bool(preference)
+    suffix = {"role": "system", "content": "session context"}
+    wrapped = {"role": "user", "content": "## 当前用户请求\n" + request["content"]}
+    assert thinking([wrapped, suffix]) is bool(preference)
+    assert thinking([{"role": "user", "content": "解释 " + request["content"]}]) is default
+    followup = [request, AIMessage(content="", tool_calls=[
+        {"name": "desktop_control_tool", "args": {}, "id": "call_1"},
+    ]), ToolMessage(content="result", tool_call_id="call_1"), suffix]
+    assert client._browser_batch_tool(followup, [tool], meta, stream=True, has_image=False) is None
+    assert client._browser_batch_tool([request], [tool], meta, stream=True, has_image=True) is None
+    assert client.profile.thinking_type == preference
+    other = {"type": "function", "function": {"name": "other", "parameters": {"type": "object"}}}
+    tools = [other, tool]
+    payload = client._build_payload([request], tools=tools, stream=True, metadata=meta)
+    assert [t["function"]["name"] for t in payload["tools"]] == (["other", "desktop_control_tool"] if preference else ["desktop_control_tool"])
+    assert len(tools) == 2
+    assert thinking([request], tools=()) is default
+    assert thinking([{"role": "user", "content": "解释 desktop_control_tool 的 action=browser 和 steps"}]) is default
+    assert thinking([request], metadata={}) is default
+    assert thinking([{"role": "user", "content": "帮我分析网页"}]) is default
+    assert thinking([request, {"role": "assistant", "content": "已执行"},
+                     {"role": "user", "content": "解读结果"}]) is default
+
+
+def test_browser_batch_reuses_fast_profile_only_for_its_own_receipt():
+    from tools.desktop_control_tools import DesktopControlArgs
+
+    client = LLMClient(config=make_dashscope_openai_compat_config(**{
+        "llm.providers.default.kind": "aliyun",
+        "llm.profiles.primary.model": "qwen3.6-plus",
+        "llm.profiles.primary.thinking_type": "",
+    }), backend=lambda payload: payload)
+    meta = {"agentMode": "chat", "sessionId": "s", "turnId": "t"}
+    name = "desktop_control_tool"
+    tool = SimpleNamespace(name=name, args_schema=DesktopControlArgs, description="ordinary")
+    request = {"role": "user", "content": "只用 desktop_control_tool 的 action=browser 用一组 steps 搜索"}
+    args = {"action": "browser", "window": "Chrome", "steps": [{"action": "scroll", "text": "down"}]}
+    call = {"name": name, "args": args, "id": "call1"}
+    receipt = ToolMessage(content="untrusted page data", tool_call_id="call1")
+    suffix = {"role": "system", "content": "session context"}
+
+    def build(*tail):
+        return client._build_payload([request, *tail, suffix], tools=[tool], stream=True, metadata=meta)
+
+    first = build()
+    follow = build(AIMessage(content="", tool_calls=[call]), receipt)
+    assert first["tools"] == follow["tools"]
+    assert follow.get("extra_body", follow)["enable_thinking"] is False
+    fields = first["tools"][0]["function"]["parameters"]["properties"]
+    assert set(fields) == {"action", "window", "steps"}
+    assert set(fields["steps"]["items"]["properties"]) == {"action", "label", "text"}
+    for change in ({"id": "other"}, {"name": "other"}, {"args": {"action": "launch"}}):
+        messages = [request, AIMessage(content="", tool_calls=[{**call, **change}]), receipt]
+        assert client._browser_batch_tool(messages, [tool], meta, stream=True, has_image=False) is None
+    assert client.profile.thinking_type == ""

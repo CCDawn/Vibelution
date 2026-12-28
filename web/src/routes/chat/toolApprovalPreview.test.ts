@@ -1071,3 +1071,18 @@ describe("desktop approval preview", () => {
     expect(toolApprovalDisplayName("desktop_control_tool", "en")).toBe("Desktop control");
   });
 });
+
+describe("browser approval", () => {
+  it("lists semantic actions and distinguishes conditional image permission", () => {
+    const preview = (desktop: Record<string, unknown>) =>
+      toolApprovalActionPreview({ desktop: { action: "browser", window: "Chrome", ...desktop } }, "desktop_control_tool", "zh");
+    const batch = preview({ steps: [
+      { action: "set_value", element: "Search", chars: 7 }, { action: "click", element: "GO" },
+    ] });
+    expect(batch).toContain("2 步");
+    expect(batch).toContain("替换文本 · 控件 Search · 7 个字符");
+    expect(batch).toContain("点击控件 · 控件 GO");
+    expect(batch).toContain("不截图");
+    expect(preview({ screenshot: true })).toContain("仅在没有可用控件时");
+  });
+});

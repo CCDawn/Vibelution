@@ -246,7 +246,7 @@ def current_branch_instance_identity(checkout: Path | str) -> dict[str, Any]:
             "schemaVersion": 1,
             "currentId": "main",
             "currentShortName": "main",
-            "currentWorkbenchTitle": workbench_window_title("main"),
+            "currentWorkbenchTitle": workbench_window_title("main", path=str(layout.worktree_root)),
             "currentLauncherTitle": launcher_window_title("main"),
         }
     return list_branch_instances(checkout, identity_only=True)

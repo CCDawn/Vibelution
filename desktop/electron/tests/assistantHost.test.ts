@@ -90,6 +90,14 @@ function dawnHostResult(overrides: Record<string, unknown> = {}) {
 }
 
 describe("AssistantHost", () => {
+  it.skipIf(process.platform === "win32")("reports the platform requirement before loading the Windows job", async () => {
+    const root = mkdtempSync(join(tmpdir(), "assistant-platform-"));
+    tempRoots.push(root);
+    const host = new AssistantHost({ profileRoot: join(root, "profile"), runtimeRoot: join(root, "runtime"),
+      sourceRoot: root, pythonPath: "/usr/bin/python", projects: {} });
+    await expect(host.start()).rejects.toMatchObject({ code: "ASSISTANT_PLATFORM_UNSUPPORTED" });
+  });
+
   it("claims and settles bounded conversation notices only through main-owned RPC", async () => {
     const { host, fetchImpl } = fixture({ graceful: true, conversationSubscriptions: true });
     await host.start();

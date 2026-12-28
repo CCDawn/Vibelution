@@ -1053,7 +1053,7 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "riskTags": ["computer_control"],
         "permissionTier": HIGH_PERMISSION_TIER,
         "approval": "always",
-        "availability": {"platforms": ["windows"]},
+        "availability": {"platforms": ["windows", "linux"]},
     },
     "personal_assistant_computer_action_tool": {
         "category": "runtime_control",

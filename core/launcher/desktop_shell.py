@@ -3657,7 +3657,9 @@ def _rebuild_unpackaged_electron(project_root: Path, *, prepare_only: bool = Fal
                 str(stage),
             ],
             [
-                node_command,
+                # npm can replace the POSIX shim with the native esbuild executable.
+                # Windows installs a JS shim and needs the no-console Node path.
+                *([node_command] if os.name == "nt" else []),
                 str(electron_dir / "node_modules" / "esbuild" / "bin" / "esbuild"),
                 "src/preload.ts",
                 "--bundle",

@@ -224,9 +224,18 @@ body.embed.desktop #desktopControls:hover{opacity:.92}
 <script>
 (function(){
 "use strict";
+const embedded = new URLSearchParams(location.search).get('embed') === '1';
+const hosted = embedded && window.parent !== window;
+let failed=false, firstFrame=true;
+function failRig(){
+  if(!hosted||failed) return;
+  failed=true;
+  parent.postMessage({type:'dafeiyu-rig-error'},'*');
+}
 const cv = document.getElementById('cv');
+cv.addEventListener('webglcontextlost',failRig);
 const gl = cv.getContext('webgl', {alpha:true, stencil:true, antialias:true, premultipliedAlpha:true});
-if(!gl){ document.getElementById('stage').textContent='WebGL未対応'; return; }
+if(!gl){ failRig(); document.getElementById('stage').textContent='WebGL未対応'; return; }
 
 // ---------- GL setup ----------
 function sh(type, src){ const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
@@ -342,6 +351,7 @@ async function loadPsdBuffer(buf){
       '<br>差分ソース: '+(customGeneric?'ルートの eye_close.psd / mouth_close.psd':'内蔵の汎用差分');
     dropStatus.textContent='';
   }catch(err){
+    if(hosted) throw err;
     dropStatus.textContent='エラー: '+err.message;
     dropEl.classList.remove('hidden');
   }
@@ -404,7 +414,6 @@ let lastPsd=null, lastPre=null;
 const T = Object.assign({}, P);
 const cur = Object.assign({}, P);
 const auto = { idle:true, blink:true, rand:true, talk:true, mouse:false, mic:false, phys:true, cam:false };
-const embedded = new URLSearchParams(location.search).get('embed') === '1';
 if(embedded){
   document.body.classList.add('embed');
   const desktopMode=new URLSearchParams(location.search).get('desktop')==='1';
@@ -441,8 +450,7 @@ if(embedded){
   auto.mouse=true; auto.talk=false; auto.blink=true; auto.rand=true; auto.phys=true;
   fetch('model.psd').then(r=>{ if(!r.ok) throw new Error('model.psd HTTP '+r.status); return r.arrayBuffer(); })
     .then(loadPsdBuffer)
-    .then(()=>parent.postMessage({type:'dafeiyu-rig-ready'},'*'))
-    .catch(err=>parent.postMessage({type:'dafeiyu-rig-error',error:err.message},'*'));
+    .catch(failRig);
   function applyExternalState(msg){
     if(!msg||msg.type!=='dafeiyu-state') return;
     const state=String(msg.state||'idle');
@@ -874,6 +882,7 @@ function fit(){
 }
 window.addEventListener('resize',fit);
 function tick(now){
+  if(failed) return;
   requestAnimationFrame(tick);
   if(!layers.length||!A) return;
   const dt=Math.min(0.05,(now-last)/1000); last=now;
@@ -982,6 +991,10 @@ function tick(now){
     } else {
       gl.drawElements(gl.TRIANGLES,L.nIdx,gl.UNSIGNED_SHORT,0);
     }
+  }
+  if(hosted&&firstFrame&&!gl.isContextLost()){
+    firstFrame=false;
+    parent.postMessage({type:'dafeiyu-rig-ready'},'*');
   }
   fpsN++; if(now-fpsT>500){ document.getElementById('fps').textContent=Math.round(fpsN*1000/(now-fpsT))+' fps';
     fpsN=0; fpsT=now; }

@@ -1,5 +1,5 @@
 export const platformVersionStyles = {
-  disclosureSummary: "cursor-pointer py-1 text-sm",
+  disclosureSummary: "cursor-pointer py-1 text-vui-xs",
   page: "flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-4 text-vui-fg",
   header: "flex min-w-0 flex-wrap items-end justify-between gap-2",
   headerText: "flex min-w-0 flex-col gap-0.5",

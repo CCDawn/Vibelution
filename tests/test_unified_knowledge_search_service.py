@@ -146,3 +146,15 @@ def test_search_source_summary_only_emits_a_present_content_trust_marker(monkeyp
     )
 
     assert "contentTrust" not in view["sourceSummaries"][0]
+
+
+def test_formal_summary_survives_chunk_matching_without_overwriting_evidence():
+    from core.web.services.unified_knowledge_search_service import _result_from_knowledge_item
+
+    item = {"knowledgeItemId": "a", "title": "测试", "summary": "共 64 条，未达标。",
+            "matchedExcerpt": "正文分组数据", "content": "正文分组数据及补充信息"}
+    result = _result_from_knowledge_item(item, rank=1, backend="fastembed_rrf")
+    assert result["summary"] == item["summary"]
+    assert result["excerpt"] == item["matchedExcerpt"]
+    result = _result_from_knowledge_item({**item, "summary": "长" * 5000}, rank=1, backend="local_exact")
+    assert 0 < len(result["summary"]) <= 500

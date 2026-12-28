@@ -8,6 +8,7 @@ Only an explicit index build may prepare/download a model.
 from __future__ import annotations
 
 import math
+import re
 import threading
 from typing import Any
 
@@ -15,7 +16,7 @@ from .. import knowledge_embeddings as embeddings
 from .. import rag_vector_index_service as index
 from .. import team_knowledge_service as knowledge
 from . import lifecycle
-from .search_ranking import _rank_bm25_search_results
+from .search_ranking import _bm25_text_for_result, _rank_bm25_search_results
 
 CHUNK_CHARS = 320
 CHUNK_OVERLAP = 64
@@ -28,6 +29,19 @@ _BUILD_LOCK = threading.Lock()
 
 def _cache_dir():
     return index._index_root() / "model-cache"
+
+
+def warm_prepared_model() -> str:
+    """Load only the locally prepared model, without reading any knowledge body."""
+    cache = _cache_dir()
+    state = embeddings.readiness(cache_dir=cache)
+    if not state.get("prepared") or not state.get("ready") or state.get("loaded"):
+        return "skipped"
+    if not any(index._items_dir().glob("*.json")):
+        return "empty_index"
+    # encode owns the process-wide model lock and enforces local_files_only.
+    embeddings.encode(["预热"], purpose="query", cache_dir=cache)
+    return "warmed"
 
 
 def _model_ready(state: dict) -> bool:
@@ -164,9 +178,7 @@ def get_semantic_index_health(*, agent_id: str = "", internal: bool = False) -> 
 def build_knowledge_index(knowledge_base_id: str, *, agent_id: str, prepare_model: bool = False) -> dict[str, Any]:
     """Build an owner-scoped index only with canonical review permission."""
     owner, base = knowledge._require_base_with_owner(knowledge_base_id)
-    knowledge._require_permission(owner, base, agent_id, "review")
-    if owner["ownerType"] == "agent" and owner["ownerId"] != agent_id:
-        raise knowledge.TeamKnowledgePermissionError("Private knowledge indexing requires its owner.")
+    _require_index_permission(owner, base, agent_id)
     if str(base.get("status") or "active") != "active":
         raise knowledge.TeamKnowledgeError("An archived knowledge base cannot be indexed.")
     if not _BUILD_LOCK.acquire(blocking=False):
@@ -218,9 +230,25 @@ def build_knowledge_index(knowledge_base_id: str, *, agent_id: str, prepare_mode
         _BUILD_LOCK.release()
 
 
+def _require_index_permission(owner: dict, base: dict, agent_id: str, *, reviewed_item: dict | None = None) -> None:
+    """Only a single-item sync may follow the steward's direct source approval."""
+    if (reviewed_item is not None and owner["ownerType"] == "team"
+            and reviewed_item.get("ingestionMode") == "source_review_direct"
+            and reviewed_item.get("reviewedByAgentId") == agent_id
+            and knowledge._is_global_knowledge_steward(agent_id)):
+        knowledge._require_permission(owner, base, agent_id, "propose")
+        return
+    knowledge._require_permission(owner, base, agent_id, "review")
+    if owner["ownerType"] == "agent" and owner["ownerId"] != agent_id:
+        raise knowledge.TeamKnowledgePermissionError("Private knowledge indexing requires its owner.")
+
+
 def _publish_item(knowledge_base_id: str, metadata: dict, *, owner: dict, base: dict, agent_id: str,
-                  expected_dimension: int | None = None) -> bool:
+                  expected_dimension: int | None = None, reviewed_sync: bool = False) -> bool:
     item = knowledge.get_readable_knowledge_item(knowledge_base_id, metadata["knowledgeItemId"], agent_id=agent_id)
+    if reviewed_sync:
+        # Only the canonical item can attest who approved this source.
+        _require_index_permission(owner, base, agent_id, reviewed_item=item)
     body = str(item.get("content") or "")
     chunks = _chunks(body)
     texts = [str(item.get("title") or "")[:80] + "\n" + body[row["start"]:row["end"]] for row in chunks]
@@ -238,14 +266,12 @@ def _publish_item(knowledge_base_id: str, metadata: dict, *, owner: dict, base: 
         # complete during inference. Re-read every publishing authority while
         # holding the canonical store lock before writing derived vectors.
         current_owner, current_base = knowledge._require_base_with_owner(knowledge_base_id)
-        knowledge._require_permission(current_owner, current_base, agent_id, "review")
-        if current_owner["ownerType"] == "agent" and current_owner["ownerId"] != agent_id:
-            raise knowledge.TeamKnowledgePermissionError("Private knowledge indexing requires its owner.")
         if str(current_base.get("status") or "active") != "active":
             return False
         current = knowledge.get_readable_knowledge_item(
             knowledge_base_id, metadata["knowledgeItemId"], agent_id=agent_id,
         )
+        _require_index_permission(current_owner, current_base, agent_id, reviewed_item=current if reviewed_sync else None)
         artifacts = {
             row["sourceArtifactId"]: row
             for row in knowledge._source_artifacts_for_base(current_owner, current_base["knowledgeBaseId"])
@@ -272,13 +298,42 @@ def sync_reviewed_item(knowledge_base_id: str, item: dict, *, agent_id: str) -> 
         return {"status": "unavailable", "reason": "model_not_prepared"}
     try:
         owner, base = knowledge._require_base_with_owner(knowledge_base_id)
-        knowledge._require_permission(owner, base, agent_id, "review")
         metadata = {**item, "ownerType": owner["ownerType"], "ownerId": owner["ownerId"], "contentHash": index._content_hash(item)}
         ok = _publish_item(knowledge_base_id, metadata, owner=owner, base=base, agent_id=agent_id,
-                           expected_dimension=_model_dimension(state))
+                           expected_dimension=_model_dimension(state), reviewed_sync=True)
         return {"status": "indexed" if ok else "stale", "embeddingModel": embeddings.DEFAULT_MODEL_NAME}
     except (RuntimeError, ValueError, knowledge.TeamKnowledgeError):
         return {"status": "failed", "reason": "index_sync_failed"}
+
+
+# Raw cosine for voyage-4-nano, not a cutoff on RRF (which encodes rank only).
+# Explicit semantic mode remains available for exploratory, high-recall queries.
+_HYBRID_MIN_COSINE = 0.40
+
+
+def _hybrid_evidence(rows: list[dict], query: str, indexed: set[str]) -> list[dict]:
+    """Exclude incidental token overlaps without suppressing exact or unindexed hits."""
+    terms = query.casefold().split()
+    # An opaque reference like ABC91234 is not interchangeable with another
+    # reference. Do not impose this constraint on ordinary multi-word queries.
+    identifiers = []
+    if len(terms) == 1:
+        identifiers = [
+            part for part in re.findall(r"[a-z0-9]{5,}", terms[0])
+            if not part.isalpha() and not part.isdigit()
+        ]
+    kept = []
+    for row in rows:
+        weak = (index._record_id_for_item(row) in indexed
+                and float(row.get("vectorScore") or 0) < _HYBRID_MIN_COSINE)
+        if weak or identifiers:
+            text = _bm25_text_for_result(row.get("_searchDocument") or row).casefold()
+            if identifiers and not any(code in text for code in identifiers):
+                continue
+            if weak and not all(term in text for term in terms):
+                continue
+        kept.append(row)
+    return kept
 
 
 def rank_candidates(candidates: list[dict], query: str, *, mode: str) -> tuple[list[dict], dict]:
@@ -362,4 +417,5 @@ def rank_candidates(candidates: list[dict], query: str, *, mode: str) -> tuple[l
     fused = [{**combined[key], "semanticScore": round(value, 8), "rrfScore": round(value, 8),
               "searchMode": "hybrid", "matchReason": "hybrid_rrf"} for key, value in scores.items()]
     fused.sort(key=lambda row: (-row["rrfScore"], index._record_id_for_item(row)))
-    return fused, info
+    indexed = {index._record_id_for_item(row) for row, _ in current}
+    return _hybrid_evidence(fused, query, indexed), info

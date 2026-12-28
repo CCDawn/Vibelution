@@ -777,8 +777,8 @@ def _reset_items() -> tuple[ResetItemDefinition, ...]:
         ),
         ResetItemDefinition(
             id="diagnostic_payloads",
-            name_zh="诊断 payload 与报告",
-            name_en="Diagnostic payloads and reports",
+            name_zh="诊断数据与报告",
+            name_en="Diagnostic data and reports",
             description_zh="删除 logs/conversations/payloads/ 与历史 log_info/payloads/、log_info/harness_reports/ 等诊断大对象。",
             description_en="Delete large diagnostic payloads such as logs/conversations/payloads/ and legacy log_info/payloads/ and log_info/harness_reports/.",
             detail_zh="logs/conversations/payloads/、log_info/payloads/、log_info/harness_reports/",
@@ -822,8 +822,8 @@ def _reset_items() -> tuple[ResetItemDefinition, ...]:
         ),
         ResetItemDefinition(
             id="runtime_manager_results",
-            name_zh="runtime-manager 历史结果",
-            name_en="Runtime-manager results",
+            name_zh="运行管理器历史记录",
+            name_en="Runtime manager history",
             description_zh="删除 .runtime/runtime-manager/results/ 中的旧命令残留。",
             description_en="Delete old command result residue under .runtime/runtime-manager/results/.",
             detail_zh=".runtime/runtime-manager/results/",
@@ -837,7 +837,7 @@ def _reset_items() -> tuple[ResetItemDefinition, ...]:
         ),
         ResetItemDefinition(
             id="browser_profiles",
-            name_zh="旧浏览器/测试 profile",
+            name_zh="旧浏览器和测试配置",
             name_en="Old browser/test profiles",
             description_zh="删除 .runtime/ 下旧 profile 目录，保护当前 launcher 使用的浏览器 profile。",
             description_en="Delete old profile directories under .runtime/ while protecting the active launcher browser profile.",
@@ -852,7 +852,7 @@ def _reset_items() -> tuple[ResetItemDefinition, ...]:
         ),
         ResetItemDefinition(
             id="workspace_browser_profiles",
-            name_zh="workspace 浏览器 profile",
+            name_zh="工作区浏览器配置",
             name_en="Workspace browser profiles",
             description_zh="删除 workspace/ 下的 headless/edge/browser 测试 profile。",
             description_en="Delete headless/edge/browser test profiles under workspace/.",
@@ -867,7 +867,7 @@ def _reset_items() -> tuple[ResetItemDefinition, ...]:
         ),
         ResetItemDefinition(
             id="workspace_service_logs",
-            name_zh="workspace 服务日志",
+            name_zh="工作区服务日志",
             name_en="Workspace service logs",
             description_zh="删除 workspace 根下 *.out.log、*.err.log 与 workspace/logs/。",
             description_en="Delete workspace root *.out.log, *.err.log, and workspace/logs/.",

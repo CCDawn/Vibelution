@@ -8,6 +8,7 @@ returns bounded observations without adding a transcript or executing tools.
 from __future__ import annotations
 
 import base64
+import json
 from io import BytesIO
 from typing import Callable
 import warnings
@@ -108,12 +109,34 @@ def _image_content(images: list[dict]) -> dict:
     }
 
 
+def _pixel_description(content: str, size) -> str:
+    """Translate explicit 0–1000 visual landmarks once, before planning and approval."""
+    raw = content.strip()
+    if raw.startswith("```") and raw.endswith("```"):
+        raw = raw.split("\n", 1)[-1][:-3]
+    report = json.loads(raw)
+    if (not isinstance(report, dict) or not isinstance(report.get("description"), str)
+            or not report["description"].strip() or not isinstance(report.get("points"), list)):
+        raise ValueError
+    labels = []
+    for point in report["points"][:16]:
+        if not isinstance(point, dict) or not isinstance(point.get("label"), str) or not point["label"].strip():
+            continue
+        coords = point.get("x"), point.get("y")
+        if not all(type(v) is int and 0 <= v <= 1000 for v in coords):
+            continue
+        x, y = (round(v * (extent - 1) / 1000) for v, extent in zip(coords, size))
+        labels.append(f"{point['label'][:50]} ({x}, {y})")
+    positions = _text("窗口像素坐标（已换算）", "Window pixels (already scaled)") + " · " + " / ".join(labels)
+    return ((positions + "\n" if labels else "") + report["description"].strip())[:_MAX_TEXT]
+
+
 def describe_window(
     images: list[dict],
     owner: tuple[str, str, str],
     cancel_checker: Callable[[], str],
     access=None,
-    *, shared_area: bool = False, size=None,
+    *, shared_area: bool = False, size=None, window_pixels: bool = False,
 ) -> str:
     """Describe one validated screenshot with the assistant's dialogue model.
 
@@ -141,6 +164,13 @@ def describe_window(
         prompt = _SYSTEM_PROMPT
         if shared_area:
             prompt += "\n当前图片是共享区域。指出清晰可辨的主要控件中心位置，按图片宽高分别归一化为 0–1000。"
+        elif window_pixels:
+            if not size or len(size) != 2 or not all(type(n) is int and 0 < n <= 20000 for n in size):
+                raise ValueError
+            prompt += """
+只输出 JSON 对象 {"description":"可见状态、文字和错误，不含坐标","points":[{"label":"对象名","x":整数,"y":整数}]}。
+标出主要控件、画布内图形、可拖动物体和落点的中心。以整张图片左上角为 (0,0)，右下角为 (1000,1000)，
+横纵分别归一化，包含标题和浏览器工具栏。不要自行换算为像素。没有明确目标时 points 用空数组。"""
         elif size and len(size) == 2 and all(type(n) is int and 0 < n <= 20000 for n in size):
             prompt += f"\n窗口截图为 {size[0]} × {size[1]} 像素。以左上角为原点，标出清晰可辨的主要控件中心的估计像素坐标。"
         check_cancelled()
@@ -188,6 +218,8 @@ def describe_window(
         content = getattr(response, "content", None)
         if not isinstance(content, str) or not content.strip():
             raise ValueError(_text(*_ERROR))
+        if window_pixels and not shared_area:
+            return _pixel_description(content, size)
         return content.strip()[:_MAX_TEXT]
     except LLMCancelledError:
         raise LLMCancelledError(_text(*_CANCELLED)) from None

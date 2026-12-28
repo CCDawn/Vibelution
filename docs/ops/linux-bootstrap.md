@@ -49,6 +49,25 @@ LF, executable hook files Git expects.
 - Bind the first acceptance runtime to `127.0.0.1`; use an authenticated tunnel
   for remote access until a separate LAN exposure review is approved.
 
+## Check before switching a running service
+
+Run the following command in the candidate checkout as the service user, with
+the exact interpreter and import environment (including any service-specific
+`PYTHONPATH`) that will start the backend. Run it **before** stopping the old
+service or switching its release pointer. A systemd `ExecStartPre` alone is too
+late to protect the running instance.
+
+```sh
+"$SERVICE_PYTHON" -B -m core.launcher.workbench_preflight
+```
+
+Continue only on exit code 0. The probe exercises the real middleware, health
+and configuration bootstrap routes in process with temporary data and no
+background workers. On failure, keep the old service and repair the candidate
+environment separately. Check for incompatible AnyIO and Starlette versions
+even if both import. After switching, verify readiness and the served release.
+Launcher start and restart run the probe automatically.
+
 ## First Start And Evidence
 
 From the deployed source root, start the headless launcher with the project

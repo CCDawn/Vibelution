@@ -783,6 +783,10 @@ describe("LauncherBranchInstancesPanel contracts", () => {
     });
 
     expect(formatWorkbenchStatus(dirty, true)).toBe("实际 task 台 · 已打开");
+    const oldWindow = { ...dirty.runtime.window, title: "Vibelution 测试工作台 · vibe-4905058f4" };
+    expect(formatWorkbenchStatus({
+      ...dirty, workbenchTitle: "Vibelution 工作台", runtime: { ...dirty.runtime, window: oldWindow },
+    }, true)).toBe("Vibelution 工作台 · 已打开");
     expect(formatGitStatus(dirty, true)).toBe("有未提交 · 未合入 main");
     expect(canStartInstance(dirty)).toBe(false);
     expect(canStopInstance(dirty)).toBe(true);

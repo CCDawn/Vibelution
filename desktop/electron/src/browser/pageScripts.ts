@@ -21,8 +21,11 @@ export const SNAPSHOT_SCRIPT = `(() => {
   return { text, elements };
 })()`;
 
+// Detect the form before extracting any page text or assigning element refs.
+export const LOGIN_FORM = `Array.from(document.querySelectorAll('input[type="password"],input[autocomplete="one-time-code"],input[autocomplete="current-password"]')).some(e => e.checkVisibility({visibilityProperty:true, opacityProperty:true}))`;
+
 export function snapshotScript(snapshotId: string): string {
-  return `(() => { const result = ${SNAPSHOT_SCRIPT}; if (!result.viewportUnavailable) globalThis.__vibelutionBrowserSnapshot.token = ${JSON.stringify(snapshotId)}; return result; })()`;
+  return `(() => { if (${LOGIN_FORM}) { delete globalThis.__vibelutionBrowserSnapshot; return { loginRequired: true }; } const result = ${SNAPSHOT_SCRIPT}; if (!result.viewportUnavailable) globalThis.__vibelutionBrowserSnapshot.token = ${JSON.stringify(snapshotId)}; return result; })()`;
 }
 
 export function targetScript(ref: string, operation: "click" | "fill" | "preview", value = "", snapshotId = ""): string {

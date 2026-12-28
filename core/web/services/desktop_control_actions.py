@@ -60,7 +60,7 @@ def parse_steps(action, steps, **fields) -> list[DesktopStep]:
 
 
 def _identity(row):
-    return tuple(row.get(key) for key in ("role", "label", "parent_index", "frame"))
+    return tuple(row.get(key) for key in ("role", "label", "parent_index", "frame", "control_id"))
 
 
 def _visible(snapshot, expected):
@@ -103,7 +103,11 @@ def run_steps(connection, window, before, steps, guard, progress):
         element = _target(step, before)
         if target is not None and _identity(element) != _identity(target):
             raise ComputerBlocked("目标控件已变化，请重新观察。", "Target control changed. Observe again.")
-        if pixel_step(step):
+        x11 = before.get("modality") == "x11_window_screenshot"
+        wheel = x11 and step.action == "scroll"
+        if wheel and (step.x is None) != (step.y is None):
+            raise ComputerBlocked("滚动位置需要同时指定 x 和 y。", "Specify both x and y for scrolling.")
+        if pixel_step(step) or (wheel and step.x is not None):
             w, h = before.get("size", (None, None))
             if (type(w) is not int or type(h) is not int or step.x >= w or step.y >= h
                     or (step.action == "drag" and (step.to_x >= w or step.to_y >= h))):
@@ -111,7 +115,9 @@ def run_steps(connection, window, before, steps, guard, progress):
         expected = None
         guard()
         progress["dispatching"] = True
-        if step.action == "click_at":
+        if wheel:
+            connection.gesture(window, "scroll", step.x, step.y, None, None, direction=step.text)
+        elif step.action == "click_at":
             connection.click_at(window, step.x, step.y, before.get("capture_id") or "")
         elif step.action in _PIXELS:
             connection.gesture(window, step.action, step.x, step.y, step.to_x, step.to_y)
@@ -119,6 +125,10 @@ def run_steps(connection, window, before, steps, guard, progress):
             expected = connection.act(window, step.action, element, step.text)
         progress.update(dispatching=False, executed=index + 1)
         guard()
+        if x11 or (before.get("modality") == "chromium_document" and step.action == "click"):
+            # Navigation may replace the document and window title. Require a
+            # new observation rather than assuming success or replaying input.
+            return None, False
         after = connection.snapshot(window)
         guard()
         verified = not after["incomplete"]

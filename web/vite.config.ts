@@ -239,7 +239,7 @@ export default defineConfig({
               priority: 20,
               maxSize: 1_900_000,
             },
-            { name: "teams-source-collection-tail", test: /useSourceCollectionPresentationTail/, priority: 10 },
+            { name: "teams-source-collection-tail", test: /useSourceCollectionPresentation(?:Mid|Tail)/, priority: 10 },
             { name: "vendor-react-dom", test: /node_modules[\\/](?:react-dom|scheduler)[\\/]/, priority: 10 },
             {
               name: "vendor-react-router",

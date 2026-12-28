@@ -556,7 +556,7 @@ export function useChatToolApprovalBridge({
       scopeLabel: pendingToolApprovalScope,
       toolLabels: pendingToolApprovalLabels,
       actionPreview: pendingToolApprovalActionPreview,
-      fullActionPreview: externalTaskApproval,
+      fullActionPreview: externalTaskApproval || pendingSessionToolApproval?.toolName === "desktop_control_tool",
       sessionGrantScope: pendingToolGovernanceApproval
         ? {
           ...(pendingSessionToolApproval?.sessionGrantScope ?? {}),

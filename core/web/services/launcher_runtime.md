@@ -50,7 +50,7 @@ Electron main (TS) = Launcher 控制面（ADR 0009 已落地）
   → 打开/退出桌面壳时必须 `stop-launcher --use-state-owned-backend-pid` 清 leftover Python `:8765`；不得把 leftover HTTP 当第二控制面 attach
   → close transaction / desktop session 真相在 main；Python 侧只报告 backend 状态
   → 「工作台开着」= 后端健康 **且** Electron 工作台窗口 open。仅后端就绪（noBrowser）是 `partial` / `browser_missing`，不是 `open`
-  → isolated worktree backends 仍在同一 desktop shell 开 `{shortName} 台`
+  → 工作台窗口标题沿用 currentWorkbenchTitle / workbenchTitle。普通主目录和 releases/vibe-<提交短号> 下与提交匹配的固定版本显示「Vibelution 工作台」，Vibelution-dev 主目录显示「Vibelution 开发工作台」，其余分支及临时实例显示「Vibelution 测试工作台」。实例标识和 shortName 不参与窗口标题展示，仍供分支详情及实例操作使用。
   → Electron `launcherServiceClient` 只 `stop-launcher` 清理 leftover `:8765`（已知 pid 走 `--owned-backend-pid`，否则 `--use-state-owned-backend-pid`），不再 bootstrap uvicorn
 
 VibelutionLauncher.exe = thin no-console shim

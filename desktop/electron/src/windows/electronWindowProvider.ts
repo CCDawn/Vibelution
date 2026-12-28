@@ -467,7 +467,9 @@ export class ElectronWindowProvider {
     present?: boolean;
   }): Promise<ManagedWindowState> {
     const instanceId = String(input.instanceId || "").trim();
-    const title = String(input.title || "").trim();
+    const requestedTitle = String(input.title || "").trim();
+    // Let the renderer resolve its environment instead of pinning a pre-upgrade branch label.
+    const title = /^Vibelution (?:测试)?工作台 · /.test(requestedTitle) ? "" : requestedTitle;
     const safeUrl = localWorkbenchUrl(input.url);
     if (!instanceId) {
       throw new Error("instance workbench requires instanceId");

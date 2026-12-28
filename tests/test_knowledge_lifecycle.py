@@ -339,7 +339,7 @@ def test_direct_source_ingestion_captures_lifecycle_and_syncs_index_outside_lock
 
     assert direct["semanticIndex"] == expected_semantic_index
     assert len(sync_calls) == 1
-    assert sync_calls[0][0] == base_id
+    assert sync_calls[0][0] == direct["scopedKnowledgeBaseId"] == f"team:{env['team']['teamId']}:{base_id}"
     assert sync_calls[0][1]["knowledgeItemId"] == item["knowledgeItemId"]
     assert sync_calls[0][2] == env["lead"]["agentId"]
     assert stored["revision"] == 1

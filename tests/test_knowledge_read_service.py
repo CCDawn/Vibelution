@@ -17,6 +17,7 @@ def _patch_read_authorities(monkeypatch, *, content: str):
         "ownerType": "team",
         "ownerId": "team-1",
         "title": "Reviewed procedure",
+        "summary": "共 64 条，未达标。",
         "content": content,
         "sourceArtifactIds": ["source-1"],
         "centralSourceIds": ["central-1"],
@@ -79,6 +80,8 @@ def test_read_knowledge_item_returns_bounded_pages_and_only_direct_source_citati
     )
 
     assert first["content"] == content[:4000]
+    assert first["summary"] == "共 64 条，未达标。"
+    assert second["summary"] == first["summary"]
     assert first["scopedKnowledgeBaseId"] == "team:team-1:kb-1"
     assert first["contentLength"] == len(content)
     assert first["offset"] == 0
