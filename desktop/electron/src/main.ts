@@ -2,6 +2,7 @@ import { BrowserWindow, Notification, app, dialog, ipcMain, nativeImage, nativeT
 import { createHash, randomUUID } from "node:crypto";
 import { requestRendererWindowClose } from "./windows/rendererWindowClose.js";
 import { AssistantBrowser } from "./browser/assistantBrowser.js";
+import { checkKaggle } from "./browser/kaggleIdentity.js";
 import { createBrowserMainControl, invokeOperatorBrowser } from "./browser/browserMainControl.js";
 import type { BrowserMainControlRequest } from "./browser/browserControlProtocol.js";
 import { configureWindowsNotificationIdentity } from "./notifications/windowsNotificationIdentity.js";
@@ -749,6 +750,7 @@ function assistantBrowserWindow(): BrowserWindow | null {
 function assistantBrowserOwner(): AssistantBrowser {
   launcherAssistantBrowser ??= new AssistantBrowser({
     getHost: assistantBrowserWindow,
+    profilesPath: join(app.getPath("userData"), "assistant", "browser-profiles.json"),
     onChanged: state => assistantBrowserWindow()?.webContents.send(IPC_CHANNELS.browserChanged, state),
   });
   return launcherAssistantBrowser;
@@ -2074,6 +2076,9 @@ ipcMain.handle(IPC_CHANNELS.assistantThemeResult, (event,payload:unknown) => {
 
 ipcMain.handle(IPC_CHANNELS.browserInvoke, async (event, payload: unknown) => {
   if (shutdownApproved || !isTrustedLauncherControlFrame(event)) throw new Error("BROWSER_UNAVAILABLE");
+  if (payload && typeof payload === "object" && Object.getOwnPropertyDescriptor(payload, "operation")?.value === "checkKaggle") {
+    return checkKaggle(assistantBrowserOwner(), payload);
+  }
   return invokeOperatorBrowser(assistantBrowserOwner(), payload);
 });
 

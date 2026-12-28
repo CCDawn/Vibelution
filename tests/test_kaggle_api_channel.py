@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import subprocess
 import sys
@@ -323,3 +324,71 @@ def test_signed_upload_refuses_redirect_without_retry(monkeypatch, tmp_path):
         api_worker._upload_once("https://storage.example.test/signed", path)
     session.put.assert_called_once()
     assert session.put.call_args.kwargs["allow_redirects"] is False
+
+
+def test_bound_download_checks_worker_account_on_each_file():
+    api = fake_api()
+    raw = b"official\r\n"
+
+    def download(slug, filename, *, path, quiet):
+        assert slug == SANTA and quiet
+        (Path(path) / filename).write_bytes(raw)
+
+    api.competition_download_file.side_effect = download
+    reply = run(api, "download", filename="puzzles.csv", account="OWNER")
+    assert reply == {
+        "data": base64.b64encode(raw).decode("ascii"),
+        "filename": "puzzles.csv",
+        "account": "owner",
+        "size": len(raw),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    api.get_config_value.return_value = "Another"
+    with pytest.raises(PermissionError, match="account mismatch"):
+        run(api, "download", filename="sample_submission.csv", account="OWNER")
+    api.competition_download_file.assert_called_once()
+    with pytest.raises(ValueError, match="Invalid Kaggle account"):
+        run(api, "download", filename="puzzles.csv", account=None)
+
+
+def test_bound_download_detects_worker_account_drift_after_enrollment():
+    api = fake_api()
+    api.get_config_value.side_effect = ["Owner", "Another"]
+    with pytest.raises(PermissionError, match="account mismatch"):
+        run(api, "download", filename="puzzles.csv", account="Owner")
+    api.competition_download_file.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"data": "eQ=="},
+        {"size": 2},
+        {"size": True},
+        {"sha256": "0" * 64},
+        {"filename": "other.csv"},
+        {"account": "another"},
+        None,
+    ],
+)
+def test_bound_channel_refuses_mismatched_or_legacy_transfer_receipt(
+    monkeypatch, patch
+):
+    channel = api_channel.ApiChannel("laptop")
+    verified = {
+        "data": "eA==",
+        "filename": "puzzles.csv",
+        "account": "owner",
+        "size": 1,
+        "sha256": hashlib.sha256(b"x").hexdigest(),
+    }
+    call = Mock(
+        side_effect=[verified, {**verified, **patch} if patch else {"data": "eA=="}]
+    )
+    monkeypatch.setattr(channel, "_call", call)
+    assert channel.download(SANTA, "puzzles.csv", account="Owner") == b"x"
+    call.assert_called_once_with(
+        "download", SANTA, filename="puzzles.csv", account="Owner"
+    )
+    with pytest.raises(api_channel.ApiUnavailable, match="could not be verified"):
+        channel.download(SANTA, "puzzles.csv", account="Owner")

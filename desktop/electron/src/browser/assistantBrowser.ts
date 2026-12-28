@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
-import { WebContentsView, session, type BrowserWindow } from "electron";
-import { snapshotScript, targetScript } from "./pageScripts.js";
+import { WebContentsView, session, type BrowserWindow, type WebContents } from "electron";
+import { BrowserProfiles, browserPartition, isBrowserProfileLabel, isNewBrowserProfileKind, type BrowserAccounts, type BrowserProfile, type NewBrowserProfileKind } from "./browserProfiles.js";
+import { LOGIN_FORM, snapshotScript, targetScript } from "./pageScripts.js";
 
 export type BrowserSource = "operator" | "assistant";
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserState = { pages: Array<{ id: string; url: string; title: string; loading: boolean; loadError?: boolean; canGoBack: boolean; canGoForward: boolean }>; activePageId: string | null; takeover: boolean };
+export type OperatorBrowserState = BrowserState & { accounts?: BrowserAccounts };
 export type BrowserSnapshot = { pageId: string; snapshotId: string; url: string; title: string; untrusted: true; text: string; elements: Array<{ ref: string; role: string; name: string }> };
 export class AssistantBrowserError extends Error { constructor(public readonly code: string) { super(code); this.name = "AssistantBrowserError"; } }
 type NavigationTask = { cancel: () => void };
 type Page = { id: string; view: WebContentsView; generation: number; snapshotId: string | null; snapshotUrl: string | null; refs: Set<string>; loadError: boolean; lastNavigationUrl: string | null; activeLoad: NavigationTask | null };
-const PARTITION = "persist:vibelution-assistant-browser";
 const securedSessions = new WeakSet<object>();
 const fail = (code: string): never => { throw new AssistantBrowserError(code); };
 function validUrl(input: unknown): string {
@@ -45,6 +46,7 @@ export class AssistantBrowser {
   private pages = new Map<string, Page>();
   private activePageId: string | null = null;
   private takingOver = false;
+  private loginPage: Page | null = null;
   private takeoverPending = false;
   private pendingTakeover: Promise<BrowserState> | null = null;
   private activeActions = 0;
@@ -54,31 +56,94 @@ export class AssistantBrowser {
   private attached: Page | null = null;
   private disposed = false;
   private readonly updateLayout = () => this.layout();
-  constructor(private readonly options: { getHost: () => BrowserWindow | null; onChanged: (state: BrowserState) => void }) {
-    const isolatedSession = session.fromPartition(PARTITION);
-    if (!securedSessions.has(isolatedSession)) {
-      isolatedSession.setPermissionCheckHandler(() => false);
-      isolatedSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-      isolatedSession.on("will-download", event => event.preventDefault());
-      securedSessions.add(isolatedSession);
-    }
+  private readonly profiles: BrowserProfiles;
+  private readonly closingPages = new Set<Page>();
+  private clearingProfile = false;
+
+  constructor(private readonly options: { getHost: () => BrowserWindow | null; onChanged: (state: OperatorBrowserState) => void; profilesPath?: string }) {
+    this.profiles = new BrowserProfiles(options.profilesPath);
   }
   private requireSource(source: BrowserSource): void {
     if (source !== "operator" && source !== "assistant") fail("BROWSER_SOURCE_INVALID");
     if (this.disposed) fail("BROWSER_DISPOSED");
-    if (source === "assistant" && (this.takingOver || this.takeoverPending)) fail("BROWSER_TAKEOVER_ACTIVE");
+    if (source === "assistant") {
+      this.agentProfileId();
+      if (this.takingOver || this.takeoverPending) fail("BROWSER_TAKEOVER_ACTIVE");
+    }
+  }
+  agentProfileId(): string {
+    if (this.disposed) return fail("BROWSER_DISPOSED");
+    const profile = this.profiles.active;
+    if (!profile.allowAgent || this.clearingProfile) return fail("BROWSER_SOURCE_FORBIDDEN");
+    return profile.id;
+  }
+  private requireProfile(id: string): BrowserProfile {
+    return this.profiles.get(id) ?? fail("BROWSER_PROFILE_NOT_FOUND");
+  }
+  private requireProfileIdle(): void {
+    this.requireSource("operator");
+    if (this.clearingProfile || this.takeoverPending) fail("BROWSER_PROFILE_BUSY");
+  }
+  private requireClosedTabs(): void {
+    if (this.pages.size || this.closingPages.size) fail("BROWSER_PROFILE_TABS_OPEN");
+    if (this.activeActions) fail("BROWSER_PROFILE_BUSY");
+  }
+  createProfile(kind: NewBrowserProfileKind, label: string): void {
+    this.requireProfileIdle();
+    if (!isNewBrowserProfileKind(kind) || !isBrowserProfileLabel(label)) fail("BROWSER_SOURCE_INVALID");
+    this.profiles.create(kind, label);
+    this.changed();
+  }
+  switchProfile(id: string): void {
+    this.requireProfileIdle();
+    const profile = this.requireProfile(id);
+    if (profile.id === this.profiles.active.id) return;
+    this.requireClosedTabs();
+    this.profiles.select(profile);
+    this.changed();
+  }
+  allowAgent(id: string, allowed: boolean): void {
+    this.requireProfileIdle();
+    const profile = this.requireProfile(id);
+    if (typeof allowed !== "boolean") fail("BROWSER_SOURCE_INVALID");
+    if (profile.allowAgent === allowed) return;
+    this.profiles.setAgentAccess(profile, allowed);
+    if (id === this.profiles.active.id) for (const page of this.pages.values()) this.invalidate(page);
+    this.changed();
+  }
+  async clearProfile(id: string): Promise<void> {
+    this.requireProfileIdle();
+    const profile = this.requireProfile(id);
+    if (id === this.profiles.active.id) this.requireClosedTabs();
+    this.clearingProfile = true;
+    try {
+      const storage = session.fromPartition(browserPartition(profile));
+      await storage.closeAllConnections();
+      await storage.clearData();
+      await storage.clearCache();
+      await storage.clearAuthCache();
+    } catch {
+      fail("BROWSER_PROFILE_CLEAR_FAILED");
+    } finally {
+      this.clearingProfile = false;
+    }
+    this.changed();
   }
   private beginAction(source: BrowserSource): () => void {
     this.requireSource(source);
     this.activeActions++;
     return () => {
       this.activeActions--;
-      if (!this.activeActions) for (const resolve of this.actionWaiters.splice(0)) resolve();
+      this.resolveIdleActions();
     };
+  }
+  private resolveIdleActions(): void {
+    if (!this.activeActions && !this.closingPages.size) for (const resolve of this.actionWaiters.splice(0)) resolve();
   }
   private getPage(id: string): Page { const p = this.pages.get(id); if (!p || p.view.webContents.isDestroyed()) return fail("BROWSER_PAGE_NOT_FOUND"); return p; }
   private invalidate(p: Page): void { p.generation++; p.snapshotId = null; p.snapshotUrl = null; p.refs.clear(); }
   private forgetDestroyedPage(p: Page): void {
+    if (this.closingPages.delete(p)) this.resolveIdleActions();
     if (this.pages.get(p.id) !== p) return;
     p.activeLoad?.cancel(); this.invalidate(p); this.pages.delete(p.id);
     if (this.activePageId === p.id) this.activePageId = this.pages.keys().next().value ?? null;
@@ -97,15 +162,32 @@ export class AssistantBrowser {
     }
     this.forgetDestroyedPage(p);
   }
-  private changed(): void { if (!this.disposed) { try { this.options.onChanged(this.getState()); } catch { /* UI observers cannot own browser lifetime. */ } } }
-  getState(): BrowserState {
+  private changed(): void { if (!this.disposed) { try { this.options.onChanged(this.getOperatorState()); } catch { /* UI observers cannot own browser lifetime. */ } } }
+  getOperatorState(): OperatorBrowserState {
+    return { ...this.getState(), accounts: this.profiles.snapshot() };
+  }
+  activeWebContents(): WebContents | null {
+    const contents = this.activePageId ? this.pages.get(this.activePageId)?.view.webContents : undefined;
+    return contents && !contents.isDestroyed() ? contents : null;
+  }
+  getState(source: BrowserSource = "operator"): BrowserState {
+    if (source === "assistant") this.agentProfileId();
     return { pages: [...this.pages.values()].filter(p => !p.view.webContents.isDestroyed()).map(p => {
       const w = p.view.webContents; return { id: p.id, url: publicUrl(w.getURL()), title: bounded(w.getTitle(), 200), loading: w.isLoading(), loadError: p.loadError, canGoBack: w.navigationHistory.canGoBack(), canGoForward: w.navigationHistory.canGoForward() };
     }), activePageId: this.activePageId, takeover: this.takingOver };
   }
   async open(url: string, source: BrowserSource): Promise<BrowserState> {
     const done = this.beginAction(source); try { const target = validUrl(url); if (this.pages.size >= 4) fail("BROWSER_PAGE_LIMIT");
-    const view = new WebContentsView({ webPreferences: { partition: PARTITION, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false } });
+    if (this.clearingProfile) fail("BROWSER_PROFILE_BUSY");
+    const partition = browserPartition(this.profiles.active);
+    const isolatedSession = session.fromPartition(partition);
+    if (!securedSessions.has(isolatedSession)) {
+      isolatedSession.setPermissionCheckHandler(() => false);
+      isolatedSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+      isolatedSession.on("will-download", event => event.preventDefault());
+      securedSessions.add(isolatedSession);
+    }
+    const view = new WebContentsView({ webPreferences: { partition, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false } });
     const p: Page = { id: randomUUID(), view, generation: 0, snapshotId: null, snapshotUrl: null, refs: new Set(), loadError: false, lastNavigationUrl: null, activeLoad: null }; const w = view.webContents;
     w.setWindowOpenHandler(() => ({ action: "deny" }));
     w.on("will-attach-webview", event => event.preventDefault());
@@ -118,16 +200,16 @@ export class AssistantBrowser {
     w.on("destroyed", () => this.forgetDestroyedPage(p));
     this.pages.set(p.id, p); this.activePageId = p.id; this.layout(); this.changed();
     try { await this.load(p, target); } catch { return fail("BROWSER_NAVIGATION_FAILED"); }
-    return this.getState(); } finally { done(); }
+    return this.getState(source); } finally { done(); }
   }
   async ensure(url: string, source: BrowserSource): Promise<BrowserState> {
     this.requireSource(source); const target = validUrl(url);
     // Match only the current complete URL, never an earlier request or redirect alias.
-    const existing = this.getState().pages.find(p => p.url && validUrl(p.url) === target);
+    const existing = this.getState(source).pages.find(p => p.url && validUrl(p.url) === target);
     return existing ? this.select(existing.id, source) : this.open(target, source);
   }
-  select(id: string, source: BrowserSource): BrowserState { this.requireSource(source); this.getPage(id); this.activePageId = id; this.layout(); this.changed(); return this.getState(); }
-  async navigate(id: string, url: string, source: BrowserSource): Promise<BrowserState> { const done = this.beginAction(source); try { const p = this.getPage(id), target = validUrl(url); this.invalidate(p); try { await this.load(p, target); } catch { return fail("BROWSER_NAVIGATION_FAILED"); } return this.getState(); } finally { done(); } }
+  select(id: string, source: BrowserSource): BrowserState { this.requireSource(source); this.getPage(id); this.activePageId = id; this.layout(); this.changed(); return this.getState(source); }
+  async navigate(id: string, url: string, source: BrowserSource): Promise<BrowserState> { const done = this.beginAction(source); try { const p = this.getPage(id), target = validUrl(url); this.invalidate(p); try { await this.load(p, target); } catch { return fail("BROWSER_NAVIGATION_FAILED"); } return this.getState(source); } finally { done(); } }
   private navigateUntilReady(p: Page, startNavigation: () => void | Promise<void>): Promise<void> {
     p.activeLoad?.cancel();
     const token: NavigationTask = { cancel: () => {} }; p.activeLoad = token;
@@ -193,6 +275,12 @@ export class AssistantBrowser {
     catch { if (this.pages.get(id) === p && p.generation === generation) this.invalidate(p); return fail("BROWSER_SNAPSHOT_FAILED"); }
     if (!this.pages.has(id) || p.generation !== generation) return fail("BROWSER_SNAPSHOT_STALE");
     if (!data || typeof data !== "object") return fail("BROWSER_SNAPSHOT_FAILED");
+    this.agentProfileId();
+    if ("loginRequired" in data && data.loginRequired === true) {
+      this.loginPage = p;
+      void this.requestTakeover("operator").catch(() => {});
+      return fail("BROWSER_TAKEOVER_ACTIVE");
+    }
     const raw = data as { text?: unknown; elements?: unknown; viewportUnavailable?: unknown }; if (raw.viewportUnavailable === true) return fail("BROWSER_PAGE_NOT_VISIBLE"); if (!Array.isArray(raw.elements)) return fail("BROWSER_SNAPSHOT_FAILED");
     const elements = raw.elements.slice(0, 80).map((item: unknown) => { const e = item && typeof item === "object" ? item as Record<string, unknown> : {}; return { ref: bounded(e.ref, 3), role: bounded(e.role, 40), name: bounded(e.name, 160) }; }).filter(e => /^[1-9]\d{0,2}$/.test(e.ref));
     const result: BrowserSnapshot = { pageId: id, snapshotId, url: publicUrl(p.view.webContents.getURL()), title: bounded(p.view.webContents.getTitle(), 200), untrusted: true, text: bounded(raw.text, 8000), elements };
@@ -260,21 +348,49 @@ export class AssistantBrowser {
   back(id: string, source: BrowserSource): Promise<void> { return this.history(id, source, "back"); }
   forward(id: string, source: BrowserSource): Promise<void> { return this.history(id, source, "forward"); }
   reload(id: string, source: BrowserSource): Promise<void> { return this.history(id, source, "reload"); }
-  close(id: string, source: BrowserSource): BrowserState { this.requireSource(source); const p = this.getPage(id); p.activeLoad?.cancel(); this.invalidate(p); this.pages.delete(id); if (this.activePageId === id) this.activePageId = this.pages.keys().next().value ?? null; this.layout(); p.view.webContents.close(); this.changed(); return this.getState(); }
+  close(id: string, source: BrowserSource): BrowserState {
+    this.requireSource(source);
+    const p = this.getPage(id);
+    p.activeLoad?.cancel();
+    this.invalidate(p);
+    this.closingPages.add(p);
+    this.pages.delete(id);
+    if (this.activePageId === id) this.activePageId = this.pages.keys().next().value ?? null;
+    this.layout();
+    p.view.webContents.close({ waitForBeforeUnload: false });
+    this.changed();
+    return this.getState(source);
+  }
   requestTakeover(source: BrowserSource): Promise<BrowserState> {
     if (source !== "operator") return Promise.reject(new AssistantBrowserError("BROWSER_SOURCE_FORBIDDEN"));
     try { this.requireSource(source); } catch (error) { return Promise.reject(error); }
     if (this.pendingTakeover) return this.pendingTakeover;
     this.takeoverPending = true;
-    const settled = this.activeActions ? new Promise<void>(resolve => this.actionWaiters.push(resolve)) : Promise.resolve();
+    const settled = this.activeActions || this.closingPages.size ? new Promise<void>(resolve => this.actionWaiters.push(resolve)) : Promise.resolve();
     this.pendingTakeover = settled.then(async () => {
       await Promise.resolve(); // Allow completed action promises to settle before publishing takeover.
       if (this.disposed) return fail("BROWSER_DISPOSED");
+      for (const page of this.pages.values()) this.invalidate(page);
       this.takingOver = true; this.takeoverPending = false; this.changed(); return this.getState();
     }).finally(() => { this.takeoverPending = false; this.pendingTakeover = null; });
     return this.pendingTakeover;
   }
   takeover(source: BrowserSource): BrowserState { this.requireSource(source); if (source !== "operator") return fail("BROWSER_SOURCE_FORBIDDEN"); this.takingOver = true; this.changed(); return this.getState(); }
+  async resumeAfterLogin(): Promise<void> {
+    const page = this.loginPage;
+    if (page && this.pages.has(page.id)) {
+      const generation = page.generation;
+      const contents = page.view.webContents;
+      if (this.activePageId !== page.id || contents.isLoading() ||
+          await withExecutionDeadline(contents.executeJavaScriptInIsolatedWorld(947, [{ code: LOGIN_FORM }])) !== false ||
+          this.activePageId !== page.id || generation !== page.generation || contents.isDestroyed() || contents.isLoading()) {
+        return fail("BROWSER_TAKEOVER_ACTIVE");
+      }
+    }
+    this.agentProfileId();
+    this.loginPage = null;
+    this.resume("operator");
+  }
   resume(source: BrowserSource): BrowserState { if (source !== "operator") return fail("BROWSER_SOURCE_FORBIDDEN"); this.requireSource(source); if (this.takeoverPending) return fail("BROWSER_TAKEOVER_ACTIVE"); this.takingOver = false; this.changed(); return this.getState(); }
   setBounds(bounds: BrowserBounds | null): void {
     if (bounds && (!Number.isSafeInteger(bounds.x) || !Number.isSafeInteger(bounds.y) || !Number.isSafeInteger(bounds.width) || !Number.isSafeInteger(bounds.height) || bounds.x < 0 || bounds.y < 0 || bounds.width <= 0 || bounds.height <= 0)) fail("BROWSER_BOUNDS_INVALID");

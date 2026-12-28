@@ -55,22 +55,63 @@ def contract(snapshot: competition.Snapshot):
     )
 
 
+def _verified_inputs(folder: Path, snapshot, key: str, account_hash: str):
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("输入目录不完整")
+    manifest_path = folder / "manifest.json"
+    if (
+        manifest_path.is_symlink()
+        or not manifest_path.is_file()
+        or manifest_path.stat().st_size > 4096
+    ):
+        raise ValueError("输入清单无效")
+    info = study_store.read(manifest_path)
+    if (
+        info["contract"] != key
+        or info["account"] != account_hash
+        or info["source"] != "kaggle-api"
+    ):
+        raise PermissionError("数据来源、赛规版本或账号已变化")
+    hashes = info["hashes"]
+    if not isinstance(hashes, dict) or set(hashes) != FILES:
+        raise ValueError("输入清单无效")
+
+    scored = {}
+    for file in snapshot.files:
+        path = folder / file.name
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != file.size:
+            raise ValueError("输入文件大小不匹配")
+        with path.open("rb") as stream:
+            data = stream.read(file.size + 1)
+        if len(data) != file.size or digest(data) != hashes[file.name]:
+            raise ValueError("输入文件摘要不匹配")
+        if file.name != "practice_puzzles.csv":
+            scored[file.name] = data
+    puzzles = scored["puzzles.csv"]
+    sample = santa.evaluate(puzzles, scored["sample_submission.csv"])
+    if type(info["sampleScore"]) is not int or sample.score != info["sampleScore"]:
+        raise ValueError("官方样例评分不匹配")
+    return info, puzzles
+
+
 def acquire(folder: Path, snapshot, api, account: str):
-    """Publish one complete private input directory or none at all."""
+    """Publish one complete private input directory or reuse it after verification."""
     key = contract(snapshot)
-    state = api.probe(santa.SLUG)
-    if state["entered"] is not True or identity(state["account"]) != identity(account):
-        raise PermissionError("下载账号或报名状态不匹配")
+    account_hash = identity(account)
     folder.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     with cross_process_file_lock(folder, timeout=0):
-        if folder.exists():
-            raise FileExistsError("输入目录已存在，请复用已验证的输入")
+        if folder.is_symlink() or folder.exists():
+            manifest, _ = _verified_inputs(folder, snapshot, key, account_hash)
+            return manifest
+        state = api.probe(santa.SLUG)
+        if state["entered"] is not True or identity(state["account"]) != account_hash:
+            raise PermissionError("下载账号或报名状态不匹配")
         with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
             root = Path(temp)
             hashes = {}
             for f in snapshot.files:
-                data = api.download(santa.SLUG, f.name)
-                if len(data) != f.size:
+                data = api.download(santa.SLUG, f.name, account=account)
+                if not isinstance(data, bytes) or len(data) != f.size:
                     raise ValueError("下载文件大小不匹配")
                 (root / f.name).write_bytes(data)
                 hashes[f.name] = digest(data)
@@ -81,7 +122,7 @@ def acquire(folder: Path, snapshot, api, account: str):
             manifest = {
                 "contract": key,
                 "hashes": hashes,
-                "account": identity(account),
+                "account": account_hash,
                 "sampleScore": sample.score,
                 "source": "kaggle-api",
             }
@@ -91,25 +132,17 @@ def acquire(folder: Path, snapshot, api, account: str):
 
 
 def review(folder: Path, snapshot, raw: bytes, account: str):
-    info = study_store.read(folder / "manifest.json")
     key = contract(snapshot)
-    if (
-        info["contract"] != key
-        or info["account"] != identity(account)
-        or info["source"] != "kaggle-api"
-    ):
-        raise PermissionError("数据来源、赛规版本或账号已变化")
-    puzzles = (folder / "puzzles.csv").read_bytes()
-    if digest(puzzles) != info["hashes"]["puzzles.csv"]:
-        raise ValueError("正式题集已变化")
+    account_hash = identity(account)
+    info, puzzles = _verified_inputs(folder, snapshot, key, account_hash)
     score = santa.evaluate(puzzles, raw)
     if score.score > info["sampleScore"]:
         raise ValueError("候选劣于官方样例")
     return Candidate(
         santa.SLUG,
-        identity(account),
+        account_hash,
         score.csvSha256,
-        sha256_hex({"contract": key, "puzzles": digest(puzzles)}),
+        sha256_hex({"contract": key, "puzzles": info["hashes"]["puzzles.csv"]}),
         score.score,
         snapshot.deadline.isoformat(),
     )

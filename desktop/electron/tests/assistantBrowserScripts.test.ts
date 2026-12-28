@@ -17,7 +17,7 @@ function fixture() {
   const field = new Input("text"); field.value = "private input value"; field.attrs["aria-label"] = "Search";
   const button = new Element("BUTTON"); button.innerText = "Search now";
   const nodes = [password, field, button];
-  const doc: any = { documentElement: { clientWidth: 600, clientHeight: 400 }, body: { innerText: "Visible page text" }, activeElement: null, querySelectorAll: () => nodes, elementFromPoint: () => button };
+  const doc: any = { documentElement: { clientWidth: 600, clientHeight: 400 }, body: { innerText: "Visible page text" }, activeElement: null, querySelectorAll: (selector: string) => selector.startsWith("input[type=") ? [] : nodes, elementFromPoint: () => button };
   const context = createContext({ Event: class { constructor(..._args: unknown[]) {} }, document: doc, innerWidth: 600, innerHeight: 400, HTMLElement: Element, HTMLAnchorElement: Anchor, HTMLInputElement: Input, HTMLTextAreaElement: Textarea,
     getComputedStyle: () => ({ visibility: "visible", display: "block", opacity: "1" }) });
   const run = (script: string) => runInNewContext(script, context);
@@ -100,4 +100,9 @@ describe("isolated browser page scripts", () => {
     f.button.innerText = "Search now"; f.button.isConnected = false; expect(f.run(targetScript("2", "click"))).toBeNull();
     f.button.isConnected = true; f.doc.elementFromPoint = () => ({}); expect(f.run(targetScript("2", "click"))).toBeNull();
   });
+});
+it("drops the entire snapshot before reading page text on a visible authentication form", () => {
+  const f = fixture();
+  f.doc.querySelectorAll = () => [{ checkVisibility: () => true }];
+  expect(f.run(snapshotScript("sensitive"))).toEqual({ loginRequired: true });
 });

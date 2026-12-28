@@ -181,7 +181,12 @@ def fixture_data():
 def test_acquire_review_and_pinning(tmp_path, monkeypatch):
     api = Channel("api")
     files = fixture_data()
-    api.download = lambda slug, name: files[name]
+
+    def download(slug, name, *, account):
+        assert (slug, account) == (SLUG, ACCOUNT)
+        return files[name]
+
+    api.download = download
     pages = {
         "Evaluation": "example",
         "data-description": "calculator",

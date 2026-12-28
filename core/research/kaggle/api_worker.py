@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import os
@@ -228,11 +229,22 @@ def _read_member(archive, member, max_size):
     return result
 
 
-def _download(api, slug, filename):
+def _require_download_account(api, account):
+    current = api.get_config_value("username")
+    if not valid_account(current) or current.casefold() != account.casefold():
+        raise PermissionError("Kaggle download account mismatch")
+    return current.casefold()
+
+
+def _download(api, slug, filename, *, account=None):
     validate_filename(filename)
+    if account is not None:
+        _require_download_account(api, account)
     if not _entry(api, slug).user_has_entered:
         raise PermissionError("Kaggle competition enrollment required")
     with tempfile.TemporaryDirectory(prefix="kg-file-") as temp:
+        if account is not None:
+            _require_download_account(api, account)
         api.competition_download_file(slug, filename, path=temp, quiet=True)
         path = _only_output(temp, {filename, filename + ".zip"}, MAX_DOWNLOAD)
         if path.name == filename and (
@@ -333,8 +345,20 @@ def execute(api, request):
     if operation == "lookup":
         return _lookup(api, slug, request["mark"])
     if operation == "download":
-        data = _download(api, slug, request["filename"])
-        return {"data": base64.b64encode(data).decode("ascii")}
+        filename = request["filename"]
+        account = request.get("account")
+        if "account" in request and not valid_account(account):
+            raise ValueError("Invalid Kaggle account")
+        data = _download(api, slug, filename, account=account)
+        reply = {"data": base64.b64encode(data).decode("ascii")}
+        if account is not None:
+            reply.update(
+                filename=filename,
+                account=_require_download_account(api, account),
+                size=len(data),
+                sha256=hashlib.sha256(data).hexdigest(),
+            )
+        return reply
     if operation == "ranking":
         return _ranking(api, slug, request["team"])
     raise ValueError("Unsupported Kaggle API operation")

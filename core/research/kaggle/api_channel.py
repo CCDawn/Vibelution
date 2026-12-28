@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -73,7 +74,7 @@ class ApiChannel:
             )
             limit = 4096
             if operation == "download":
-                limit = ((api_worker.MAX_DOWNLOAD + 2) // 3) * 4 + 32
+                limit = ((api_worker.MAX_DOWNLOAD + 2) // 3) * 4 + 1024
             if len(result.stdout) <= limit:
                 reply = json.loads(result.stdout)
                 if isinstance(reply, dict) and "unavailable" not in reply:
@@ -126,15 +127,36 @@ class ApiChannel:
             raise ApiUnavailable("Kaggle submission receipt could not be verified")
         return reply
 
-    def download(self, slug: str, filename: str) -> bytes:
+    def download(
+        self, slug: str, filename: str, *, account: str | None = None
+    ) -> bytes:
         api_worker.validate_filename(filename)
-        reply = self._call("download", slug, filename=filename)
+        if account is None:
+            reply = self._call("download", slug, filename=filename)
+        else:
+            if not api_worker.valid_account(account):
+                raise ValueError("Invalid Kaggle account")
+            reply = self._call("download", slug, filename=filename, account=account)
+            if (
+                set(reply) != {"data", "filename", "account", "size", "sha256"}
+                or reply["filename"] != filename
+                or not api_worker.valid_account(reply["account"])
+                or reply["account"].casefold() != account.casefold()
+                or type(reply["size"]) is not int
+                or not 0 <= reply["size"] <= api_worker.MAX_DOWNLOAD
+            ):
+                raise ApiUnavailable("Kaggle download could not be verified")
         try:
             data = base64.b64decode(reply["data"], validate=True)
         except (KeyError, ValueError, TypeError):
             raise ApiUnavailable("Kaggle download could not be verified") from None
         if len(data) > api_worker.MAX_DOWNLOAD:
             raise ApiUnavailable("Kaggle download exceeds the supported size")
+        if account is not None and (
+            len(data) != reply["size"]
+            or hashlib.sha256(data).hexdigest() != reply["sha256"]
+        ):
+            raise ApiUnavailable("Kaggle download could not be verified")
         return data
 
     def ranking(self, slug: str, team: str) -> dict:

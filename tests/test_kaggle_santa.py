@@ -1,12 +1,18 @@
 """Local Santa replay, including independently generated full-sized input sets."""
 
+import base64
 import csv
 import hashlib
 import io
 import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
+from core.research.kaggle import santa_study
+from core.research.kaggle.api_channel import ApiChannel
 from core.research.kaggle.santa import (
     EVALUATOR,
     SLUG,
@@ -231,3 +237,109 @@ def test_practice_is_a_separate_complete_set():
         evaluate_practice(puzzles, _submission('[["/",0,0,0]]', ids=_PRACTICE_IDS[:-1]))
     with pytest.raises(ValueError, match="incorrect lower_bound"):
         evaluate_practice(_puzzles((*first[:-1], "0"), practice=True), submission)
+
+
+@pytest.fixture
+def official_inputs(monkeypatch):
+    files = {
+        "puzzles.csv": _puzzles(),
+        "practice_puzzles.csv": _puzzles(
+            ("[3]", "[3]", "9", "48", "tiny", "easy", "0"), practice=True
+        ),
+        "sample_submission.csv": _submission(),
+    }
+    pages = {
+        "rules": "rules",
+        "timeline": "timeline",
+        "evaluation": "evaluation",
+        "data-description": "data description",
+    }
+    snapshot = SimpleNamespace(
+        slug=SLUG,
+        deadline=datetime(2099, 1, 1, tzinfo=UTC),
+        pages=pages,
+        dailyLimit=100,
+        finalLimit=2,
+        files=[
+            SimpleNamespace(name=name, size=len(data), creationDate=None)
+            for name, data in files.items()
+        ],
+    )
+    monkeypatch.setattr(
+        santa_study,
+        "_SPEC",
+        {
+            name: hashlib.sha256(pages[name].encode()).hexdigest()
+            for name in santa_study._SPEC
+        },
+    )
+    return snapshot, files
+
+
+def _official_channel(monkeypatch, files):
+    channel = ApiChannel("laptop")
+
+    def reply(operation, slug, **fields):
+        assert slug == SLUG
+        if operation == "probe":
+            return {"account": "Owner", "entered": True, "remaining": 100}
+        assert operation == "download" and fields["account"] == "OWNER"
+        filename = fields["filename"]
+        raw = files[filename]
+        return {
+            "data": base64.b64encode(raw).decode("ascii"),
+            "filename": filename,
+            "account": "owner",
+            "size": len(raw),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        }
+
+    call = Mock(side_effect=reply)
+    monkeypatch.setattr(channel, "_call", call)
+    return channel, call
+
+
+def test_acquire_binds_each_request_and_reuses_only_a_complete_pinned_directory(
+    tmp_path, monkeypatch, official_inputs
+):
+    snapshot, files = official_inputs
+    root = tmp_path / "inputs"
+    channel, transport = _official_channel(monkeypatch, files)
+    manifest = santa_study.acquire(root, snapshot, channel, "OWNER")
+    assert manifest["sampleScore"] == 0
+    assert transport.call_args_list == [
+        call("probe", SLUG),
+        *(call("download", SLUG, filename=name, account="OWNER") for name in files),
+    ]
+    transport.reset_mock()
+    assert santa_study.acquire(root, snapshot, channel, "owner") == manifest
+    with pytest.raises(PermissionError):
+        santa_study.acquire(root, snapshot, channel, "another")
+    practice = root / "practice_puzzles.csv"
+    original = practice.read_bytes()
+    practice.write_bytes(b"x" + original[1:])
+    with pytest.raises(ValueError, match="摘要"):
+        santa_study.acquire(root, snapshot, channel, "OWNER")
+    assert practice.read_bytes() == b"x" + original[1:]
+    transport.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["size", "sample"])
+def test_acquire_does_not_publish_partial_or_unscorable_inputs(
+    tmp_path, monkeypatch, official_inputs, failure
+):
+    snapshot, files = official_inputs
+    # The worker receipt matches the returned bytes, including when they disagree
+    # with the official snapshot or the strict scored puzzle/sample contract.
+    if failure == "size":
+        files["sample_submission.csv"] += b"\n"
+    else:
+        files["sample_submission.csv"] = files["sample_submission.csv"].replace(
+            b"scored_1000", b"scored_0000"
+        )
+    channel, _ = _official_channel(monkeypatch, files)
+    root = tmp_path / "inputs"
+    with pytest.raises(ValueError):
+        santa_study.acquire(root, snapshot, channel, "OWNER")
+    assert not root.exists()
+    assert not [path for path in tmp_path.iterdir() if path.is_dir()]

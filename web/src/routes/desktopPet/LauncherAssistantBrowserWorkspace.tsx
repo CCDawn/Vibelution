@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
-import { ArrowLeft, ArrowRight, Globe, Maximize2, MessageCircle, PanelRightClose, Plus, RotateCw, X } from "lucide-react";
-import { browserState, launcherBrowserBridge, safeBrowserUrl, type BrowserOperation, type BrowserState } from "../../api/launcherAssistantBrowser";
+import { ArrowLeft, ArrowRight, Globe, Maximize2, MessageCircle, PanelRightClose, Plus, RotateCw, UserRound, X } from "lucide-react";
+import { browserState, launcherBrowserBridge, safeBrowserUrl, type BrowserAccountOperation, type BrowserOperation, type BrowserState, type KaggleVerification } from "../../api/launcherAssistantBrowser";
 import type { LauncherControlContinuation } from "./useLauncherControlContinuation";
 import { PANE_RESIZE_HANDLE_WIDTH } from "../../components/layout/paneLayoutPersistence";
 import { WORKBENCH_LAYOUT_IDS } from "../../components/layout/workbenchLayoutIds";
@@ -8,12 +8,13 @@ import { useShellI18n } from "../../i18n/useShellI18n";
 import { VButton, VIconButton, VInput, VSplitWorkspace } from "../../components/vui";
 import { LAUNCHER_DIALOGUE_REQUEST_EVENT } from "../../app/launcherNavigationModel";
 import { LauncherAssistantRoute } from "./LauncherAssistantRoute";
+import { BrowserAccountsPanel } from "./BrowserAccountsPanel";
 import styles from "./LauncherAssistantBrowserWorkspace.styles";
 
 const COPY = {
   zh: {
     browser: "浏览器", web: "网页", webPage: "网页", tabs: "网页标签", closeTab: "关闭",
-    ownedByUser: "你正在操作", ownedByAssistant: "助理可操作",
+    ownedByUser: "你正在操作", ownedByAssistant: "助理可操作", accounts: "浏览器账号", agentDisallowed: "当前资料未授权助理",
     takeOver: "接手", handOff: "交给助理并继续", waiting: "等待当前操作",
     backToChat: "回到对话", expandWeb: "展开网页", collapseWeb: "收起网页",
     newPage: "新建网页", back: "后退", forward: "前进", reload: "刷新",
@@ -26,7 +27,7 @@ const COPY = {
   },
   en: {
     browser: "Browser", web: "Web", webPage: "Web page", tabs: "Web tabs", closeTab: "Close",
-    ownedByUser: "You're in control", ownedByAssistant: "Assistant is in control",
+    ownedByUser: "You're in control", ownedByAssistant: "Assistant is in control", accounts: "Browser accounts", agentDisallowed: "Assistant access is off for this profile",
     takeOver: "Take over", handOff: "Hand off and continue", waiting: "Waiting for the current action",
     backToChat: "Back to conversation", expandWeb: "Expand web page", collapseWeb: "Collapse web page",
     newPage: "New web page", back: "Back", forward: "Forward", reload: "Reload",
@@ -43,6 +44,15 @@ const empty: BrowserState = { pages: [], activePageId: null, takeover: false };
 const chatMinWidth = 280;
 const browserMinWidth = 360;
 
+function verificationContextChanged(previous: BrowserState, next: BrowserState): boolean {
+  return previous.accounts?.activeId !== next.accounts?.activeId || previous.activePageId !== next.activePageId
+    || previous.pages.length !== next.pages.length
+    || next.pages.some(page => {
+      const old = previous.pages.find(item => item.id === page.id);
+      return !old || old.url !== page.url || (!old.loading && page.loading);
+    });
+}
+
 export function LauncherAssistantBrowserWorkspace({ revealRequested = false, assistantProps }: {
   revealRequested?: boolean;
   assistantProps?: Pick<ComponentProps<typeof LauncherAssistantRoute>, "computerRequested" | "entryIntent" | "onOpenModelSettings">;
@@ -50,6 +60,10 @@ export function LauncherAssistantBrowserWorkspace({ revealRequested = false, ass
   const { lang } = useShellI18n();
   const copy = COPY[lang];
   const [state, setState] = useState<BrowserState>(empty);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [kaggle, setKaggle] = useState<KaggleVerification | null>(null);
+  const accountsTrigger = useRef<HTMLButtonElement>(null);
+  const verificationRevision = useRef(0);
   const [error, setError] = useState("");
   const [address, setAddress] = useState("");
   const [draft, setDraft] = useState(false);
@@ -64,11 +78,17 @@ export function LauncherAssistantBrowserWorkspace({ revealRequested = false, ass
   const stateRevision = useRef(0);
   const ownerPending = useRef(false);
   const currentState = useRef(state);
+  const interrupted = useRef<{
+    intent: ReturnType<LauncherControlContinuation["capture"]>;
+    page: string | null; profile?: string;
+  } | null>(null);
   const continuation = useRef<LauncherControlContinuation | null>(null);
   const bindContinuation = useCallback((control: LauncherControlContinuation | null) => { continuation.current = control; }, []);
+  const agentAllowed = state.accounts?.profiles.find(profile => profile.id === state.accounts?.activeId)?.allowAgent !== false;
   const active = state.pages.find(page => page.id === state.activePageId);
   const webVisible = !collapsed && (!narrow || mobilePage === "web");
   const canShowPage = webVisible && !draft && Boolean(active);
+  useEffect(() => { if (!webVisible) setAccountsOpen(false); }, [webVisible]);
 
   // Legacy browser URLs and native Agent requests reveal the same pane.
   // Explicit dialogue navigation collapses it while the conversation stays mounted.
@@ -82,22 +102,72 @@ export function LauncherAssistantBrowserWorkspace({ revealRequested = false, ass
     return () => window.removeEventListener(LAUNCHER_DIALOGUE_REQUEST_EVENT, returnToDialogue);
   }, []);
 
-  const run = useCallback(async (operation: BrowserOperation) => {
-    setError("");
+  const discardKaggle = useCallback(() => {
+    verificationRevision.current += 1;
+    setKaggle(null);
+  }, []);
+  const acceptState = useCallback((result: BrowserState) => {
+    const { pages, activePageId, takeover } = result;
+    const previous = currentState.current;
+    const next = { pages, activePageId, takeover, accounts: result.accounts ?? previous.accounts };
+    if (verificationContextChanged(previous, next)) discardKaggle();
+    currentState.current = next;
+    setState(next);
+  }, [discardKaggle]);
+  const run = useCallback(async (operation: BrowserOperation, reportError = true) => {
+    if (reportError) setError("");
+    switch (operation.operation) {
+      case "open": case "select": case "close": case "navigate": case "back": case "forward": case "reload":
+      case "switchProfile": case "clearProfile": case "checkKaggle":
+        discardKaggle();
+        break;
+    }
     const revision = stateRevision.current;
-    try { const result = browserState(await launcherBrowserBridge().invoke(operation)); if (revision === stateRevision.current) { currentState.current = result; setState(result); } return result; }
-    catch { setError(copy.operationFailed); return null; }
-  }, [copy]);
+    const context = verificationRevision.current;
+    try {
+      const result = browserState(await launcherBrowserBridge().invoke(operation));
+      if (revision === stateRevision.current) acceptState(result);
+      if (operation.operation === "checkKaggle") {
+        if (!result.kaggle || context !== verificationRevision.current) return null;
+        setKaggle(result.kaggle);
+      }
+      return result;
+    } catch {
+      if (reportError) setError(copy.operationFailed);
+      return null;
+    }
+  }, [acceptState, copy, discardKaggle]);
+  const runAccountOperation = useCallback((operation: BrowserAccountOperation) => {
+    const current = currentState.current;
+    if (current.pages.length && (operation.operation === "switchProfile"
+      || (operation.operation === "clearProfile" && current.accounts?.activeId === operation.profileId))) {
+      return Promise.resolve(null);
+    }
+    return run(operation, false);
+  }, [run]);
   useEffect(() => {
     let live = true;
     try {
       const bridge = launcherBrowserBridge();
-      const unsubscribe = bridge.onChanged(value => { if (!live) return; try { const next = browserState(value); stateRevision.current += 1; if (next.takeover && !currentState.current.takeover) continuation.current?.cancel(); currentState.current = next; setState(next); } catch { setError(copy.stateUnavailable); } });
+      const unsubscribe = bridge.onChanged(value => {
+        if (!live) return;
+        try {
+          const next = browserState(value);
+          stateRevision.current += 1;
+          if (next.takeover && !currentState.current.takeover) {
+            interrupted.current = { intent: continuation.current?.capture() ?? null,
+              page: next.activePageId, profile: next.accounts?.activeId };
+          }
+          acceptState(next);
+        } catch { setError(copy.stateUnavailable); }
+      });
       const revision = stateRevision.current;
-      void bridge.invoke({ operation: "state" }).then(value => { if (live && revision === stateRevision.current) { const next = browserState(value); currentState.current = next; setState(next); } }).catch(() => { if (live) setError(copy.stateUnavailable); });
+      void bridge.invoke({ operation: "state" }).then(value => {
+        if (live && revision === stateRevision.current) acceptState(browserState(value));
+      }).catch(() => { if (live) setError(copy.stateUnavailable); });
       return () => { live = false; unsubscribe(); };
     } catch { setError(copy.browserUnavailable); }
-  }, [copy]);
+  }, [acceptState, copy]);
   useEffect(() => {
     const bridge = window.vibelutionLauncherBrowser;
     if (typeof bridge?.onShow !== "function") return;
@@ -151,15 +221,24 @@ export function LauncherAssistantBrowserWorkspace({ revealRequested = false, ass
     if (result) { setDraft(false); setMobilePage("web"); }
   }
   async function changeOwner() {
-    if (ownerPending.current) return;
+    if (ownerPending.current || (state.takeover && !agentAllowed)) return;
     ownerPending.current = true; setPending(true);
     const resume = state.takeover;
     const control = continuation.current;
     if (!resume) control?.cancel();
-    const intent = resume ? control?.capture() : null;
+    const origin = interrupted.current;
+    const intent = resume ? (origin ? origin.intent : control?.capture()) : null;
+    const sameTask = () => {
+      const now = currentState.current;
+      return !now.takeover && (!origin || (origin.page === now.activePageId && origin.profile === now.accounts?.activeId))
+        && now.accounts?.profiles.find(p => p.id === now.accounts?.activeId)?.allowAgent !== false;
+    };
     try {
       const result = await run({ operation: resume ? "resume" : "takeover" });
-      if (resume && result && !result.takeover && !currentState.current.takeover) control?.complete(intent || null, () => !currentState.current.takeover);
+      if (resume && result && !result.takeover) {
+        interrupted.current = null;
+        if (sameTask()) control?.complete(intent || null, sameTask);
+      }
     } finally { ownerPending.current = false; setPending(false); }
   }
   // A normal browser cannot host Electron views. Keep chat available without
@@ -170,8 +249,11 @@ export function LauncherAssistantBrowserWorkspace({ revealRequested = false, ass
   const browser = <section className={styles.browser} aria-label={copy.browser}>
     <header className={styles.header}>
       <span className={styles.heading}><Globe size={16} />{copy.web}</span>
-      <div className={styles.controls}><span className={styles.ownership}>{state.takeover ? copy.ownedByUser : copy.ownedByAssistant}</span>
-        <VButton isPending={pending} onClick={() => void changeOwner()}>{state.takeover ? copy.handOff : pending ? copy.waiting : copy.takeOver}</VButton>
+      <div className={styles.controls}><span className={styles.ownership}>{!agentAllowed ? copy.agentDisallowed : state.takeover ? copy.ownedByUser : copy.ownedByAssistant}</span>
+        <VButton isPending={pending} isDisabled={state.takeover && !agentAllowed} onClick={() => void changeOwner()}>{state.takeover ? copy.handOff : pending ? copy.waiting : copy.takeOver}</VButton>
+        {state.accounts ? <VButton ref={accountsTrigger} variant="ghost" isIconOnly className={styles.icon}
+          title={copy.accounts} aria-label={copy.accounts} aria-haspopup="dialog" aria-expanded={accountsOpen}
+          onClick={() => setAccountsOpen(true)}><UserRound size={16} /></VButton> : null}
         <VButton variant="ghost" isIconOnly className={styles.icon} aria-label={full ? copy.backToChat : copy.expandWeb} onClick={() => { setFull(!full); if (full && narrow) setMobilePage("chat"); }}>
           {full ? <MessageCircle size={16} /> : <Maximize2 size={16} />}</VButton>
         <VIconButton variant="ghost" className={styles.icon} label={copy.collapseWeb} title={copy.collapseWeb} icon={<PanelRightClose size={16} />} onClick={() => { setFull(false); setCollapsed(true); setMobilePage("chat"); }} /></div>
@@ -203,5 +285,9 @@ export function LauncherAssistantBrowserWorkspace({ revealRequested = false, ass
     <VSplitWorkspace className={`${styles.split} ${!webVisible ? styles.chatOnly : narrow || full ? styles.webOnly : ""}`} resize={{ layoutId: WORKBENCH_LAYOUT_IDS.launcherAssistantBrowser, sidebar: { defaultWidth: 360, minWidth: chatMinWidth, maxWidth: Math.max(chatMinWidth, Math.floor(workspaceWidth - browserMinWidth - PANE_RESIZE_HANDLE_WIDTH)) } }}
       sidebar={<LauncherAssistantRoute embedded navigationOwned {...assistantProps} onControlContinuationReady={bindContinuation} />}
       main={browser} />
+    {webVisible && state.accounts ? <BrowserAccountsPanel accounts={state.accounts} hasTabs={state.pages.length > 0}
+      pageLoading={Boolean(active?.loading)} open={accountsOpen} onOpenChange={setAccountsOpen} lang={lang}
+      onCloseAutoFocus={event => { event.preventDefault(); accountsTrigger.current?.focus(); }}
+      invoke={runAccountOperation} kaggle={kaggle} discardKaggle={discardKaggle} /> : null}
   </div>;
 }

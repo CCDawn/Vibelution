@@ -266,3 +266,154 @@ describe("Launcher browser workspace", () => {
     expect(invoke.mock.calls.some(([payload]) => payload.operation === "navigate")).toBe(false);
   });
 });
+
+describe("Launcher browser accounts", () => {
+  const globalProfile = { id: "global", label: "默认环境", kind: "global", allowAgent: true };
+  const accountProfile = { id: "example", label: "示例账号", kind: "account", allowAgent: false };
+  const accounts = { activeId: "global", profiles: [globalProfile, accountProfile] };
+  const withAccounts = { ...initial, accounts };
+  const withoutTabs = { ...withAccounts, pages: [], activePageId: null };
+  const kaggle = { web: "mismatch", api: "match", entered: true, checkedAt: "2026-12-28T00:00:00.000Z" };
+  let emit: (state: unknown) => void;
+
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+  function dialogButton(label: string) {
+    const found = [...document.body.querySelectorAll("button")].find(node => node.textContent?.trim() === label);
+    if (!found) throw new Error(`Missing account button ${label}`);
+    return found;
+  }
+  function controlByLabel<T extends HTMLElement>(name: string) {
+    const control = [...document.body.querySelectorAll("label")].find(label => label.textContent === name)?.control;
+    if (!control) throw new Error(`Missing field ${name}`);
+    return control as T;
+  }
+  async function enter(name: string, value: string) {
+    const input = controlByLabel<HTMLInputElement>(name);
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setter.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); });
+  }
+  async function select(name: string, value: string) {
+    const input = controlByLabel<HTMLSelectElement>(name);
+    await act(async () => { input.value = value; input.dispatchEvent(new Event("change", { bubbles: true })); });
+  }
+  async function openPanel() { await act(async () => button("浏览器账号").click()); }
+  async function click(label: string) { await act(async () => dialogButton(label).click()); }
+  async function fillCheck() {
+    await enter("预期用户名", " example-user ");
+    await enter("比赛 slug", " santa-2026 ");
+  }
+
+  beforeEach(() => {
+    onChanged.mockImplementation(listener => { emit = listener; return () => {}; });
+    invoke.mockResolvedValue(withAccounts);
+  });
+
+  it("keeps the old state shape and ignores malformed optional state without breaking tabs", async () => {
+    invoke.mockResolvedValue(initial);
+    await render();
+    expect(host.querySelector('button[aria-label="浏览器账号"]')).toBeNull();
+    expect(host.querySelector<HTMLInputElement>('[aria-label="网页地址"]')?.value).toBe(page.url);
+    const invalid = { ...withAccounts, accounts: { ...accounts, activeId: "missing" }, kaggle: { ...kaggle, checkedAt: "invalid" } };
+    expect(browserState(invalid)).toEqual(browserState(initial));
+    expect(browserState({ ...withAccounts, kaggle })).toMatchObject({ accounts, kaggle });
+  });
+
+  it("selects, creates and authorizes profiles through the operator bridge", async () => {
+    invoke.mockImplementation(async payload => {
+      if (payload.operation === "switchProfile") {
+        return { ...withoutTabs, accounts: { ...accounts, activeId: "example" } };
+      }
+      if (payload.operation === "allowAgent") {
+        return { ...withoutTabs, accounts: { activeId: "example", profiles: [globalProfile, { ...accountProfile, allowAgent: true }] } };
+      }
+      return withoutTabs;
+    });
+    await render();
+    await openPanel();
+    expect(dialog()).toBeTruthy();
+    await select("选择资料", "example");
+    await click("切换到此资料");
+    expect(invoke).toHaveBeenCalledWith({ operation: "switchProfile", profileId: "example" });
+    expect(dialog().textContent).toContain("当前使用 · 示例账号");
+    expect(host.textContent).toContain("当前资料未授权助理");
+    await act(async () => controlByLabel<HTMLInputElement>("允许 Agent 使用此资料").click());
+    expect(invoke).toHaveBeenCalledWith({ operation: "allowAgent", profileId: "example", allowed: true });
+    expect(controlByLabel<HTMLInputElement>("允许 Agent 使用此资料").checked).toBe(true);
+    await select("资料类型", "project");
+    await enter("资料名称", " 测试项目 ");
+    await click("创建资料");
+    expect(invoke).toHaveBeenCalledWith({ operation: "createProfile", kind: "project", label: "测试项目" });
+  });
+
+  it("blocks switching and active-profile clearing with tabs, and confirms the exact inactive profile", async () => {
+    await render();
+    await openPanel();
+    expect(dialogButton("清除网站数据").disabled).toBe(true);
+    await select("选择资料", "example");
+    expect(dialogButton("切换到此资料").disabled).toBe(true);
+    await click("清除网站数据");
+    expect(document.body.textContent).toContain("将清除「示例账号」的网站数据");
+    expect(invoke.mock.calls.some(([payload]) => payload.operation === "clearProfile")).toBe(false);
+    await click("取消");
+    expect(invoke.mock.calls.some(([payload]) => payload.operation === "clearProfile")).toBe(false);
+    await click("清除网站数据");
+    await click("确认清除");
+    expect(invoke).toHaveBeenCalledWith({ operation: "clearProfile", profileId: "example" });
+    expect(dialog().textContent).toContain("网站数据已清除");
+    await act(async () => emit(withoutTabs));
+    expect(dialogButton("切换到此资料").disabled).toBe(false);
+  });
+
+  it("shows separate Kaggle verdicts and a timestamp, then discards them on navigation or profile switch", async () => {
+    invoke.mockImplementation(async payload => payload.operation === "checkKaggle" ? { ...withAccounts, kaggle } : withAccounts);
+    await render();
+    await openPanel();
+    expect(dialog().textContent).toContain("Your/My Profile");
+    expect(dialog().textContent).toContain("本机的 Kaggle 官方授权");
+    expect(dialog().textContent).toContain("santa-2026, squares-in-squares, playground-series-s6e12");
+    await enter("预期用户名", "example-user");
+    await enter("比赛 slug", "unsupported-slug");
+    expect(dialogButton("核验 Kaggle").disabled).toBe(true);
+    await fillCheck();
+    await click("核验 Kaggle");
+    expect(invoke).toHaveBeenCalledWith({ operation: "checkKaggle", account: "example-user", slug: "santa-2026" });
+    expect([...dialog().querySelectorAll("dd")].slice(0, 3).map(node => node.textContent)).toEqual(["不匹配", "匹配", "已参赛"]);
+    expect(dialog().querySelector("time")?.dateTime).toBe(kaggle.checkedAt);
+    await act(async () => emit({ ...withAccounts, pages: [{ ...page, url: "https://example.com/next" }] }));
+    expect(dialog().querySelector("time")).toBeNull();
+    await act(async () => emit(withAccounts));
+    await click("核验 Kaggle");
+    expect(dialog().querySelector("time")).toBeTruthy();
+    await act(async () => emit({ ...withoutTabs, accounts: { ...accounts, activeId: "example" } }));
+    expect(dialog().querySelector("time")).toBeNull();
+  });
+
+  it("drops a late check result after a same-address reload starts", async () => {
+    let resolve!: (value: unknown) => void;
+    invoke.mockImplementation(async payload => payload.operation === "checkKaggle"
+      ? new Promise(done => { resolve = done; })
+      : withAccounts);
+    await render();
+    await openPanel();
+    await fillCheck();
+    await click("核验 Kaggle");
+    await act(async () => emit({ ...withAccounts, pages: [{ ...page, loading: true }] }));
+    await act(async () => emit(withAccounts));
+    await act(async () => resolve({ ...withAccounts, kaggle }));
+    expect(dialog().querySelector("time")).toBeNull();
+  });
+});
+it("pins the interrupted task at takeover and refuses to continue on a different page", async () => {
+  const interrupted = { requestId: "before-login" };
+  control.capture.mockReturnValue(interrupted);
+  await render();
+  const notify = onChanged.mock.calls[0][0];
+  await act(async () => notify({ ...initial, takeover: true }));
+  expect(control.capture).toHaveBeenCalledOnce();
+  const switched = { ...initial, pages: [{...page,id:"two"}], activePageId:"two" };
+  await act(async () => notify({...switched,takeover:true}));
+  invoke.mockResolvedValue(switched);
+  await act(async () => button("交给助理并继续").click());
+  expect(control.complete).not.toHaveBeenCalled();
+  expect(control.capture).toHaveBeenCalledOnce();
+});

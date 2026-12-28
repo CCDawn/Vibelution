@@ -1,6 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ views: [] as any[], ses: null as any }));
+const mocks = vi.hoisted(() => ({ views: [] as any[], ses: null as any, partitions: new Map<string, any>() }));
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
   class Contents extends EventEmitter {
@@ -13,21 +16,33 @@ vi.mock("electron", async () => {
     close() { this.destroyed = true; this.emit("destroyed"); }
   }
   class View { webContents = new Contents(); setBounds = vi.fn(); getBounds = () => ({ x: 0, y: 0, width: 100, height: 100 }); constructor(public options: unknown) { mocks.views.push(this); } }
-  class Session extends EventEmitter { setPermissionCheckHandler = vi.fn(); setPermissionRequestHandler = vi.fn(); }
+  class Session extends EventEmitter {
+    setPermissionCheckHandler = vi.fn();
+    setPermissionRequestHandler = vi.fn();
+    closeAllConnections = vi.fn(async () => {});
+    clearData = vi.fn(async () => {});
+    clearCache = vi.fn(async () => {});
+    clearAuthCache = vi.fn(async () => {});
+  }
   mocks.ses = new Session();
-  return { WebContentsView: View, session: { fromPartition: vi.fn(() => mocks.ses) } };
+  return { WebContentsView: View, session: { fromPartition: vi.fn((partition: string) => {
+    if (partition === "persist:vibelution-assistant-browser") return mocks.ses;
+    if (!mocks.partitions.has(partition)) mocks.partitions.set(partition, new Session());
+    return mocks.partitions.get(partition);
+  }) } };
 });
 import { AssistantBrowser } from "../src/browser/assistantBrowser.js";
+import { createBrowserMainControl, invokeOperatorBrowser } from "../src/browser/browserMainControl.js";
 class Host extends EventEmitter {
   destroyed = false; visible = true; minimized = false; contentView = { addChildView: vi.fn(), removeChildView: vi.fn() };
   isDestroyed() { return this.destroyed; } isVisible() { return this.visible; } isMinimized() { return this.minimized; } getContentSize() { return [600, 400]; }
 }
-function setup() {
-  const host = new Host(), changed = vi.fn(); const browser = new AssistantBrowser({ getHost: () => host as never, onChanged: changed });
+function setup(profilesPath?: string) {
+  const host = new Host(), changed = vi.fn(); const browser = new AssistantBrowser({ getHost: () => host as never, onChanged: changed, profilesPath });
   browser.setBounds({ x: 0, y: 0, width: 500, height: 300 });
   return { host, browser, changed };
 }
-beforeEach(() => { mocks.views.length = 0; });
+beforeEach(() => { mocks.views.length = 0; mocks.partitions.clear(); });
 describe("Assistant embedded browser isolation", () => {
   it("uses a sandboxed separate session, denies permissions, popups, downloads and dangerous navigation", async () => {
     const { browser } = setup(); await browser.open("https://example.com", "operator"); const view = mocks.views[0], w = view.webContents;
@@ -352,4 +367,136 @@ describe("Assistant embedded browser isolation", () => {
     expect(() => browser.setBounds({ x: 0, y: 0, width: 0, height: 10 })).toThrow("BROWSER_BOUNDS_INVALID");
     browser.dispose(); expect(view.webContents.destroyed).toBe(true);
   });
+});
+
+describe("Browser profiles", () => {
+  it("isolates persistent and temporary partitions and reloads only durable metadata", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vibelution-browser-profiles-"));
+    try {
+      const path = join(dir, "profiles.json");
+      const { browser } = setup(path);
+      const run = (payload: unknown) => invokeOperatorBrowser(browser, payload);
+      const account = (await run({ operation: "createProfile", kind: "account", label: " Account " })).accounts!.profiles[1];
+      await run({ operation: "createProfile", kind: "project", label: "Project" });
+      const temporary = (await run({ operation: "createProfile", kind: "temporary", label: "Temp" })).accounts!.profiles[3];
+      expect(account).toMatchObject({ kind: "account", label: "Account", allowAgent: false });
+      await run({ operation: "switchProfile", profileId: account.id });
+      const accountPage = await run({ operation: "open", url: "https://account.example/" });
+      const accountView = mocks.views[0];
+      const partition = accountView.options.webPreferences.partition;
+      expect(partition).toMatch(/^persist:/);
+      expect(partition).not.toBe("persist:vibelution-assistant-browser");
+      expect(browser.activeWebContents()).toBe(accountView.webContents);
+      expect(mocks.partitions.get(partition).setPermissionCheckHandler.mock.lastCall[0]()).toBe(false);
+      await expect(run({ operation: "switchProfile", profileId: temporary.id })).rejects.toThrow("BROWSER_PROFILE_TABS_OPEN");
+      await run({ operation: "close", pageId: accountPage.activePageId });
+      expect(browser.activeWebContents()).toBeNull();
+      await run({ operation: "allowAgent", profileId: account.id, allowed: true });
+      const restarted = setup(path).browser;
+      expect(restarted.getOperatorState().accounts).toMatchObject({ activeId: account.id, profiles: [{ kind: "global" }, { id: account.id, allowAgent: true }, { kind: "project" }] });
+      await restarted.open("https://example.com/", "assistant");
+      expect(mocks.views.at(-1).options.webPreferences.partition).toBe(partition);
+      restarted.dispose();
+
+      await run({ operation: "switchProfile", profileId: temporary.id });
+      await run({ operation: "open", url: "https://temp.example/" });
+      expect(mocks.views.at(-1).options.webPreferences.partition).not.toMatch(/^persist:/);
+      expect(setup(path).browser.getOperatorState().accounts?.activeId).toBe("global");
+      const stored = readFileSync(path, "utf8");
+      expect(stored).not.toContain(temporary.id);
+      expect(stored).not.toContain("https://");
+      browser.dispose();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("blocks Agent state, reads, workspace activation and writes and revokes access with open tabs", async () => {
+    const { browser, changed } = setup();
+    browser.createProfile("account", "Private");
+    const profileId = browser.getOperatorState().accounts!.profiles[1].id;
+    browser.switchProfile(profileId);
+    const pageId = (await browser.open("https://example.com/", "operator")).activePageId!;
+    const ensureWorkspace = vi.fn(async () => {});
+    const control = createBrowserMainControl({ browser: () => browser, ensureWorkspace });
+    const deliveryId = "a".repeat(32);
+    const commands = [
+      { action: "browser_state" },
+      { action: "browser_show" },
+      { action: "browser_read", pageId },
+      { action: "browser_open", url: "https://example.com/" },
+      { action: "browser_navigate", pageId, url: "https://example.net/" },
+    ] as const;
+    for (const command of commands) {
+      expect(await control({ deliveryId, ...command })).toEqual({
+        schemaVersion: 1, operation: command.action.slice(8), code: "BROWSER_SOURCE_FORBIDDEN",
+      });
+    }
+    expect(ensureWorkspace).not.toHaveBeenCalled();
+    expect(mocks.views[0].webContents.execute).not.toHaveBeenCalled();
+    expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ accounts: expect.objectContaining({ activeId: profileId }) }));
+
+    browser.allowAgent(profileId, true);
+    const snap = await browser.snapshot(pageId);
+    expect(await control({ deliveryId, action: "browser_state" })).toEqual({
+      schemaVersion: 1, operation: "state", code: "ok", state: browser.getState(),
+    });
+    let finish!: (result: unknown) => void;
+    mocks.views[0].webContents.execute.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const pending = control({ deliveryId, action: "browser_read", pageId });
+    browser.allowAgent(profileId, false);
+    finish({ text: "private", elements: [] });
+    expect(await pending).toEqual({ schemaVersion: 1, operation: "read", code: "BROWSER_SNAPSHOT_STALE" });
+    expect(browser.activeWebContents()).toBe(mocks.views[0].webContents);
+    expect(await control({ deliveryId, action: "browser_state" })).toMatchObject({ code: "BROWSER_SOURCE_FORBIDDEN" });
+    browser.allowAgent(profileId, true);
+    await expect(browser.click(pageId, snap.snapshotId, "1", "assistant")).rejects.toMatchObject({ code: "BROWSER_SNAPSHOT_STALE" });
+  });
+
+  it("clears only the selected partition, guards asynchronous clearing and retains takeover", async () => {
+    const { browser } = setup();
+    browser.createProfile("account", "Clear me");
+    const profileId = browser.getOperatorState().accounts!.profiles[1].id;
+    browser.switchProfile(profileId);
+    const { activePageId } = await browser.open("https://example.com/", "operator");
+    await expect(browser.clearProfile(profileId)).rejects.toThrow("BROWSER_PROFILE_TABS_OPEN");
+    const view = mocks.views[0];
+    view.webContents.close = vi.fn();
+    browser.close(activePageId!, "operator");
+    expect(() => browser.switchProfile("global")).toThrow("BROWSER_PROFILE_TABS_OPEN");
+    view.webContents.destroyed = true;
+    view.webContents.emit("destroyed");
+
+    await browser.requestTakeover("operator");
+    const session = mocks.partitions.get(view.options.webPreferences.partition);
+    let finish!: () => void;
+    session.clearData.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const clearing = invokeOperatorBrowser(browser, { operation: "clearProfile", profileId });
+    await Promise.resolve();
+    await expect(browser.open("https://example.com/", "operator")).rejects.toThrow("BROWSER_PROFILE_BUSY");
+    expect(() => browser.switchProfile("global")).toThrow("BROWSER_PROFILE_BUSY");
+    finish();
+    expect(await clearing).toMatchObject({ takeover: true, accounts: { activeId: profileId } });
+    expect(session.clearData).toHaveBeenCalledOnce();
+    expect(session.clearCache).toHaveBeenCalledOnce();
+    expect(session.clearAuthCache).toHaveBeenCalledOnce();
+    expect(mocks.ses.clearData).not.toHaveBeenCalled();
+    browser.switchProfile("global");
+    await expect(browser.open("https://example.com/", "assistant")).rejects.toThrow("BROWSER_TAKEOVER_ACTIVE");
+    browser.resume("operator");
+    await expect(browser.open("https://example.com/", "assistant")).resolves.toMatchObject({ takeover: false });
+  });
+});
+
+it("requires human control for a login form and rechecks before handing back", async () => {
+  const { browser } = setup();
+  const id = (await browser.open("https://example.com", "assistant")).activePageId!;
+  const w = mocks.views[0].webContents;
+  w.execute.mockResolvedValueOnce({ loginRequired: true });
+  await expect(browser.snapshot(id)).rejects.toThrow("BROWSER_TAKEOVER_ACTIVE");
+  await browser.requestTakeover("operator");
+  expect(browser.getState().takeover).toBe(true);
+  await expect(browser.snapshot(id)).rejects.toThrow("BROWSER_TAKEOVER_ACTIVE");
+  w.execute.mockResolvedValueOnce(true);
+  await expect(invokeOperatorBrowser(browser,{ operation:"resume" })).rejects.toThrow("BROWSER_TAKEOVER_ACTIVE");
+  w.execute.mockResolvedValueOnce(false);
+  expect((await invokeOperatorBrowser(browser,{ operation:"resume" })).takeover).toBe(false);
 });
