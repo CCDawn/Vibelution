@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { readPuzzlePair, type Competition, type CouncilRound, type PuzzleLayout } from "../../api/kaggle";
 import { VButton, VInput } from "../../components/vui";
-import styles from "./SquaresMonitor.styles";
+import styles from "./SquaresPlots.styles";
 
 const routes: Record<string, string> = {
   diagonal: "对角线", oblique: "斜带", corner: "角部构造", portfolio: "组合搜索",
