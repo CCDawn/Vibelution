@@ -351,3 +351,48 @@ def test_materialize_annotates_execution_denied_tools_only():
     assert "本回合不可执行" in materialized[1].description
     assert "需要写权限审批" in materialized[1].description
     assert tools[1].description == "写文件"
+
+
+@pytest.mark.parametrize("role", ["", "personal_assistant"])
+def test_desktop_entries_are_scoped_by_identity_even_with_a_mixed_policy(role):
+    ordinary = "desktop_control_tool"
+    assistant = {
+        f"personal_assistant_{group}_{action}_tool"
+        for group in ("computer", "desktop")
+        for action in ("observe", "action")
+    }
+    sandbox = {"computer_use_task_tool", "computer_use_session_tool"}
+    names = sorted(assistant | sandbox | {ordinary})
+    registry = {
+        "registryVersion": 1, "registryFingerprint": "desktop-entries",
+        "descriptors": [
+            {"name": name, "enabled": True, "capabilities": ["desktop_action"],
+             "risk": "write", "approval": "always", "aliases": []}
+            for name in names
+        ],
+        "tools": [
+            {"name": name, "enabled": True, "runtimeActive": True, "llmVisible": True}
+            for name in names
+        ],
+    }
+    runtime = {
+        "agentId": "desktop-scope", "turnId": "t",
+        "agent": {"agentId": "desktop-scope", "primaryMode": "chat", "roleKey": role},
+        "toolPolicy": {
+            "policyId": "desktop-scope", "allowedTools": names, "preferredTools": names,
+            "mutationAccess": "controlled", "networkAccess": "restricted",
+        },
+    }
+
+    def decision():
+        return resolve_enforced_authorization(runtime=runtime, registry_payload=registry).decision
+
+    expected = sandbox | (assistant if role else {ordinary})
+    result = decision()
+    assert set(result.visible_tools) == expected
+    assert set(result.executable_tools) == expected
+    runtime["externallyBlockedTools"] = [ordinary, "computer_use_task_tool"]
+    assert set(decision().visible_tools) == expected - set(runtime["externallyBlockedTools"])
+    runtime["toolPolicy"]["allowedTools"] = []
+    runtime["toolPolicy"]["preferredTools"] = []
+    assert not decision().visible_tools
