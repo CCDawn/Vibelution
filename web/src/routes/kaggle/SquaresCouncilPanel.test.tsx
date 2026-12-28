@@ -64,6 +64,13 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   state = base;
   vi.mocked(fetchJson).mockImplementation(async (url, options) => {
+    if (String(url).includes("/research/layout?")) {
+      const puzzle = Number(new URL(String(url), "http://localhost").searchParams.get("puzzle")) || 5;
+      return { puzzle, focus: 5, gap: 0.1,
+        adaptive: { side: null, poses: [], covered: 1 },
+        fixed: { side: 3, poses: Array.from({length:puzzle},()=>[0,0,0]), covered: 2 },
+      };
+    }
     if (String(url).includes("/submissions")) return { configured: false, records: [] };
     if (options?.method === "POST") {
       const { action } = JSON.parse(String(options.body));
@@ -174,6 +181,37 @@ describe("Squares team experiment", () => {
     for (const message of ["均否决", "两条路线都违反约束", "没有通过复核的方案", "未完成"]) {
       expect(host.textContent).toContain(message);
     }
+    expect(commands()).toEqual([]);
+  });
+
+  it("tracks agent output, retries, round selection and puzzle reads without dispatch", async () => {
+    const attempt: NativeReceipt = {
+      taskId: "first", agentId: "a", sessionId: "s1", turnId: "t", round: 1,
+      modelId: "test-flash", status: "failed", role: "engineer", inputTokens: 5, outputTokens: 2,
+    };
+    state = { ...base, status: "running", baseline: {score:10}, nativeReceipts: [
+      attempt, {...attempt, taskId:"second", status:"completed"},
+    ], council: {...council, phase:"critic", rounds:[
+      {...council.rounds[0], fixed:{score:9.6,delta:-0.4,outcome:"gain",verificationRunId:"check"}},
+      {round:2, answers:{method:council.rounds[0].answers.method, engineer:council.rounds[0].answers.engineer}},
+    ]}};
+    await render();
+    expect(host.textContent).toContain("2 / 5 已完成");
+    expect(host.textContent).toContain("进行中");
+    expect(host.querySelector('svg[aria-label="各轮得分对比"]')).not.toBeNull();
+    expect(vi.mocked(fetchJson).mock.calls.some(([path])=>String(path).includes("/research/layout"))).toBe(false);
+    await press("第 1 轮");
+    await act(async()=>{ await vi.advanceTimersByTimeAsync(30); });
+    expect(host.textContent).toContain("未生成布局");
+    expect(host.querySelectorAll('svg[aria-label="固定对照 #5"] rect')).toHaveLength(6);
+    await press("实验工程师");
+    expect(host.textContent).toContain("重试 1 次");
+    expect(host.textContent).toContain("test-flash · 2 次调用 · 14");
+    await press("#10");
+    await act(async()=>{ await vi.advanceTimersByTimeAsync(30); });
+    expect(host.querySelectorAll('svg[aria-label="固定对照 #10"] rect')).toHaveLength(11);
+    await press("跟随最新一轮");
+    expect(host.textContent).toContain("2 / 5 已完成");
     expect(commands()).toEqual([]);
   });
 

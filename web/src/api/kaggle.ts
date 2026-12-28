@@ -170,3 +170,23 @@ export function readSantaData({teamId,researchProjectId,campaignId}:Competition)
 export function santaDataCommand({teamId,researchProjectId,campaignId,snapshotId}:Competition,action:SantaDataAction) {
   return post<SantaData>(root+"/"+encodeURIComponent(campaignId)+"/santa-data",{teamId,researchProjectId,snapshotId,action});
 }
+
+export type PuzzleLayout = {
+  side: number | null;
+  covered: number;
+  poses: [number, number, number][];
+};
+export type PuzzlePair = {
+  puzzle: number;
+  focus: number;
+  gap: number;
+  adaptive: PuzzleLayout;
+  fixed: PuzzleLayout;
+};
+export function readPuzzlePair(item: Competition, runId: string, round: number, puzzle: number) {
+  const { teamId, researchProjectId, snapshotId, campaignId } = item;
+  const params = new URLSearchParams({
+    teamId, researchProjectId, runId, snapshotId, roundNumber: String(round), puzzle: String(puzzle),
+  });
+  return fetchJson<PuzzlePair>(root + "/" + encodeURIComponent(campaignId) + "/research/layout?" + params);
+}

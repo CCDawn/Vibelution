@@ -210,8 +210,8 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
         {!council && s?.thinking && s.status === "running" && <span role="status">{zh ? "AI 正在分析实验依据" : "Reviewing the evidence"}</span>}
       </div>
       <div className={styles.row}>
-        <VMetricChip label={zh ? "起始分数" : "Baseline"} value={(s?.baseline?.score ?? item.latest?.score)?.toFixed(12) ?? "—"} />
-        <VMetricChip label={zh ? "本地最低分" : "Local best"} value={s?.best?.score.toFixed(12) ?? "—"} />
+        <VMetricChip label={zh ? "起始分数" : "Baseline"} value={(s?.baseline?.score ?? item.latest?.score)?.toFixed(council ? 6 : 12) ?? "—"} />
+        <VMetricChip label={council ? (zh ? "团队最佳" : "Team best") : (zh ? "本地最低分" : "Local best")} value={s?.best?.score.toFixed(council ? 6 : 12) ?? "—"} />
         {showRunMetrics && <>
           <VMetricChip label={council ? (zh ? "已配对轮次" : "Paired rounds") : (zh ? "已评测" : "Evaluated")}
             value={(council ? council.rounds.filter(round => round.adaptive && round.fixed).length : s?.history.length ?? 0)
@@ -223,13 +223,18 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
       {native && !council && model && <p className={styles.note}>{zh ? "科研负责人" : "Research lead"} · {model}
         {budget && " · "+(budget.inputTokens+budget.outputTokens).toLocaleString()+" tokens"}</p>}
       {s?.leadBlocker && <p role="alert">{(reasons[s.leadBlocker] ?? reasons.native_config_missing)[zh?0:1]}</p>}
-      {nativeSquares && (council || canStart) && <p className={styles.note}>{squaresCouncilBudget(zh)}</p>}
-      {(!council || canStart) && <p className={styles.note}>{zh
+      {nativeSquares && council && <details>
+        <summary className={styles.summary}>{zh ? "实验预算与规则 · 仅本地，零提交" : "Limits and rules · Local only"}</summary>
+        <p className={styles.note}>{squaresCouncilBudget(zh)}</p>
+        {canStart && <p className={styles.note}>{zh?"负责人单独实验每次最多 3 轮、4 次决策，每轮求解 30 秒。":"Solo mode allows 3 rounds, 4 decisions, 30 seconds per solve."}</p>}
+      </details>}
+      {nativeSquares && !council && canStart && <p className={styles.note}>{squaresCouncilBudget(zh)}</p>}
+      {!council && <p className={styles.note}>{zh
         ? `${nativeSquares ? "负责人单独实验：" : ""}分数越低越好。每次授权 3 轮，最多 4 次模型决策，每轮最多 30 秒求解。只运行本地实验，不向 Kaggle 提交。`
         : `${nativeSquares ? "Solo lead experiment: " : ""}Lower is better. Each run allows 3 trials, up to 4 model decisions and 30 solver seconds per trial. Local only. No submissions.`}</p>}
       {!item.latest && !s?.baseline && <p className={styles.note}>{zh ? "暂无候选，将从网格基线起步。" : "A grid baseline will be used."}</p>}
       {!item.localScoring && <p role="alert">{zh ? "当前比赛或评分版本不支持本地实验。" : "Unsupported competition or scoring version."}</p>}
-      {s?.reason && <p className={styles.note}>{s.stopDecision?.reason ?? reason?.[zh ? 0 : 1] ?? s.reason}</p>}
+      {s?.reason && !(council && s.status==="completed" && s.reason==="budget_exhausted") && <p className={styles.note}>{s.stopDecision?.reason ?? reason?.[zh ? 0 : 1] ?? s.reason}</p>}
       {(mutation.isError || query.isError) && <p role="alert">
         {commandReason?.[zh ? 0 : 1] ?? (zh ? "无法更新课题，请核对权限或刷新状态。" : "Check permissions or refresh.")}
       </p>}
@@ -249,7 +254,7 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
     {item.teamId !== kaggleTeamId && item.localScoring && <SubmissionPanel item={item} zh={zh}
       candidate={s?.status === "completed" && s.best?.jobId ? s.best.csvSha256 : undefined}/>}
     {council && s
-      ? <SquaresCouncilPanel key={s.runId} council={council} status={s.status}
+      ? <SquaresCouncilPanel key={s.runId} item={item} runId={s.runId} baseline={s.baseline?.score} council={council} status={s.status}
         decision={s.nativeDecision} receipts={s.nativeReceipts} zh={zh} />
       : rows.map(trial => <TrialRow key={trial.round} trial={trial} zh={zh}/>)}
   </>;

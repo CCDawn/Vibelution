@@ -1,4 +1,5 @@
-import type { CouncilAnswers, CouncilMetrics, CouncilResult, CouncilRound, CouncilState, NativeReceipt, ResearchState } from "../../api/kaggle";
+import { SquaresMonitor } from "./SquaresMonitor";
+import type { Competition, CouncilAnswers, CouncilMetrics, CouncilResult, CouncilRound, CouncilState, NativeReceipt, ResearchState } from "../../api/kaggle";
 import { VMetricChip, VPanel, VStatusChip } from "../../components/vui";
 import styles from "./SquaresCouncilPanel.styles";
 
@@ -156,8 +157,8 @@ function Round({ round, phase, status, current, zh }: {
   </section>;
 }
 
-export function SquaresCouncilPanel({ council, status, decision, receipts = [], zh }: {
-  council: CouncilState; status: ResearchState["status"];
+export function SquaresCouncilPanel({ item, runId, baseline, council, status, decision, receipts = [], zh }: {
+  item: Competition; runId?: string; baseline?: number; council: CouncilState; status: ResearchState["status"];
   decision?: NativeReceipt | null; receipts?: NativeReceipt[]; zh: boolean;
 }) {
   const title = text(zh, "团队实验", "Team experiment");
@@ -168,13 +169,20 @@ export function SquaresCouncilPanel({ council, status, decision, receipts = [], 
         {text(zh, "阶段", "Phase")} · {label(zh, council.phase)}
       </VStatusChip></div>
     </div>
-    <NativeUsage decision={decision} receipts={receipts} zh={zh} />
-    <div className={styles.comparison} aria-label={text(zh, "配对策略比较", "Paired strategy comparison")}>
-      <Metrics metrics={council.metrics.adaptive} title={label(zh, "adaptive")} zh={zh} />
-      <Metrics metrics={council.metrics.fixed} title={label(zh, "fixed")} zh={zh} />
-    </div>
-    {[...council.rounds].reverse().map((round, index) =>
-      <Round key={round.round} round={round} current={index === 0 && !(round.adaptive && round.fixed)} phase={council.phase} status={status} zh={zh} />
-    )}
+    {runId && <SquaresMonitor item={item} runId={runId} baseline={baseline} status={status} council={council}
+      decision={decision} receipts={receipts} zh={zh}/>}
+    <details>
+      <summary className={styles.summary}>{zh ? "团队用量、假设与复核记录" : "Usage, hypotheses and reviews"}</summary>
+      <div className={styles.stack}>
+        <NativeUsage decision={decision} receipts={receipts} zh={zh} />
+        <div className={styles.comparison} aria-label={text(zh, "配对策略比较", "Paired strategy comparison")}>
+          <Metrics metrics={council.metrics.adaptive} title={label(zh, "adaptive")} zh={zh} />
+          <Metrics metrics={council.metrics.fixed} title={label(zh, "fixed")} zh={zh} />
+        </div>
+        {[...council.rounds].reverse().map((round, index) =>
+          <Round key={round.round} round={round} current={index === 0 && !(round.adaptive && round.fixed)} phase={council.phase} status={status} zh={zh} />
+        )}
+      </div>
+    </details>
   </VPanel>;
 }

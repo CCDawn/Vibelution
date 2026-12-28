@@ -24,7 +24,7 @@ function WorkspacePanel({item, zh}:{item:Competition;zh:boolean}) {
   if (item.snapshot.slug === "squares-in-squares" && item.localScoring) return <>
     <div className={styles.row}>
       <ServerBrowser zh={zh} competitionUrl={item.snapshot.url} />
-      <span className={styles.note}>{zh ? "负责人 · 本地实验，提交已关闭" : "Research lead · Local experiments only"}</span>
+      <span className={styles.note}>{zh ? "本地实验，提交已关闭" : "Research lead · Local experiments only"}</span>
     </div>
     <CampaignPanel item={item} zh={zh}/>
   </>;
@@ -74,16 +74,18 @@ export function KaggleWorkspace({zh}:{zh:boolean}) {
   const text = (cn:string,en:string)=>zh?cn:en;
   return <div className={styles.content}>
     <VPanel ariaLabel={text("比赛项目","Projects")} className={styles.panel}>
-      <div className={styles.row}>
-        <h2 className={styles.title}>{text("比赛项目","Projects")}</h2>
-        {all.map(p=><VButton key={p.campaignId} variant={cid===p.campaignId ? "primary":"secondary"}
-          isDisabled={open.isPending} onPress={()=>select(p)}>{names[p.slug] ?? p.name}</VButton>)}
-      </div>
-      <div className={styles.openProject}>
-        <VInput aria-label={text("比赛链接","Competition URL")} placeholder={text("粘贴 Kaggle 比赛链接","Paste a Kaggle competition URL")}
-          value={url} onChange={event=>setUrl(event.target.value)}
-          onKeyDown={event=>{if(event.key==="Enter" && !event.nativeEvent.isComposing && url.trim() && !open.isPending) create(url.trim());}} />
-        <VButton onPress={()=>create(url.trim())} isDisabled={!url.trim() || open.isPending}>{text("打开课题","Open competition")}</VButton>
+      <div className={styles.projectBar}>
+        <div className={styles.row}>
+          <h2 className={styles.title}>{text("比赛项目","Projects")}</h2>
+          {all.map(p=><VButton key={p.campaignId} variant={cid===p.campaignId ? "primary":"secondary"}
+            isDisabled={open.isPending} onPress={()=>select(p)}>{names[p.slug] ?? p.name}</VButton>)}
+        </div>
+        <div className={styles.openProject}>
+          <VInput aria-label={text("比赛链接","Competition URL")} placeholder={text("粘贴 Kaggle 比赛链接","Paste a Kaggle competition URL")}
+            value={url} onChange={event=>setUrl(event.target.value)}
+            onKeyDown={event=>{if(event.key==="Enter" && !event.nativeEvent.isComposing && url.trim() && !open.isPending) create(url.trim());}} />
+          <VButton onPress={()=>create(url.trim())} isDisabled={!url.trim() || open.isPending}>{text("打开课题","Open competition")}</VButton>
+        </div>
       </div>
       {!projects.isPending && <div className={styles.row}>
         {["santa-2026","squares-in-squares"].filter(slug=>!all.some(p=>p.slug===slug)).map(slug=>

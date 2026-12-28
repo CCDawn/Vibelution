@@ -11,6 +11,7 @@ from core.web.services.team_workflow.kaggle import (
     autonomy,
     campaigns,
     control,
+    layouts,
     native_run,
 )
 from tests.test_kaggle_native_run import native_env, units  # noqa: F401
@@ -146,7 +147,21 @@ def test_team_paired_trials_and_restart(request, monkeypatch):
     for metric in view["council"]["metrics"].values():
         assert metric["trials"] == metric["verified"] == 3
     assert len(queue.batch.list_jobs(team_id=queue.team)) == 6
+    args = (queue.team, queue.project, queue.campaign, end["runId"], sid)
+    pair = layouts.pair(*args, 1, 0)
+    assert 1 <= pair["puzzle"] <= 1000
+    for arm in ("adaptive", "fixed"):
+        assert len(pair[arm]["poses"]) == (pair["puzzle"] if pair[arm]["side"] else 0)
+    assert layouts.pair(*args, 1, 1)["puzzle"] == 1
+    with pytest.raises(ValueError):
+        layouts.pair(*args, 1, 1001)
+    with pytest.raises(campaigns.CampaignConflict):
+        layouts.pair(*args, 4, 0)
+    with pytest.raises(PermissionError):
+        layouts.pair("other", *args[1:], 1, 0)
     follow = run.start(sid, "next", team_mode=True)
+    with pytest.raises(campaigns.CampaignConflict):
+        layouts.pair(*args, 1, 0)
     assert len(follow["memory"]) == 3
     assert len(run.step()["reservation"]["history"]) == 3
 

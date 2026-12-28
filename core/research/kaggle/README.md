@@ -83,6 +83,7 @@ python -m core.research.kaggle.pilot "$SANTA" reconcile --account "$ACCOUNT" --i
 | POST `/api/kaggle/campaigns/{campaign_id}/refresh` | 在查询参数中另传当前 `snapshotId`。重新获取资料。账号与配额变化可沿用同一评分依据下的历史结果。 |
 | POST `/api/kaggle/campaigns/{campaign_id}/evaluations` | 查询参数同刷新。请求体为原始 UTF-8 CSV 字节，类型 `text/csv`。只接收文件内容，最大 64 MiB。 |
 | GET `/api/kaggle/campaigns/{campaign_id}/research` | 使用团队和科研项目查询参数读取预算、计划、研究过程、当前版本和本地最优结果。 |
+| GET `/api/kaggle/campaigns/{campaign_id}/research/layout` | 提供 teamId、researchProjectId、runId、snapshotId、roundNumber 和可选 puzzle。仅读取同轮两份已复核布局，题号 1 至 1000，省略或 0 自动选择分差贡献最大的一题。缺题返回空坐标，按网格补分。 |
 | POST `/api/kaggle/campaigns/{campaign_id}/commands` | 请求体为 `teamId`、`researchProjectId`、`snapshotId`、`expectedRevision`、`key` 和 `action`。动作限定为 `start`、`pause`、`resume`、`stop`。同一命令重放沿用原键。 |
 | GET `/api/kaggle/campaigns/{campaign_id}/submissions` | 按团队和项目查看当前课题的独立提交记录。configured 只表示连接配置，旧课题响应的 submissionEligible 仍为 false。刷新页面不会发起外部请求。 |
 | POST `/api/kaggle/campaigns/{campaign_id}/submissions/{action}` | 仅接受 teamId、researchProjectId、snapshotId、intentId、csvSha256。simulate 不需要 intentId，隐藏集示例也不需要 csvSha256。其余动作绑定同一份候选摘要和 32 位小写十六进制请求编号。拒绝客户端提供的文件路径、账号、官方编号或成绩。 |

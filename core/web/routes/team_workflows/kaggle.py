@@ -18,6 +18,7 @@ from core.web.services.team_workflow.kaggle import (
     campaigns,
     control,
     inline_browser,
+    layouts,
     santa_data,
     server_browser,
     submissions,
@@ -169,6 +170,23 @@ def kaggle_research(
 ):
     with _authorized(request):
         return control.get(teamId, researchProjectId, campaign_id)
+
+
+@router.get(_PATH + "/{campaign_id}/research/layout")
+def kaggle_layout(
+    request: Request,
+    campaign_id: str,
+    teamId: str,
+    researchProjectId: str,
+    runId: str,
+    snapshotId: str,
+    roundNumber: int,
+    puzzle: int = 0,
+):
+    with _authorized(request):
+        return layouts.pair(
+            teamId, researchProjectId, campaign_id, runId, snapshotId, roundNumber, puzzle
+        )
 
 
 @router.post(_PATH + "/{campaign_id}/commands")
