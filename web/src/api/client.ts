@@ -67,11 +67,12 @@ export function resetControlTokenForTests() {
   controlFlights.clear();
 }
 
-/** Pre-seed the control token so tests make no bootstrap fetch. */
+/** Fixed fixture for non-transport tests, including tests that advance the clock.
+ * Expiry tests must bootstrap via fetch so they exercise the real timing. */
 export function seedControlTokenForTests(token = "test-control-token") {
   controlFlights.set(
     controlTokenCacheKey(""),
-    { promise: Promise.resolve({ header: CONTROL_TOKEN_HEADER_FALLBACK, token }), readyAt: Date.now() },
+    { promise: Promise.resolve({ header: CONTROL_TOKEN_HEADER_FALLBACK, token }) },
   );
 }
 

@@ -178,7 +178,6 @@ describe("hypothesis-first API", () => {
       return next ? next() : new Response("{}", { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
-    seedControlTokenForTests();
     try {
       const pending = executeHypothesisFirstCommand("team-1", "SCI-002", action, { candidateIds: ["candidate-1"] });
       const settled = vi.fn();
@@ -250,7 +249,6 @@ describe("hypothesis-first API", () => {
       input === "/api/control-token"
         ? Promise.resolve(Response.json({ controlToken: "fixture" }))
         : fetchMock(input, init));
-    seedControlTokenForTests();
     try {
       const pending = executeHypothesisFirstCommand("team-1", "SCI-002", action, { decision: "accepted" });
       const captured: unknown[] = [];
