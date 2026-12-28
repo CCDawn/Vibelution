@@ -95,3 +95,38 @@ def test_signed_ctm_handoff(tmp_path, issue):
     else:
         with pytest.raises(ValueError):
             astra.verified_ctm(*args)
+
+
+def test_direction_is_grounded_and_independent(monkeypatch):
+    calls = []
+    state = dict(mode="auto", active=None, revision=14, guidance="current goal")
+    facts = {"prior": "no measured benefit"}
+
+    def call(args, **kw):
+        prompt = kw["input"].decode()
+        issuer = "manager" if "常驻科研负责人" in prompt else "launcher"
+        assert "current goal" in prompt and "no measured benefit" in prompt
+        assert "other vote" not in prompt
+        calls.append(issuer)
+        review = dict(goal="target", prior="exclusion", impact="decision",
+                      alternative="other option", next_step="stop criterion")
+        answer = dict(choice="diagnose", decision="run", reason="other vote", review=review)
+        items = [dict(type="thread.started", thread_id=issuer),
+                 dict(type="item.completed", item=dict(type="agent_message", text=json.dumps(answer))),
+                 dict(type="turn.completed")]
+        return SimpleNamespace(returncode=0, stdout=b"\n".join(json.dumps(i).encode() for i in items))
+
+    monkeypatch.setattr(astra.subprocess, "run", call)
+    votes = astra.counsel(state, facts, astra.DIRECTIONS)
+    assert sorted(calls) == ["launcher", "manager"]
+    assert astra.direction(state, facts, votes) == "diagnose"
+    assert astra.direction(state, {}, votes) == "hold"
+    assert astra.direction(dict(state, guidance="changed"), facts, votes) == "hold"
+    assert astra.direction(dict(state, mode="manual"), facts, votes) == "hold"
+    for field in ["goal", "prior", "impact", "alternative", "next_step"]:
+        incomplete = dict(votes[0]["review"], **{field: " "})
+        assert astra.direction(state, facts, [dict(votes[0], review=incomplete), votes[1]]) == "hold"
+    for delta in [dict(choice="stop"), dict(decision="hold"), dict(session=votes[1]["session"])]:
+        assert astra.direction(state, facts, [dict(votes[0], **delta), votes[1]]) == "hold"
+    for action in astra.DIRECTIONS:
+        assert astra.direction(state, facts, [dict(v, choice=action) for v in votes]) == action
