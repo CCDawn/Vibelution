@@ -10,6 +10,8 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from . import kaggle_research
+
 
 def _service():
     """Late-bound facade module (avoids import cycles at package import time)."""
@@ -214,6 +216,8 @@ def _run_system_team_bootstrap_discovery(request_id: str, reason: str) -> None:
 def _system_team_bootstrap_required_steps() -> list[str]:
     s = _service()
     required_steps: list[str] = []
+    if kaggle_research.team_missing():
+        required_steps.append("kaggle_research_team")
     if s.ai_search_system_team_missing():
         required_steps.append("ai_search_system_team")
     if s.challenge_cup_research_team_missing():
@@ -345,6 +349,7 @@ def _run_system_team_bootstrap(request_id: str, required_steps: list[str], reaso
     try:
         errors: list[tuple[str, Exception]] = []
         actions = (
+            ("kaggle_research_team", kaggle_research.ensure_team),
             ("challenge_cup_research_team", s.bootstrap_challenge_cup_research_team),
             ("ai_search_system_team", s.ensure_ai_search_system_team),
             ("knowledge_expansion_team_agents", lambda: s.ensure_knowledge_expansion_team_agents(purge_stale=True)),

@@ -7,7 +7,7 @@ import logging
 from contextvars import copy_context
 from itertools import chain
 from pathlib import Path
-from threading import Thread
+from threading import Event, Lock, Thread
 
 from core.research.kaggle import proposals
 
@@ -16,7 +16,7 @@ from ..research_runtime.operator_authorization import (
     server_operator_scope,
 )
 from ..research_runtime.operator_permissions import operator_has_privileged_role
-from . import campaigns, submissions
+from . import campaigns, native_run, submissions
 from .autonomy import Research
 from .jobs import KaggleJobs
 
@@ -24,12 +24,54 @@ from .jobs import KaggleJobs
 _GRID = b"id,n,square_id,x,y,angle\n0,1,0,0.5,0.5,0\n"
 
 
+_WORKERS_LOCK = Lock()
+_WORKERS = {}
+
+
 def _schedule(run):
-    # The HTTP response and the lifetime of the tab do not own this worker.
+    # Coalesce repeated requests. A resume arriving as drive exits must wake
+    # the worker again, while the persisted driver lock fences other processes.
+    identity = run.file.resolve()
+    with _WORKERS_LOCK:
+        if wake := _WORKERS.get(identity):
+            wake.set()
+            return
+        wake = _WORKERS[identity] = Event()
+
+    def drive():
+        try:
+            while True:
+                run.drive(run.should_stop)
+                with _WORKERS_LOCK:
+                    if not wake.is_set() or run.should_stop():
+                        return
+                    wake.clear()
+        finally:
+            with _WORKERS_LOCK:
+                restart = wake.is_set() and not run.should_stop()
+                _WORKERS.pop(identity)
+            if restart:
+                _schedule(run)
+
     context = copy_context()
     Thread(
-        target=context.run, args=(run.drive,), name="kaggle-research", daemon=True
+        target=context.run, args=(drive,), name="kaggle-research", daemon=True
     ).start()
+
+
+def _needs_worker(state):
+    return (
+        state["status"] == "running"
+        or (
+            state["status"] == "paused"
+            and bool(
+                (state.get("pending") or {}).get("jobId")
+                or (state.get("pending") or {}).get("dispatchStarted")
+                or state.get("nativeDecision")
+            )
+        )
+        or (state["status"] == "stopped" and bool(state.get("nativeDecision")))
+    )
 
 
 def recover_active(teams_root: Path, should_stop):
@@ -63,15 +105,11 @@ def recover_active(teams_root: Path, should_stop):
                 state = json.loads(path.read_bytes())["state"]
                 if not isinstance(state, dict):
                     continue
-                if (
-                    state.get("authorizedBy") != actor.operator_id
-                    or state.get("provider") != proposals.PROVIDER
-                ):
+                if state.get("authorizedBy") != actor.operator_id or state.get(
+                    "provider"
+                ) not in {proposals.PROVIDER, native_run.PROVIDER}:
                     continue
-                if state["status"] != "running" and not (
-                    state["status"] == "paused"
-                    and (state["pending"] or {}).get("jobId")
-                ):
+                if not _needs_worker(state):
                     continue
                 run = Research(
                     KaggleJobs(
@@ -80,6 +118,7 @@ def recover_active(teams_root: Path, should_stop):
                 )
                 if run.file.resolve() != path or run.status() != state:
                     continue
+                run.should_stop = should_stop
                 _schedule(run)
                 resumed += 1
             except (
@@ -102,6 +141,7 @@ def _project(s):
         "runId",
         "status",
         "reason",
+        "provider",
         "baseline",
         "best",
         "budget",
@@ -128,6 +168,11 @@ def _project(s):
             "diagnostic",
             "promotionBlocked",
             "validationChange",
+            "experimentId",
+            "verificationRunId",
+            "input",
+            "csvSha256",
+            "nativeReceipt",
         )
         data = {k: trial[k] for k in keys if k in trial}
         if feedback := trial["evidence"].get("officialFeedback"):
@@ -136,16 +181,32 @@ def _project(s):
 
     summary["history"] = [row(r) for r in s.get("history", [])]
     summary["pending"] = row(s["pending"]) if s.get("pending") else None
+    if s.get("provider") == native_run.PROVIDER:
+        summary["nativeDecision"] = (
+            native_run.project(s["nativeDecision"]) if s["nativeDecision"] else None
+        )
+        summary["nativeReceipts"] = s["nativeAttempts"]
     summary["thinking"] = bool(s.get("reservation"))
     summary["submissionEligible"] = False
     return summary
 
 
 def get(team, project, campaign):
-    return _project(Research(KaggleJobs(team, project, campaign)).status())
+    view = _project(Research(KaggleJobs(team, project, campaign)).status())
+    if team == native_run.TEAM_ID and view["status"] in {"idle", "completed", "stopped"}:
+        try:
+            binding = native_run.bind(team, native_run.lead_agent(team))
+            view["leadModel"] = binding["modelId"]
+        except native_run.NativeDecisionError as exc:
+            view["leadBlocker"] = str(exc)
+        except ValueError:
+            view["leadBlocker"] = "native_config_missing"
+    return view
 
 
-def command(team, project, campaign, action, revision, key, snapshot):
+def command(
+    team, project, campaign, action, revision, key, snapshot, *, native_agent_id=None
+):
     q = KaggleJobs(team, project, campaign)
     research = Research(q)
     if action == "start":
@@ -155,14 +216,17 @@ def command(team, project, campaign, action, revision, key, snapshot):
             campaigns.score_candidate(
                 team, project, campaign, snapshot, _GRID, only_if_empty=True
             )
-        state = research.start(snapshot, key, expected_revision=revision)
+        state = research.start(
+            snapshot,
+            key,
+            expected_revision=revision,
+            native_agent_id=native_agent_id,
+        )
     else:
         state = research.status()
         if action == "resume" and state.get("snapshotId") != snapshot:
             raise campaigns.CampaignConflict("运行绑定的比赛版本已变更")
         state = research.command(action, revision, key)
-    if state["status"] == "running" or (
-        state["status"] == "paused" and state["pending"] and state["pending"]["jobId"]
-    ):
+    if _needs_worker(state):
         _schedule(research)
     return _project(state)

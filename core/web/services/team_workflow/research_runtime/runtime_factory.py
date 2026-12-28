@@ -928,10 +928,19 @@ def start_production_workflow_runtime(
             maintenance_recovery_delay_s=hypothesis_recovery_delay_s,
         )
         try:
-            _PRODUCTION = build_workflow_runtime(
+            from ..kaggle.verification_workflow import install_actions, load_definition
+
+            load_definition()
+            candidate = build_workflow_runtime(
                 workflow_ledger_path(data_root),
                 wake_worker=pump.wake,
             )
+            try:
+                install_actions(candidate)
+            except Exception:
+                candidate.close()
+                raise
+            _PRODUCTION = candidate
         except Exception:
             reset_formal_write_runtime_for_tests()
             return "unavailable"

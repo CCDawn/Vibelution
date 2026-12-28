@@ -16,7 +16,7 @@ from core.web.services.research_ledger_service import ResearchLedgerError
 
 from ..research_runtime.operator_authorization import require_server_operator
 from ..storage_durability import inter_process_lock
-from . import campaigns, submission_store, trials
+from . import campaigns, native_run, submission_store, trials
 
 _TERMINAL = {"completed", "stopped"}
 
@@ -33,6 +33,7 @@ class Research:
         self.model = model
         self.folder = queue.root / "research"
         self.file = self.folder / "current.json"
+        self.should_stop = lambda: False
 
     def _lock(self):
         return inter_process_lock(self.folder / "control", timeout_s=90)
@@ -68,7 +69,15 @@ class Research:
         )
         return s
 
-    def start(self, snapshot_id, key, *, rounds=3, expected_revision=None):
+    def start(
+        self,
+        snapshot_id,
+        key,
+        *,
+        rounds=3,
+        expected_revision=None,
+        native_agent_id=None,
+    ):
         if (
             type(rounds) is not int
             or not 1 <= rounds <= 6
@@ -76,6 +85,8 @@ class Research:
             or len(key) > 128
         ):
             raise ValueError("轮数或幂等键无效")
+        if self.q.team == native_run.TEAM_ID and native_agent_id is None:
+            native_agent_id = native_run.lead_agent(self.q.team)
         with self._lock():
             old = self.status()
             action = sha256_hex({"start": key})
@@ -83,6 +94,7 @@ class Research:
                 if (
                     old["snapshotId"] != snapshot_id
                     or old["budget"]["rounds"] != rounds
+                    or old.get("nativeBinding", {}).get("agentId") != native_agent_id
                 ):
                     raise campaigns.CampaignConflict("同一操作不能更改授权")
                 return old
@@ -90,6 +102,13 @@ class Research:
                 raise campaigns.CampaignConflict("课题版本已变更")
             if old["status"] not in _TERMINAL | {"idle"}:
                 raise campaigns.CampaignConflict("已有科研运行")
+            if old.get("nativeDecision"):
+                raise campaigns.CampaignConflict("上一次原生任务仍待核对")
+            binding = (
+                native_run.bind(self.q.team, native_agent_id)
+                if native_agent_id
+                else None
+            )
             if old.get("reservation"):
                 # A stopped model call may still be returning. Its reply belongs
                 # to the old grant, never to a newly authorized series.
@@ -123,7 +142,7 @@ class Research:
                 "teamId": self.q.team,
                 "researchProjectId": self.q.project,
                 "authorizedBy": require_server_operator().operator_id,
-                "provider": proposals.PROVIDER,
+                "provider": native_run.PROVIDER if binding else proposals.PROVIDER,
                 "action": action,
                 "runId": "kg-" + uuid.uuid4().hex,
                 "revision": old["revision"],
@@ -159,6 +178,10 @@ class Research:
                     "submissionLimit": 0,
                 },
             }
+            if binding:
+                state.update(
+                    nativeBinding=binding, nativeDecision=None, nativeAttempts=[]
+                )
             return self._save(state, "autonomy_started")
 
     def command(self, action, revision, key):
@@ -172,6 +195,11 @@ class Research:
             s = self.status()
             if s["status"] == "idle":
                 raise campaigns.CampaignConflict("尚未启动")
+            if (
+                s["provider"] == native_run.PROVIDER
+                and s["authorizedBy"] != require_server_operator().operator_id
+            ):
+                raise PermissionError("command_forbidden")
             prior = s["commands"].get(key)
             if prior:
                 if prior != [action, revision]:
@@ -181,9 +209,24 @@ class Research:
                 raise campaigns.CampaignConflict("版本已更新或运行已结束")
             if action == "resume" and s["status"] not in {"paused", "blocked"}:
                 raise campaigns.CampaignConflict("运行未暂停")
+            if action == "resume" and s["reason"] == "native_usage_unknown":
+                raise campaigns.CampaignConflict("原生任务用量仍待核对")
+            if action == "resume" and (s.get("nativeDecision") or {}).get(
+                "cancelReason"
+            ):
+                raise campaigns.CampaignConflict("原生任务正在取消")
             s["commands"][key] = [action, revision]
             if action == "stop":
                 p = s["pending"]
+                if (
+                    p
+                    and not p["jobId"]
+                    and p.get("dispatchStarted")
+                    and (recovered := native_run.find_dispatched_job(self.q, s))
+                ):
+                    p.update(
+                        jobId=recovered["jobId"], experimentId=recovered["experimentId"]
+                    )
                 if p and p.get("jobId"):
                     job = self.q._job(p["jobId"])
                     if job["status"] in {"running", "queued"}:
@@ -197,11 +240,16 @@ class Research:
                 s["budget"]["reservedSeconds"] = 0
                 s["interrupted"] = p
                 s["pending"] = None
+                if s.get("nativeDecision"):
+                    s["nativeDecision"]["cancelReason"] = "operator_stop"
                 s["status"] = "stopped"
                 s["reason"] = "operator_stop"
             else:
                 s["status"] = "paused" if action == "pause" else "running"
                 s["reason"] = ""
+                if action == "resume" and (attempt := s.get("nativeDecision")):
+                    attempt.pop("failure", None)
+                    attempt["status"] = "running" if attempt["turnId"] else "reserved"
             return self._save(s, "autonomy_" + action)
 
     def _halt(self, s, reason, *, blocked=False):
@@ -243,8 +291,14 @@ class Research:
                     "targetDelta",
                     "cpuNs",
                     "unexpected",
+                    "verificationRunId",
                 )
             }
+            | (
+                {"nativeTaskId": r["nativeReceipt"]["taskId"]}
+                if r.get("nativeReceipt")
+                else {}
+            )
             | {
                 k: r["decision"][k]
                 for k in (
@@ -296,66 +350,90 @@ class Research:
             return self._halt(s, "score_discrepancy", blocked=True)
         b["calls"] += 1
         s["reservation"] = evidence
+        if s["provider"] == native_run.PROVIDER:
+            s["nativeDecision"] = native_run.intent(s, evidence)
         self._save(s, "model_reserved")
         return evidence
 
     def _apply(self, evidence, decision, usage):
         with self._lock():
             s = self.status()
-            if s.get("reservation") != evidence:
-                raise campaigns.CampaignConflict("决策意图已改变")
-            b = s["budget"]
-            b["inputTokens"] += usage["input_tokens"]
-            b["outputTokens"] += usage["output_tokens"]
-            s["reservation"] = None
-            if s["status"] == "stopped":
-                return self._save(s, "decision_discarded")
-            if decision.evidence != evidence["id"] or any(
-                not 1 <= n <= 1000 for n in decision.targets
-            ):
-                return self._halt(s, "unbound_decision", blocked=True)
-            plan = decision.model_dump(exclude={"solver"})
-            if decision.purpose == "stop":
-                s["stopDecision"] = plan
-                return self._halt(s, "model_stop")
-            code = trials.package(self.folder, decision.solver)
-            if any(
-                r["codeSha256"] == code and r["input"] == s["best"]["csvSha256"]
-                for r in s["history"]
-            ):
-                s["declined"].append(
-                    {
-                        "mechanism": decision.mechanism,
-                        "reason": "duplicate program and input",
-                    }
-                )
-                return self._save(s, "proposal_declined")
-            if time.time() + trials.SECONDS > b["deadline"]:
-                return self._halt(s, "budget_exhausted")
-            b["reservedSeconds"] = trials.SECONDS
-            s["pending"] = {
-                "round": evidence["round"],
-                "decision": plan,
-                "codeSha256": code,
-                "input": s["best"]["csvSha256"],
-                "seed": evidence["round"],
-                "usage": usage,
-                "evidence": evidence,
-                "jobId": None,
-                "before": s["best"]["score"],
-                "plannedAt": _now(),
-            }
-            return self._save(s, "experiment_planned")
+            return self._apply_locked(s, evidence, decision, usage)
+
+    def _apply_locked(self, s, evidence, decision, usage, *, receipt=None):
+        if s.get("reservation") != evidence:
+            raise campaigns.CampaignConflict("决策意图已改变")
+        b = s["budget"]
+        b["inputTokens"] += usage["input_tokens"]
+        b["outputTokens"] += usage["output_tokens"]
+        s["reservation"] = None
+        if s["status"] == "stopped":
+            return self._save(s, "decision_discarded")
+        if decision.evidence != evidence["id"] or any(
+            not 1 <= n <= 1000 for n in decision.targets
+        ):
+            return self._halt(s, "unbound_decision", blocked=True)
+        plan = decision.model_dump(exclude={"solver"})
+        if decision.purpose == "stop":
+            s["stopDecision"] = plan
+            return self._halt(s, "model_stop")
+        code = trials.package(self.folder, decision.solver)
+        if any(
+            r["codeSha256"] == code and r["input"] == s["best"]["csvSha256"]
+            for r in s["history"]
+        ):
+            s["declined"].append(
+                {
+                    "mechanism": decision.mechanism,
+                    "reason": "duplicate program and input",
+                }
+            )
+            return self._save(s, "proposal_declined")
+        if time.time() + trials.SECONDS > b["deadline"]:
+            return self._halt(s, "budget_exhausted")
+        b["reservedSeconds"] = trials.SECONDS
+        s["pending"] = {
+            "round": evidence["round"],
+            "decision": plan,
+            "codeSha256": code,
+            "input": s["best"]["csvSha256"],
+            "seed": evidence["round"],
+            "usage": usage,
+            "evidence": evidence,
+            "jobId": None,
+            "before": s["best"]["score"],
+            "plannedAt": _now(),
+        }
+        if receipt is not None:
+            s["pending"]["nativeReceipt"] = receipt
+        return self._save(s, "experiment_planned")
 
     def _advance(self, s):
         trial = s["pending"]
         b = s["budget"]
+        recovered = None
+        if not trial["jobId"] and trial.get("dispatchStarted"):
+            recovered = native_run.find_dispatched_job(self.q, s)
+            if recovered and recovered["status"] != "queued":
+                trial.update(
+                    jobId=recovered["jobId"], experimentId=recovered["experimentId"]
+                )
+                self._save(s, "experiment_dispatch_recovered")
         if not trial["jobId"]:
+            if s["status"] == "paused":
+                return s
             if (
                 time.time() + trials.SECONDS > b["deadline"]
                 or b["spentSeconds"] + b["reservedSeconds"] > b["maxSolverSeconds"]
             ):
+                if recovered:
+                    self.q.cancel(recovered["jobId"])
                 return self._halt(s, "budget_exhausted")
+            if s["provider"] == native_run.PROVIDER and not trial.get(
+                "dispatchStarted"
+            ):
+                trial["dispatchStarted"] = True
+                self._save(s, "experiment_dispatch_reserved")
             job = trials.dispatch(self.q, self.folder, s)
             trial.update(
                 jobId=job["jobId"],
@@ -366,6 +444,13 @@ class Research:
         job = self.q.poll(trial["jobId"])
         if job["status"] == "running":
             return s
+        if job["status"] == "succeeded" and s["provider"] == native_run.PROVIDER:
+            from .verification_workflow import ensure_verified
+
+            verification_run_id = ensure_verified(self.q, s, job)
+            if verification_run_id is None:
+                return s
+            trial["verificationRunId"] = verification_run_id
         assessment = trials.assess(self.q, s, job)
         trial.update(assessment, finishedAt=_now())
         b["spentSeconds"] += b["reservedSeconds"]
@@ -383,11 +468,104 @@ class Research:
         s["pending"] = None
         return self._save(s, "experiment_assessed")
 
+    def _close_native(self, s, receipt, decision, reason):
+        attempt = s["nativeDecision"]
+        cancellation = attempt.get("cancelReason")
+        outcome = "discarded" if cancellation else ("failed" if reason else "completed")
+        receipt.update(status=outcome)
+        if cancellation or reason:
+            receipt["failure"] = cancellation or reason
+        if decision is not None:
+            receipt["decision"] = decision.model_dump(exclude={"solver"})
+        s["nativeAttempts"].append(receipt)
+        s["nativeDecision"] = None
+        usage = {
+            "input_tokens": receipt.get("inputTokens", 0),
+            "output_tokens": receipt.get("outputTokens", 0),
+        }
+        if s["status"] == "stopped" or cancellation or reason:
+            s["budget"]["inputTokens"] += usage["input_tokens"]
+            s["budget"]["outputTokens"] += usage["output_tokens"]
+            s["reservation"] = None
+            if s["status"] == "stopped":
+                return self._save(s, "decision_discarded")
+            if receipt.get("usageKnown") is False:
+                return self._halt(s, "native_usage_unknown", blocked=True)
+            return self._halt(s, cancellation or reason, blocked=not cancellation)
+        return self._apply_locked(s, s["reservation"], decision, usage, receipt=receipt)
+
+    def _step_native(self, s):
+        attempt = s["nativeDecision"]
+        evidence = s["reservation"]
+        if time.time() >= attempt["deadline"] and not attempt.get("cancelReason"):
+            attempt["cancelReason"] = "budget_exhausted"
+            self._save(s, "native_deadline_expired")
+        cancelling = attempt.get("cancelReason")
+        # Every create/submit is preceded by durable campaign intent. A paused
+        # or cancelled intent only reads admission, even after a lost ACK.
+        if not attempt["sessionId"] and not cancelling and s["status"] == "running":
+            attempt["sessionId"] = native_run.create(attempt)
+            self._save(s, "native_session_created")
+        if not attempt["turnId"] and attempt["sessionId"]:
+            if turn := native_run.lookup(attempt, evidence):
+                attempt.update(turnId=turn, originTurnId=turn, status="running")
+                self._save(s, "native_dispatch_recovered")
+            elif not cancelling and s["status"] == "running":
+                turn = native_run.submit(self.q.team, attempt, evidence)
+                attempt.update(turnId=turn, originTurnId=turn, status="running")
+                self._save(s, "native_dispatched")
+        if not attempt["turnId"]:
+            if cancelling:
+                return self._close_native(s, native_run.project(attempt), None, "")
+            return s
+        result = native_run.snapshot(attempt)
+        address = native_run.address(attempt, result)
+        if any(attempt.get(key) != value for key, value in address.items()):
+            attempt.update(address)
+            self._save(s, "native_turn_recovered")
+        if result.get("terminal"):
+            decision, receipt, reason = native_run.settle(attempt, result)
+            return self._close_native(s, receipt, decision, reason)
+        if cancelling and attempt.get("stopRequestedTurn") != attempt["turnId"]:
+            native_run.stop(attempt)
+            attempt.update(stopRequestedTurn=attempt["turnId"], status="cancelling")
+            self._save(s, "native_stop_requested")
+        return s
+
+    def _reconcile_native(self, s):
+        try:
+            if s["status"] == "running":
+                self._guard(s)
+            return self._step_native(s)
+        except (ValueError, RuntimeError, OSError, campaigns.CampaignConflict) as exc:
+            # Admission may have committed before reporting an error. Keep the
+            # intent and original key for a later lookup or explicit stop.
+            attempt = s["nativeDecision"]
+            attempt.update(
+                status="blocked",
+                failure=str(exc)
+                if isinstance(exc, native_run.NativeDecisionError)
+                else "native_verification_required",
+            )
+            if s["status"] == "stopped":
+                return self._save(s, "native_stop_unconfirmed")
+            return self._halt(s, attempt["failure"], blocked=True)
+
     def step(self):
         with inter_process_lock(self.folder / "driver", timeout_s=0):
             with self._lock():
                 s = self.status()
-                if s["status"] == "paused" and s["pending"] and s["pending"]["jobId"]:
+                if s.get("nativeDecision") and s["status"] in {
+                    "running",
+                    "paused",
+                    "stopped",
+                }:
+                    return self._reconcile_native(s)
+                if (
+                    s["status"] == "paused"
+                    and s["pending"]
+                    and (s["pending"]["jobId"] or s["pending"].get("dispatchStarted"))
+                ):
                     return self._advance(s)
                 if s["status"] != "running":
                     return s
@@ -404,6 +582,8 @@ class Research:
                 evidence = self._reserve(s)
                 if s["status"] != "running":
                     return s
+                if s.get("nativeDecision"):
+                    return self._reconcile_native(s)
             try:
                 decision, usage = self.model(evidence)
             except proposals.ModelUnavailable:
@@ -415,8 +595,8 @@ class Research:
                     return self._halt(s, "model_unavailable", blocked=True)
             return self._apply(evidence, decision, usage)
 
-    def drive(self):
-        while True:
+    def drive(self, should_stop=lambda: False):
+        while not should_stop():
             try:
                 state = self.step()
             except BlockingIOError:
@@ -430,7 +610,9 @@ class Research:
             ):
                 with self._lock():
                     s = self.status()
-                    if s["status"] == "running":
+                    if s["status"] == "running" or (
+                        s["status"] == "paused" and s["provider"] == native_run.PROVIDER
+                    ):
                         self._halt(s, "verification_required", blocked=True)
                 return
             draining = (
@@ -438,7 +620,13 @@ class Research:
                 and state["pending"]
                 and state["pending"]["jobId"]
             )
-            if state["status"] != "running" and not draining:
+            attempt = state.get("nativeDecision") or {}
+            native_draining = (
+                state["status"] in {"paused", "stopped"}
+                and attempt.get("turnId")
+                and attempt.get("status") != "blocked"
+            )
+            if state["status"] != "running" and not draining and not native_draining:
                 return
-            if state["pending"] and state["pending"]["jobId"]:
+            if attempt or (state["pending"] and state["pending"]["jobId"]):
                 time.sleep(0.35)

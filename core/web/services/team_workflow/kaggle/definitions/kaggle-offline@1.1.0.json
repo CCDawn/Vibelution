@@ -1,0 +1,62 @@
+{
+  "snapshotKind": "workflow_definition_snapshot",
+  "snapshotVersion": 1,
+  "workflowId": "kaggle-offline",
+  "schemaVersion": "1.1.0",
+  "workflowVersionId": "wv-55b5545f3a97",
+  "contentHash": "55b5545f3a973b027f5a961c294c2ebbf32563cf5f98b0220e8f6eacbed6092a",
+  "definition": {
+    "workflowId": "kaggle-offline",
+    "schemaVersion": "1.1.0",
+    "label": "Kaggle 本地实验复核",
+    "structureHash": "55b5545f3a973b027f5a961c294c2ebbf32563cf5f98b0220e8f6eacbed6092a",
+    "stages": [
+      {
+        "stageId": "execution_iteration",
+        "index": 1,
+        "label": "离线验证",
+        "nodeIds": [
+          "kaggle_prepare",
+          "kaggle_validate"
+        ]
+      }
+    ],
+    "nodes": [
+      {
+        "nodeId": "kaggle_prepare",
+        "stageId": "execution_iteration",
+        "label": "准备布局",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [],
+        "sessionScopePolicy": "node_shared"
+      },
+      {
+        "nodeId": "kaggle_validate",
+        "stageId": "execution_iteration",
+        "label": "核验布局",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [],
+        "sessionScopePolicy": "node_shared"
+      }
+    ],
+    "edges": [
+      {
+        "edgeId": "kaggle_prepare->kaggle_validate",
+        "fromNodeId": "kaggle_prepare",
+        "toNodeId": "kaggle_validate",
+        "label": "检查布局",
+        "gateKind": "auto",
+        "requiredArtifactKinds": [],
+        "requiresHumanAccept": false
+      }
+    ]
+  }
+}

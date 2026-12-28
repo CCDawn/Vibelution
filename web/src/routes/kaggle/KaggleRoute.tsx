@@ -3,9 +3,9 @@ import "../../design/route-css/workbench-secondary.tailwind.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pause, Play, Square } from "lucide-react";
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Navigate, useSearchParams } from "react-router-dom";
 
-import { filingCommand, openCompetition, readCompetition, readResearch, readSubmissions, researchCommand, type Competition, type Filing, type FilingAction, type ResearchAction, type Trial } from "../../api/kaggle";
+import { kaggleTeamId, filingCommand, openCompetition, readCompetition, readResearch, readSubmissions, researchCommand, type Competition, type Filing, type FilingAction, type ResearchAction, type Trial } from "../../api/kaggle";
 import { listTeamResearchProjects } from "../../api/researchProjectAgentTasks";
 import { listTeams } from "../../api/teams";
 import { VButton, VDenseOpsPage, VInput, VMetricChip, VPanel, VStatusChip, VStringSelect } from "../../components/vui";
@@ -14,6 +14,15 @@ import styles from "./KaggleRoute.styles";
 import { ServerBrowser } from "./ServerBrowser";
 
 const reasons: Record<string, [string, string]> = {
+  native_usage_unknown: ["原生任务没有可核对的用量回执，已暂停。请检查模型服务，确认后停止本次运行。", "Usage receipt missing. Check the model service before ending this run."],
+  native_turn_failed: ["负责人会话未完成，请检查模型配置。","Check the lead model settings."],
+  native_invalid_decision: ["负责人返回的方案格式无效，本轮未派发实验。","Invalid research proposal. No experiment started."],
+  native_verification_required: ["原生任务需要核对，请查看成员状态。","Check the native task and team member."],
+  native_requires_text_only: ["科研负责人需要使用无工具、禁止委派的配置。","The lead needs a text-only policy."],
+  native_model_fallback_enabled: ["请为负责人指定单一模型，关闭备用模型。","The lead requires a single model without fallback."],
+  native_lead_missing: ["团队中缺少科研负责人。","Research lead missing."],
+  native_config_missing: ["请在团队成员设置中为科研负责人绑定可用的对话模型。","Bind a dialogue model to the research lead."],
+  native_provider_disabled: ["请启用科研负责人的模型服务。","Enable the lead model provider."],
   budget_exhausted: ["已达到本次授权上限。", "Run budget reached."],
   operator_stop: ["操作员已停止本次研究。", "Stopped by operator."],
   plateau: ["连续三轮未改善，已停止探索。", "Stopped after three trials without improvement."],
@@ -37,7 +46,7 @@ function TrialRow({ trial, zh }: { trial: Trial; zh: boolean }) {
         </VStatusChip>
         {trial.score != null && <strong className={styles.score}>{trial.score.toFixed(12)}</strong>}
         {trial.delta != null && <span className={styles.note}>Δ {trial.delta.toPrecision(5)}</span>}
-        {trial.failure && <span role="status">{trial.failure}</span>}
+        {trial.failure && <span role="status">{trial.failure==="invalid_output" && zh ? "候选不合规，未计分" : trial.failure}</span>}
       </div>
       <h3 className={styles.title}>{d.question}</h3>
       <p className={styles.note}>{d.observation}</p>
@@ -55,6 +64,8 @@ function TrialRow({ trial, zh }: { trial: Trial; zh: boolean }) {
           {d.validation === "paired" && trial.targetDelta != null && <p>{zh ? "目标题配对分差" : "Paired score difference"} · {trial.targetDelta.toPrecision(6)}</p>}
           <p>{zh ? "支持预测" : "If supported"} · {d.nextIfWin}</p>
           <p>{zh ? "未支持" : "Otherwise"} · {d.nextIfLoss}</p>
+          {trial.nativeReceipt && <p>{zh ? "负责人会话" : "Lead session"} · {trial.nativeReceipt.modelId} · {trial.nativeReceipt.sessionId} / {trial.nativeReceipt.turnId}</p>}
+          {trial.verificationRunId && <p>{zh ? "工作流复核通过" : "Workflow verified"} · {trial.verificationRunId}</p>}
           <p>{trial.jobId} · {trial.codeSha256.slice(0, 12)}</p>
         </div>
       </details>
@@ -137,7 +148,7 @@ function SubmissionPanel({item, zh, candidate}: {item: Competition; zh: boolean;
   </VPanel>;
 }
 
-function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) {
+export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) {
   const cache = useQueryClient();
   const key = ["kaggle", item.teamId, item.researchProjectId, item.campaignId, item.snapshotId];
   const query = useQuery({
@@ -145,7 +156,7 @@ function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) {
     refetchInterval: q => {
       const state = q.state.data;
       const draining = state?.status === "paused" && (state.thinking || state.pending?.jobId);
-      return state?.status === "running" || draining ? 2000 : false;
+      return state?.status === "running" || draining ? 2000 : 15000;
     },
   });
   const s = query.data;
@@ -159,18 +170,20 @@ function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) {
       return researchCommand(item, action, current.revision, crypto.randomUUID());
     },
     onMutate: async () => { await cache.cancelQueries({queryKey:key}); },
-    onSuccess: data => cache.setQueryData(key,data),
+    onSuccess: data => { cache.setQueryData(key,data); void query.refetch(); },
     onError: () => { void query.refetch(); },
   });
   const labels = zh ? {idle:"待启动",running:"研究中",paused:"已暂停",stopped:"已停止",completed:"已结束",blocked:"需要处理"} :
     {idle:"Ready",running:"Running",paused:"Paused",stopped:"Stopped",completed:"Finished",blocked:"Blocked"};
   const busy = mutation.isPending;
+  const native = item.teamId === kaggleTeamId;
   const budget = s?.budget;
+  const model = s?.nativeDecision?.modelId || s?.leadModel || s?.nativeReceipts?.at(-1)?.modelId;
   const rows = s ? [...s.history, ...(s.pending ? [s.pending] : [])].reverse() : [];
   return <>
     <VPanel ariaLabel={item.snapshot.slug} className={styles.panel}>
       <div className={styles.row}>
-        <h2 className={styles.title}>{item.snapshot.slug}</h2>
+        <h2 className={styles.title}>{native ? "Squares in Squares" : item.snapshot.slug}</h2>
         {s && <VStatusChip tone={s.status==="blocked"?"warning":"neutral"}>{labels[s.status]}</VStatusChip>}
         {s?.thinking && s.status === "running" && <span role="status">{zh ? "AI 正在分析实验依据" : "Reviewing the evidence"}</span>}
       </div>
@@ -181,36 +194,54 @@ function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) {
         <VMetricChip label={zh ? "模型调用" : "Model calls"} value={(budget?.calls ?? 0) + " / " + (budget?.maxCalls ?? 4)} />
         {budget && <VMetricChip label={zh ? "已记录 CPU" : "Measured CPU"} value={(budget.cpuNs/1e9).toFixed(2)+" s"} />}
       </div>
-      <p className={styles.note}>{zh ? "分数越低越好。每次授权 3 轮，最多 4 次 Codex 调用，每轮最多 30 秒求解。只运行本地实验，不向 Kaggle 提交。" :
-        "Lower is better. Each run allows 3 trials, up to 4 Codex calls and 30 solver seconds per trial. Local only. No submissions."}</p>
+      {native && model && <p className={styles.note}>{zh ? "科研负责人" : "Research lead"} · {model}
+        {budget && " · "+(budget.inputTokens+budget.outputTokens).toLocaleString()+" tokens"}</p>}
+      {s?.leadBlocker && <p role="alert">{(reasons[s.leadBlocker] ?? reasons.native_config_missing)[zh?0:1]}</p>}
+      <p className={styles.note}>{zh ? "分数越低越好。每次授权 3 轮，最多 4 次模型决策，每轮最多 30 秒求解。只运行本地实验，不向 Kaggle 提交。" :
+        "Lower is better. Each run allows 3 trials, up to 4 model decisions and 30 solver seconds per trial. Local only. No submissions."}</p>
       {!item.latest && !s?.baseline && <p className={styles.note}>{zh ? "暂无候选，将从网格基线起步。" : "A grid baseline will be used."}</p>}
       {!item.localScoring && <p role="alert">{zh ? "当前比赛或评分版本不支持本地实验。" : "Unsupported competition or scoring version."}</p>}
       {s?.reason && <p className={styles.note}>{s.stopDecision?.reason ?? reasons[s.reason]?.[zh ? 0 : 1] ?? s.reason}</p>}
       {(mutation.isError || query.isError) && <p role="alert">{zh ? "无法更新课题，请核对权限或刷新状态。" : "Check permissions or refresh."}</p>}
       <div className={styles.row}>
-        {s && ["idle","completed","stopped"].includes(s.status) && <VButton variant="primary" icon={<Play size={15}/>} isDisabled={!item.localScoring || busy}
+        {s && ["idle","completed","stopped"].includes(s.status) && <VButton variant="primary" icon={<Play size={15}/>} isDisabled={!item.localScoring || busy || Boolean(s.leadBlocker || s.nativeDecision) || (native && !s.leadModel)}
           onPress={()=>mutation.mutate("start")}>{zh ? "开始 3 轮实验" : "Start 3 trials"}</VButton>}
         {s?.status==="running" && <VButton icon={<Pause size={15}/>} isDisabled={busy} onPress={()=>mutation.mutate("pause")}>{zh ? "暂停" : "Pause"}</VButton>}
-        {s && ["paused","blocked"].includes(s.status) && <VButton variant="primary" isDisabled={busy} onPress={()=>mutation.mutate("resume")}>{zh ? "恢复" : "Resume"}</VButton>}
+        {s && s.reason !== "native_usage_unknown" && ["paused","blocked"].includes(s.status) && <VButton variant="primary" isDisabled={busy} onPress={()=>mutation.mutate("resume")}>{zh ? "恢复" : "Resume"}</VButton>}
         {s && ["running","paused","blocked"].includes(s.status) && <VButton variant="secondary" icon={<Square size={14}/>} isDisabled={busy} onPress={()=>mutation.mutate("stop")}>{zh ? "停止" : "Stop"}</VButton>}
         <VButton variant="secondary" onPress={()=>void query.refetch()} isDisabled={busy}>{zh ? "刷新状态" : "Refresh"}</VButton>
       </div>
     </VPanel>
-    {item.localScoring && <SubmissionPanel item={item} zh={zh}
+    {item.teamId !== kaggleTeamId && item.localScoring && <SubmissionPanel item={item} zh={zh}
       candidate={s?.status === "completed" && s.best?.jobId ? s.best.csvSha256 : undefined}/>}
     {rows.map(trial => <TrialRow key={trial.round} trial={trial} zh={zh}/>)}
   </>;
 }
 
 export function KaggleRoute() {
+  const [params] = useSearchParams();
+  const team = params.get("teamId");
+  if (!team || team === kaggleTeamId) {
+    const next = new URLSearchParams({teamId:kaggleTeamId,teamView:"research"});
+    const campaign = params.get("campaign"), project = params.get("projectId");
+    if (campaign && project) {
+      next.set("kgCampaign", campaign);
+      next.set("kgProject", project);
+    }
+    return <Navigate replace to={"/teams?" + next} />;
+  }
+  return <LegacyKaggleRoute />;
+}
+
+function LegacyKaggleRoute() {
   const zh = useShellI18n().lang === "zh";
   const cache = useQueryClient();
   const [params,setParams] = useSearchParams();
   const [url,setUrl] = useState("");
   const teams = useQuery({queryKey:["kaggle-teams"],queryFn:()=>listTeams()});
-  const teamId = params.get("teamId") || teams.data?.teams[0]?.teamId || "";
+  const teamId = params.get("teamId") || "";
   const projects = useQuery({queryKey:["teams",teamId,"research-projects"],queryFn:()=>listTeamResearchProjects(teamId),enabled:!!teamId});
-  const project = projects.data?.projects.find(p=>p.projectId===projects.data.activeProjectId);
+  const project = projects.data?.projects.find(p=>p.projectId===(params.get("projectId") || projects.data.activeProjectId));
   const researchProjectId = project?.projectId ?? "";
   const id = params.get("projectId")===researchProjectId ? params.get("campaign") : "";
   const scope = {teamId,researchProjectId};

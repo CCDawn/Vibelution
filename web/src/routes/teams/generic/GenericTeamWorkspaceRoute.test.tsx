@@ -85,6 +85,13 @@ afterEach(() => {
 });
 
 describe("generic workflow workspace research ledger entry", () => {
+  it("takes the Kaggle team switch directly to its own research view", async () => {
+    await mount("/teams?team=team-alpha&teamWorkspace=flows&workflowId=old");
+    await act(async () => routeMocks.lastWorkspaceProps?.onTeam("kaggle-research"));
+    const params = new URLSearchParams(host.querySelector('[data-testid="location"]')!.textContent || "");
+    expect(Object.fromEntries(params)).toEqual({teamId:"kaggle-research",teamView:"research"});
+  });
+
   it("pushes the same team's research view without stale workflow focus and keeps back/forward history", async () => {
     const initial = "/teams?team=team-alpha&teamWorkspace=flows&workflowId=old-flow&workflowRunId=old-run&workflowWorkspace=legacy&researchView=workflow&teamConversationTeamId=old&teamConversation=member&teamMember=old&room=old-room&session=old-session&questionId=SCI-1&runId=run-1";
     await mount(initial);
