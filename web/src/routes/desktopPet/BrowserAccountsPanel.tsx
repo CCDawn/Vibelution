@@ -7,7 +7,7 @@ import type {
   BrowserAccountOperation, BrowserAccounts, BrowserProfile, BrowserState, KaggleVerification,
 } from "../../api/launcherAssistantBrowser";
 
-import styles from "./LauncherAssistantBrowserWorkspace.styles";
+import styles from "./BrowserAccountsPanel.styles";
 
 const CREATE_KINDS = ["account", "project", "temporary"] as const;
 const SUPPORTED_KAGGLE_SLUGS = ["santa-2026", "squares-in-squares", "playground-series-s6e12"];
