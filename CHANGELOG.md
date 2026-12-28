@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 9.9.4 - 2026-12-28
 - Kaggle 工作台默认复用服务器的 Vibelution Chrome，可接管登录、核对本机 API 账号、等待 Santa 2026 网页下载并在本地回放样例。
 - feat: 普通 Agent 的命令、文件编辑、Git、知识治理、记忆和公开搜索各用一个模型入口，按本轮权限提供操作，保留原工具审批和执行记录。
 
