@@ -417,6 +417,12 @@ def test_browser_approval_prefers_controls_and_only_falls_back_on_an_empty_page(
     result = invoke(steps=[{"action": "set_value", "label": "Search", "text": "query"}])
     assert result["verified"] and result["elements"][0]["value"] == "query"
     assert len(desktop.approvals) == 2
+    calls.clear()
+    missing = invoke(steps=[{"action": "set_value", "label": "Missing", "text": "unused"}])
+    assert not missing["ok"] and missing["status"] == "blocked"
+    assert not missing["needsObservation"] and missing["executed"] == 0
+    assert missing["elements"][0]["label"] == "Search"
+    assert calls.count("snapshot") == 1 and "act" not in calls
     rows.clear()
     assert invoke()["visualFallbackNeeded"]
     assert "pixel_snapshot" not in calls

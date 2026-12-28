@@ -173,3 +173,93 @@ def test_scroll_requires_evidence_of_direction_and_same_document(monkeypatch):
         fake = Fake(page(dict(BUTTON, y=538)), settled, settled)
         assert run(fake, before, SCROLL)[1] is ok
         assert fake.calls == [("scroll", "down")]
+
+
+def test_approved_search_and_scroll_is_one_explicit_plan(monkeypatch):
+    monkeypatch.setattr("core.web.services.desktop_browser.time.sleep", lambda _: None)
+    args = browser(steps=[WRITE, GO, SCROLL])
+    assert [s["action"] for s in approval_preview(args.model_dump())["steps"]] == [
+        "set_value", "click", "scroll"
+    ]
+    before = dict(page(field(), BUTTON), origin="site")
+    filled = dict(page(field(value="asyncio"), BUTTON), origin="site")
+    top = dict(page(dict(BUTTON, y=500), doc="two"), origin="site")
+    end = dict(page(dict(BUTTON, y=140), doc="two"), origin="site")
+    fake = Fake(filled, top, top, end, end)
+    result, verified = run(fake, before, WRITE, GO, SCROLL)
+    assert verified and result == end
+    assert fake.calls == [("set_value", "q"), ("click", "btn"), ("scroll", "down")]
+
+
+@pytest.mark.parametrize("origin", [None, "", "another-site"])
+def test_post_click_scroll_fails_closed_on_unbound_or_cross_origin_navigation(origin):
+    before = dict(page(BUTTON), origin="site")
+    landing = dict(page(BUTTON, doc="two"), origin=origin)
+    fake = Fake(landing)
+    result, verified = run(fake, before, GO, SCROLL)
+    assert not verified and result is None
+    assert fake.calls == [("click", "btn")]
+
+
+def test_browser_does_not_replay_click_or_scroll_without_navigation(monkeypatch):
+    from core.web.services import desktop_browser
+
+    ticks = iter([0, 99])
+    monkeypatch.setattr(desktop_browser, "time", type("Timer", (), {"monotonic": lambda: next(ticks)}))
+    before = dict(page(BUTTON), origin="site")
+    fake = Fake(before)
+    assert not run(fake, before, GO, SCROLL)[1]
+    assert fake.calls == [("click", "btn")]
+
+
+@pytest.mark.parametrize("steps", [
+    [WRITE, SCROLL], [GO, GO, SCROLL], [GO, SCROLL, SCROLL], [SCROLL, GO], [GO, SCROLL, WRITE],
+])
+def test_navigation_extension_does_not_admit_other_mixed_sequences(steps):
+    with pytest.raises(ValueError):
+        browser(steps=steps)
+
+
+def test_minimal_provider_keeps_the_batch_format_and_no_preread_guidance():
+    from core.llm.schema import sanitize_tool_schema
+    from tools.desktop_control_tools import desktop_control_tool
+
+    tool = {"function": {"description": desktop_control_tool.__doc__, "parameters": DesktopControlArgs.model_json_schema()}}
+    wire = sanitize_tool_schema(tool)["function"]
+    properties = wire["parameters"]["properties"]
+    assert "无需 observe" in properties["action"]["description"]
+    steps = properties["steps"]
+    assert steps["type"] == "array"
+    fields = steps["items"]["properties"]
+    assert {"label", "text", "element_id"} <= fields.keys()
+    assert {"click", "scroll", "set_value"} <= set(fields["action"]["enum"])
+    assert "skydive_stop" in wire["description"]
+
+
+def test_batch_remains_optional_and_bounded_after_schema_projection():
+    assert browser(steps=None).steps is None
+    for invalid in [[], [WRITE] * 7]:
+        with pytest.raises(ValueError):
+            browser(steps=invalid)
+
+
+def test_browser_guidance_only_reaches_linux_agents_with_explicit_desktop_access(monkeypatch):
+    import sys
+    from core.web.services.agent_directory import projections
+
+    monkeypatch.setattr(projections, "_team_knowledge_access_lines", lambda *_: [])
+    monkeypatch.setattr(sys, "platform", "linux")
+    name = "desktop_control_tool"
+
+    def context(allowed, blocked=(), role="ordinary"):
+        agent = {"agentId": "test", "roleKey": role,
+                 "toolPolicy": {"allowedTools": allowed, "blockedTools": list(blocked)}}
+        return "\n".join(projections.build_agent_runtime_static_lines(
+            "test", agent_snapshot=agent, memory_policy_snapshot={}))
+
+    assert "action=browser" in context([name])
+    assert "action=browser" not in context([])
+    assert "action=browser" not in context([name], [name])
+    assert "action=browser" not in context([name], role="personal_assistant")
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert "action=browser" not in context([name])

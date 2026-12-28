@@ -235,6 +235,8 @@ def test_desktop_observation_does_not_request_an_old_chat_attachment():
 
     assert not refers("用 desktop_control_tool，先 observe 不带截图。只操作这个搜索表单。")
     assert not refers("请用 desktop_control_tool 在这张网页执行 screenshot=true。")
+    assert not refers("用 desktop_control_tool 在 Search This Site 搜索，不截图。")
+    assert refers("用 desktop_control_tool 对照我刚才上传的截图，不截图。")
     assert refers("请看上一张图片，再用 desktop_control_tool 操作这个页面。")
     assert refers("用 desktop_control_tool 对照我刚才上传的截图。")
 
@@ -298,6 +300,47 @@ def test_browser_document_excludes_browser_ui_password_and_embedded_fields():
     assert snapshot["viewport"] == [12, 44, 840, 600]
     assert snapshot["elements"][0]["y"] == 44
     assert len(controls) == 4
+    for url, same in [
+        ("https://example.org/result?q=test", True),
+        ("http://example.org/", False),
+        ("https://example.org:8443/", False),
+        ("https://other.example.org/", False),
+    ]:
+        doc.get_document_attributes = lambda url=url: {"URI": url}
+        other, _ = web_snapshot({"pid": 42}, root, atspi)
+        assert other["document"] != snapshot["document"]
+        assert (other["origin"] == snapshot["origin"]) is same
+        assert "example.org" not in str(other)
     doc.get_document_attributes = lambda: {"URI": "chrome://settings/"}
     with pytest.raises(ValueError):
         web_snapshot({}, root, atspi)
+
+
+def test_browser_waits_for_caret_without_retyping_or_ignoring_focus(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from core.infrastructure import linux_browser_fields as fields
+
+    sent = []
+    caret = iter([0, 0, 1, 2])
+    monkeypatch.setattr(fields, "_field", lambda *_: True)
+    monkeypatch.setattr(fields, "_text", lambda *_: "".join(sent))
+    monkeypatch.setattr(fields.time, "sleep", lambda _: None)
+    node = NS(grab_focus=lambda: True, get_state_set=lambda: NS(contains=lambda _: True))
+    text = NS(get_n_selections=lambda _: 0, get_caret_offset=lambda _: next(caret))
+    atspi = NS(Text=text, StateType=NS(FOCUSED=1))
+    x11 = NS(printable_keys=lambda value: {c: c for c in value}, key=lambda _, c: sent.append(c))
+    args = {"action": "set_value", "value": "ab", "xid": 1}
+    fields.fill(node, args, "", atspi, x11, lambda: None)
+    assert sent == ["a", "b"]
+
+    sent.clear()
+    caret = iter([0, 0])
+
+    def guard():
+        if sent:
+            raise ValueError("occluded")
+
+    with pytest.raises(ValueError, match="occluded"):
+        fields.fill(node, args, "", atspi, x11, guard)
+    assert sent == ["a"]
