@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
@@ -27,7 +28,12 @@ _METRIC_API = "https://www.kaggle.com/api/v1/kernels/pull/metric/" + SLUG
 
 
 def read_cli(profile: str, operation: str, slug: str = SLUG) -> dict | list | None:
-    if operation not in _READS or slug not in SUPPORTED:
+    # Public discovery accepts validated competition links. Dataset and account
+    # operations stay restricted to the reviewed competition list.
+    public = operation in {"list", "pages"} and re.fullmatch(
+        r"[a-z0-9][a-z0-9-]{0,119}", slug
+    )
+    if operation not in _READS or (slug not in SUPPORTED and not public):
         raise ValueError("未支持的读取操作")
     command = [
         "kaggle",
@@ -95,10 +101,10 @@ def read_metric() -> dict | None:
         return None
 
 
-def fetch_snapshot(slug: str) -> Snapshot:
+def fetch_snapshot(slug: str, *, profile: str | None = None) -> Snapshot:
     if slug not in SUPPORTED:
         return parse_snapshot(slug, {})
-    profile = os.environ.get("VIBELUTION_KAGGLE_READER", "local")
+    profile = profile or os.environ.get("VIBELUTION_KAGGLE_READER", "local")
     with ThreadPoolExecutor(max_workers=5) as pool:
         jobs = {op: pool.submit(read_cli, profile, op, slug) for op in _READS}
         if slug == SLUG:

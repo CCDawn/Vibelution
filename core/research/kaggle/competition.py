@@ -14,7 +14,8 @@ from . import squares
 
 _ORIGIN = "https://www.kaggle.com/competitions/"
 ATTRITION = "playground-series-s6e12"
-SUPPORTED = {squares.SLUG, ATTRITION}
+SANTA = "santa-2026"
+SUPPORTED = {squares.SLUG, ATTRITION, SANTA}
 METRIC_URL = "https://www.kaggle.com/code/metric/" + squares.SLUG
 _PAGE_NAMES = {"rules", "description", "timeline", "evaluation", "data-description"}
 
@@ -119,6 +120,11 @@ class Snapshot(BaseModel):
             issues.append("quota_exhausted")
         if self.slug == ATTRITION:
             issues.append("hidden_labels")
+        elif self.slug == SANTA:
+            if not {"puzzles.csv", "sample_submission.csv"} <= {
+                f.name for f in self.files
+            }:
+                issues.append("puzzles_unavailable")
         elif not self.localScoring:
             issues.append(
                 "metric_unavailable" if self.metricVersion is None else "metric_changed"
@@ -168,7 +174,7 @@ def parse_snapshot(slug: str, source: dict) -> Snapshot:
     for item in records("pages"):
         name, body = str(item.get("name")).lower(), item.get("content")
         if (
-            name in _PAGE_NAMES
+            (name in _PAGE_NAMES or (slug == SANTA and name == "prizes"))
             and isinstance(body, str)
             and body.strip()
             and len(body) <= 250_000
@@ -179,6 +185,10 @@ def parse_snapshot(slug: str, source: dict) -> Snapshot:
         for item in records("files")
         if (
             item.get("name") == "sample_submission.csv"
+            or (
+                slug == SANTA
+                and item.get("name") in ("puzzles.csv", "practice_puzzles.csv")
+            )
             or (slug == ATTRITION and item.get("name") in ("train.csv", "test.csv"))
         )
         and _count(item.get("size")) is not None
@@ -198,7 +208,8 @@ def parse_snapshot(slug: str, source: dict) -> Snapshot:
         if isinstance(limits, dict)
         else None,
         dailyLimit=_limit(
-            rules, r"maximum of (?:\w+ \()?(\d{1,6})\)? submissions? per day"
+            rules,
+            r"maximum of (?:\w+ \()?(\d{1,6})\)? (?:submissions?|entries) per day",
         ),
         finalLimit=_limit(
             rules, r"select up to (?:\w+ \()?(\d{1,6})\)? final submissions?"

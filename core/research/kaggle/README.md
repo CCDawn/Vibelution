@@ -5,6 +5,50 @@
 - [Squares in Squares](https://www.kaggle.com/competitions/squares-in-squares) 支持离线评测、三轮实验、回分演练和独立授权的单次 CSV 提交。
 - [Predicting Employee Attrition](https://www.kaggle.com/competitions/playground-series-s6e12) 支持读取公开赛题、文件清单、参赛状态、额度与截止时间。使用评分页的前三行样例和合成标签演示 ROC AUC。暂未接入训练数据、隐藏标签或真实提交。
 
+- [Santa 2026](https://www.kaggle.com/competitions/santa-2026) 在科研命令行支持读赛规、查榜、下载与复算、逐题合并、单次授权及跨渠道对账。工作台只展示该赛题快照，原 Squares 三轮按钮仍只用于几何题。
+
+## P13 和 P14 操作员命令行
+
+默认关闭写入。以下命令使用现有 Kaggle 登录环境。把 `ACCOUNT` 设为本人 Kaggle 用户名，将 `RUN` 指向本场比赛的私有数据目录。浏览器绑定参数放在操作名前。没有指定浏览器时只使用 API。
+
+```bash
+umask 077
+SANTA=https://www.kaggle.com/competitions/santa-2026
+export VIBELUTION_KAGGLE_READER=laptop
+python -m core.research.kaggle.pilot "$SANTA" inspect
+python -m core.research.kaggle.pilot "$SANTA" probe --account "$ACCOUNT"
+python -m core.research.kaggle.pilot "$SANTA" board --team "$TEAM"
+```
+
+`inspect` 可读取其他 Kaggle 比赛的公开资料。未从规则识别到奖牌信息时返回 null，需要核对官网。已适配的三场比赛可查榜。团队名须唯一精确匹配，名次取官方 Rank，奖牌参考线只计算 Santa 的已排名队伍。榜单可能随时变化。
+
+内置浏览器由 Launcher 的 `scripts/desktop_debug.py` 发现本机 Electron 实例。外部浏览器使用独立 Chromium 实例。分别传 `--embedded "$HTTP_ORIGIN" "$PAGE_ID"`、`--desktop "$HTTP_ORIGIN" "$PAGE_ID"`，可同时指定。HTTP_ORIGIN 只允许本机 127.0.0.1 的 CDP HTTP 地址，PAGE_ID 是已打开的 Kaggle 页面的 CDP target id。指定前核对窗口、角色与完整网址，重启后重新发现。只绑定本次专用标签，操作时保持独占。浏览器在执行命令的机器上，laptop 选项只决定官方 SDK 的运行位置。原有内置浏览器隔离配置继续管理登录状态。脚本不复制或读取浏览器凭据。
+
+```bash
+python -m core.research.kaggle.pilot "$SANTA" --embedded "$HTTP_ORIGIN" "$PAGE_ID" rules
+python -m core.research.kaggle.pilot "$SANTA" --embedded "$HTTP_ORIGIN" "$PAGE_ID" probe --account "$ACCOUNT"
+```
+
+`rules` 会打开绑定页面供本人登录、验证和接受协议。浏览器通道识别英文界面，控件、身份、已报名状态或额度无法确定时停止。下载要求 API 账号也已报名。禁止通过切换账号处理额度或报名冲突。
+
+```bash
+python -m core.research.kaggle.pilot "$SANTA" download --account "$ACCOUNT" --inputs "$RUN/inputs"
+python -m core.research.kaggle.pilot "$SANTA" evaluate --puzzles "$RUN/inputs/puzzles.csv" "$RUN/inputs/sample_submission.csv"
+python -m core.research.kaggle.pilot "$SANTA" evaluate --practice --puzzles "$RUN/inputs/practice_puzzles.csv" "$RUN/practice.csv"
+python -m core.research.kaggle.pilot "$SANTA" evaluate --puzzles "$RUN/inputs/puzzles.csv" --merge "$RUN/best.csv" "$RUN/a.csv" "$RUN/b.csv"
+python -m core.research.kaggle.pilot "$SANTA" review --account "$ACCOUNT" --inputs "$RUN/inputs" --csv "$RUN/best.csv"
+```
+
+下载阶段校验 [官方说明](https://www.kaggle.com/competitions/santa-2026/data)、[评分协议](https://www.kaggle.com/competitions/santa-2026/overview/evaluation)、文件清单和大小，在临时目录全量回放官方样例，成功才原子发布。协议变动需要审查新规则并复核评测器。两种评测分别要求完整的 200 题练习集或 1,000 题正式集。所有指令都要合法，计分为总步数。合并时先验证每一份完整文件，每题选最短合法程序，同长保留首份，输出文件必须不存在。离线结果不证明官方成绩。
+
+正式上传前独立检查 `review` 的分数、账号摘要、赛题和文件摘要。仅在本人授权该文件一次提交后才启用与读取端同名的 `VIBELUTION_KAGGLE_WRITER`，给同一命令的 `submit` 操作传入与 `review` 相同的参数，另加 `--intent "$APPROVAL" --confirm-once --wait 120`，其中 APPROVAL 是复核返回的 approval。默认保留一次日额度与截止前 15 分钟。未启用写通道时禁止发送。
+
+三通道共用本安装运行目录下的 `kaggle-submissions/pilot-v1.json`。依次预检 API、内置浏览器、外部浏览器。写入发送意图后，禁止自动切换通道重发。只在同一安装执行，勿同时运行其他安装或手工重复上传。发送状态不明或超时后，使用以下只读命令按唯一标记核对，必要时带上对应浏览器参数。网页缺少编号时保留空值。回分与复算不一致时暂停新提交，核对文件、规则与评分版本。禁止通过删除账本恢复发送。
+
+```bash
+python -m core.research.kaggle.pilot "$SANTA" reconcile --account "$ACCOUNT" --intent "$APPROVAL" --wait 120
+```
+
 ## 使用
 
 工作台后端使用已有的 Kaggle CLI 登录环境。默认在本机读取。双机部署可由运行环境设置 `VIBELUTION_KAGGLE_READER=laptop`，使用已配置的 SSH 别名和 Windows 的 Kaggle CLI，仅返回比赛资料。账号配置留在原设备。只读命令为 `competitions list`、`pages`、`files` 和 `submission-limits`。评分程序通过固定的 Kaggle 公共接口读取，仅核对版本和代码单元摘要，不执行下载内容。

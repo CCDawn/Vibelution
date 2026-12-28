@@ -7,13 +7,13 @@ import re
 from decimal import Decimal
 
 from . import squares
-from .competition import ATTRITION, Snapshot
+from .competition import ATTRITION, SANTA, Snapshot
 
 PENDING = {"sending", "unknown", "pending"}
 SCORED = {"scored", "mismatch"}
 
 
-def settle(row: dict, reply: dict) -> dict:
+def settle(row: dict, reply: dict, *, verified_mark: str | None = None) -> dict:
     """Merge a connector observation. Never guess an ID or lower a final state."""
     if row["status"] not in PENDING:
         return row
@@ -22,7 +22,18 @@ def settle(row: dict, reply: dict) -> dict:
     ref = reply.get("ref")
     if status == "rejected" and row["status"] == "sending" and not ref:
         return {**result, "status": "rejected"}
-    if type(ref) is not int or ref <= 0 or row.get("ref") not in (None, ref):
+    # Kaggle's UI sometimes shows a unique exact description without a numeric id.
+    # Only an explicitly verified Santa browser match can use that evidence.
+    by_mark = (
+        ref is None
+        and row.get("ref") is None
+        and row["slug"] == SANTA
+        and verified_mark
+        and verified_mark == row.get("mark")
+    )
+    if not by_mark and (
+        type(ref) is not int or ref <= 0 or row.get("ref") not in (None, ref)
+    ):
         return {**result, "status": "unknown"}
     if status not in {"accepted", "pending", "complete", "error"}:
         return {**result, "status": "unknown"}
@@ -32,13 +43,22 @@ def settle(row: dict, reply: dict) -> dict:
     if status != "complete":
         return result
     score = reply.get("score")
-    if not isinstance(score, str) or not re.fullmatch(r"\d{1,5}(?:\.\d{1,18})?", score):
+    pattern = (
+        r"\d{1,7}(?:\.0{1,18})?" if row["slug"] == SANTA else r"\d{1,5}(?:\.\d{1,18})?"
+    )
+    if not isinstance(score, str) or not re.fullmatch(pattern, score):
         return {**result, "status": "unknown"}
     official = Decimal(score)
     if row["slug"] == ATTRITION:
         if official > 1:
             return {**result, "status": "unknown"}
         comparison = "hidden_labels"
+    elif row["slug"] == SANTA:
+        if official > 4096000:
+            return {**result, "status": "unknown"}
+        delta = abs(official - row["localScore"])
+        comparison = "exact" if not delta else "outside_tolerance"
+        result.update(absoluteDifference=str(delta), displayUnit="1")
     elif row["slug"] == squares.SLUG:
         local = Decimal(str(row["localScore"]))
         precision = Decimal(1).scaleb(official.as_tuple().exponent)
@@ -61,6 +81,7 @@ def settle(row: dict, reply: dict) -> dict:
 
 def feedback(row: dict) -> dict:
     guidance = {
+        "exact": "逐题复算总指令数与官方分完全一致。",
         "matches_display": "本地分与公开分在显示精度内相符，继续按独立全量评分寻找新机制，不重复提交。",
         "outside_tolerance": "公开分与复算分不一致。暂停晋级和后续提交，先复核版本、文件和逐题差异。",
         "hidden_labels": "隐藏测试集仅提供外部观测。保持固定验证集，优先验证泛化，禁止用榜单成绩替代本地验证。",
