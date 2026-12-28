@@ -647,3 +647,27 @@ def test_early_chat_imports_leave_litellm_to_existing_provider_worker(monkeypatc
     assert summary["preloadTotalMs"] == len(calls)
     assert summary["preloadFailures"] == ["litellm.responses"]
     assert "litellm.responses" not in early
+
+
+def test_knowledge_warmup_waits_for_routes_and_uses_background_worker(monkeypatch):
+    from core.web.services.team_knowledge import semantic
+
+    monkeypatch.setattr(
+        "core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest",
+        lambda: False,
+    )
+    calls = []
+    monkeypatch.setattr(semantic, "warm_prepared_model", lambda: calls.append(threading.get_ident()))
+    app = FastAPI()
+
+    async def exercise():
+        app.state.web_routes_ready_event = asyncio.Event()
+        jobs = StartupJobGroup()
+        task = jobs.start_async("knowledge-test", lifecycle._warm_knowledge_after_routes_ready(app, jobs))
+        await asyncio.sleep(0)
+        assert not calls
+        app.state.web_routes_ready_event.set()
+        await asyncio.wait_for(task, timeout=5)
+
+    asyncio.run(exercise())
+    assert len(calls) == 1 and calls[0] != threading.get_ident()

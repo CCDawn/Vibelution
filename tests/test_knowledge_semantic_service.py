@@ -446,3 +446,45 @@ def test_real_chinese_tail_semantics_and_offline_approval_sync(knowledge_env, mo
                   reason="内容修订", actor_agent_id=actor)
     assert not retrieval.search_knowledge_items(agent_id=actor, knowledge_base_id=base["knowledgeBaseId"],
                   query="工作时突然断电", search_mode="semantic")["results"]
+
+
+def test_hybrid_requires_evidence_not_just_a_positive_vector(tmp_path, monkeypatch):
+    monkeypatch.setattr(index, "_index_root", lambda: tmp_path)
+    _adapter(monkeypatch)
+    rows = []
+    for key, body, score in [
+        ("weak", "其他工作中的要点", 0.36),
+        ("literal", "工作中的防火措施", 0.13),
+        ("paraphrase", "消防安全须知", 0.62),
+    ]:
+        row = {"knowledgeItemId": key, "knowledgeBaseId": "kb", "ownerType": "team",
+               "ownerId": "team", "contentHash": key, "_indexContentHash": key,
+               "_searchDocument": {"content": body}}
+        index.write_index_record(row, embedding_provider="fastembed",
+            embedding_model=semantic.embeddings.DEFAULT_MODEL_NAME,
+            chunks=[{"start": 0, "end": len(body), "vector": [score, math.sqrt(1 - score**2)]}])
+        rows.append(row)
+    ranked, info = semantic.rank_candidates(rows, "工作中的防火措施", mode="hybrid")
+    assert info["status"] == "ready"
+    assert {r["knowledgeItemId"] for r in ranked} == {"literal", "paraphrase"}
+    assert not semantic.rank_candidates(rows, "XQ994工作中的9L7M", mode="hybrid")[0]
+    assert len(semantic.rank_candidates(rows, "工作中的防火措施", mode="semantic")[0]) == 3
+
+
+def test_offline_warmup_only_for_prepared_unloaded_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(index, "_index_root", lambda: tmp_path)
+    state = {"prepared": False, "loaded": False, "ready": False}
+    monkeypatch.setattr(semantic.embeddings, "readiness", lambda **_: state)
+    calls = []
+    monkeypatch.setattr(semantic.embeddings, "encode", lambda texts, **kw: calls.append(kw))
+    monkeypatch.setattr(semantic.embeddings, "prepare", lambda **_: pytest.fail("no download"))
+    semantic.warm_prepared_model()
+    state.update(prepared=True, ready=True)
+    semantic.warm_prepared_model()
+    assert not calls
+    (tmp_path / "items").mkdir(exist_ok=True)
+    (tmp_path / "items" / "one.json").write_text("{}")
+    semantic.warm_prepared_model()
+    state.update(loaded=True)
+    semantic.warm_prepared_model()
+    assert calls == [{"purpose": "query", "cache_dir": tmp_path / "model-cache"}]

@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from core.chat.chat_task_types import trim_lines
+from core.web.services.knowledge_read_service import formal_item_summary
 from core.web.services.source_trust import source_trust_summaries
 from core.chatroom.store import utc_now_iso
 
@@ -438,6 +439,7 @@ def _result_from_knowledge_item(item: dict[str, Any], *, rank: int, backend: str
         **({"financialEvidence": item["financialEvidence"]} if item.get("financialEvidence") else {}),
         "resultId": result_id,
         "resultType": "knowledge_item",
+        "summary": formal_item_summary(item),
         "title": str(item.get("title") or "").strip(),
         "excerpt": excerpt,
         "score": float(item.get("semanticScore") or 0.0),

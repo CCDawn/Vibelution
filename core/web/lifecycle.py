@@ -747,6 +747,23 @@ async def _run_llm_warmup_after_routes_ready(
     return await startup_jobs.run_prewarm("llm-startup-warmup-worker", _llm_startup_warmup_worker, timings)
 
 
+async def _warm_knowledge_after_routes_ready(app: FastAPI | None, startup_jobs: StartupJobGroup) -> None:
+    from .services.session.directory_runtime import should_skip_directory_runtime_for_pytest
+
+    if should_skip_directory_runtime_for_pytest():
+        return
+
+    def warm() -> str:
+        from .services.team_knowledge.semantic import warm_prepared_model
+
+        return warm_prepared_model()
+
+    # Share the serialized prewarm lane, but start before the staggered scans:
+    # a first memory request should not have to wait for a repository scan.
+    await _await_web_routes_ready_for_prewarm(app)
+    await startup_jobs.run_prewarm("knowledge-model-prewarm-worker", warm)
+
+
 def _codebase_map_warmup_worker(gate_timings: dict[str, Any] | None = None) -> Any:
     from core.prompt_manager.codebase_map_builder import warm_codebase_map_cache
 
@@ -854,6 +871,9 @@ async def web_workbench_lifespan(app: FastAPI | None):
     # and stretched launcher open_launcher_action by the full reconcile cost.
     startup_cli_reconcile_task = startup_jobs.start_thread(
         "startup-cli-terminal-reconcile", _reconcile_cli_agent_terminal_states_on_startup
+    )
+    startup_knowledge_task = startup_jobs.start_async(
+        "startup-knowledge-warmup", _warm_knowledge_after_routes_ready(app, startup_jobs),
     )
     startup_cache_prewarm_task = startup_jobs.start_async(
         "startup-ui-cache-prewarm",
@@ -1066,6 +1086,9 @@ async def web_workbench_lifespan(app: FastAPI | None):
         lambda task: consume_startup_task_result(
             task, message="CLI agent terminal reconcile failed during startup."
         )
+    )
+    startup_knowledge_task.add_done_callback(
+        lambda task: consume_startup_task_result(task, message="Offline knowledge model warmup failed.")
     )
     startup_cache_prewarm_task.add_done_callback(
         lambda task: consume_startup_task_result(task, message="UI cache prewarm failed during startup.")

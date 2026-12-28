@@ -30,6 +30,12 @@ class KnowledgeReadSourceRelationError(KnowledgeReadError):
     """The requested source artifact is not directly linked to the item."""
 
 
+def formal_item_summary(item: dict[str, Any]) -> str:
+    """Keep the approved summary separate from body offsets and source snapshots."""
+    text = trim_lines(str(item.get("summary") or ""), max_lines=4).strip()
+    return text if len(text) <= 500 else text[:497].rstrip() + "..."
+
+
 def read_knowledge_item(
     *,
     knowledge_base_id: str,
@@ -162,6 +168,7 @@ def read_knowledge_item(
         "title": trim_lines(str(item.get("title") or ""), max_lines=1).strip()[:240],
         "ownerType": owner_type,
         "ownerId": owner_id,
+        **({"summary": formal_item_summary(item)} if mode == "item" else {}),
         "content": content[start:end],
         "contentLength": len(content),
         "offset": start,
