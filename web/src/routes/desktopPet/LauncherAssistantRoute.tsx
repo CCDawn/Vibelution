@@ -262,6 +262,12 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const client = useQueryClient();
   const { lang } = useShellI18n();
   const copy = COPY[lang];
+  useEffect(() => {
+    if (embedded) return;
+    const previous = document.title;
+    document.title = `Vibelution ${copy.title}`;
+    return () => { document.title = previous; };
+  }, [copy.title, embedded]);
   const taskNoticeOwner = useLauncherTasks();
   const approvalNavigation = useLauncherApprovalTarget();
   // The native pet only opens the conversation hosted by Launcher.

@@ -50,6 +50,7 @@ async function renderCollapsedFloat() {
 
 it("opens from the character without duplicate chat or idle controls", async () => {
   const invoke = await renderCollapsedFloat();
+  expect(document.title).toBe("Vibelution 个人助理");
   const stage = container.querySelector<HTMLElement>(".desktop-pet-stage")!;
   expect(stage.querySelector(".desktop-assistant-chat-cue")).toBeNull();
   expect(stage.querySelector('[role="status"]')?.getAttribute("data-notice")).toBe("false");
