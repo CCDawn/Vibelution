@@ -180,6 +180,47 @@ def send_text(text, check, send):
     check(text)
 
 
+class SuggestionPending(ValueError):
+    """The X11 notification has no matching accessible frame yet."""
+
+
+def field_suggestion(node, atspi, pid, bounds):
+    """Match a Chromium-owned, non-overlapping suggestion list without reading its items."""
+    app = node.get_application()
+    states = atspi.StateType
+    node.clear_cache()
+    if (
+        not app or pid != app.get_process_id() or app.app.bus_name != node.app.bus_name
+        or not node.get_state_set().contains(states.FOCUSED)
+    ):
+        return False
+    field = node.get_extents(atspi.CoordType.SCREEN)
+    x, y, w, h = bounds
+    if (
+        min(field.width, field.height, w, h) <= 0
+        or x >= field.x + field.width or x + w <= field.x
+        or not (0 <= y - field.y - field.height <= 4 or 0 <= field.y - y - h <= 4)
+    ):
+        return False
+    app.clear_cache()
+    for i in range(min(128, app.get_child_count())):
+        frame = app.get_child_at_index(i)
+        if not frame or frame.app.bus_name != node.app.bus_name or frame.get_role().value_nick != "frame":
+            continue
+        frame.clear_cache()
+        if frame.get_child_count() != 1 or not _visible(frame.get_state_set(), states):
+            continue
+        rect = frame.get_extents(atspi.CoordType.SCREEN)
+        if (rect.x, rect.y, rect.width, rect.height) != bounds:
+            continue
+        box = frame.get_child_at_index(0)
+        return bool(
+            box and box.app.bus_name == node.app.bus_name and box.get_role().value_nick == "list-box"
+            and _visible(box.get_state_set(), states)
+        )
+    raise SuggestionPending
+
+
 def fill(node, args, old, atspi, x11, guard):
     """Set a verified selection or append at its end. Abort on any focus or prefix drift."""
     value = args["value"]
@@ -192,16 +233,22 @@ def fill(node, args, old, atspi, x11, guard):
     guard()
     if not _field(node, atspi.StateType) or _text(node, atspi) != old or not node.grab_focus():
         raise ValueError
-    time.sleep(0.045)
+    deadline = time.monotonic() + 0.3
+    while True:
+        guard()
+        if not _field(node, atspi.StateType) or _text(node, atspi) != old:
+            raise ValueError
+        if node.get_state_set().contains(atspi.StateType.FOCUSED):
+            break
+        if time.monotonic() >= deadline:
+            raise ValueError
+        time.sleep(0.012)
 
     def focused():
         guard()
         if not _field(node, atspi.StateType) or not node.get_state_set().contains(atspi.StateType.FOCUSED):
             raise ValueError
 
-    focused()
-    if _text(node, atspi) != old:
-        raise ValueError
     if old:
         if append:
             if not atspi.Text.set_caret_offset(node, len(old)):

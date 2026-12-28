@@ -278,14 +278,21 @@ class Driver:
             if not isinstance(value, str) or len(value) > 8000 or "\x00" in value:
                 raise ValueError
             if fresh.get("modality") == "chromium_document":
-                from linux_browser_fields import fill
+                from linux_browser_fields import (
+                    SuggestionPending,
+                    field_suggestion,
+                    fill,
+                )
                 from linux_x11_pixels import X11, ManualTakeover
 
                 x11 = X11(self.activity)
                 xid = args["xid"]
                 rect = x11.target(xid)[1]
 
-                def guard():
+                def suggestion(pid, bounds):
+                    return pid == args["pid"] and field_suggestion(node, Atspi, pid, bounds)
+
+                def check_target():
                     screen = _sync()
                     active = screen.get_active_window()
                     if (
@@ -294,11 +301,24 @@ class Driver:
                         or active.get_pid() != args["pid"]
                         or active.get_name() != args["title"]
                         or not x11.focused(xid)
-                        or x11.target(xid)[1] != rect
                     ):
                         raise ValueError
                     if self.activity.changed():
                         raise ManualTakeover
+                    if x11.target(xid, suggestion=suggestion)[1] != rect:
+                        raise ValueError
+
+                def guard():
+                    # The popup follows the caret. X11 and AT-SPI publish its
+                    # new coordinates separately. Never type during a mismatch.
+                    deadline = time.monotonic() + 0.18
+                    while True:
+                        try:
+                            return check_target()
+                        except SuggestionPending:
+                            if time.monotonic() >= deadline:
+                                raise
+                            time.sleep(0.012)
 
                 try:
                     fill(node, args, row["value"], Atspi, x11, guard)
