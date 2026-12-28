@@ -45,7 +45,9 @@ def test_decisions_are_read_only_and_separate(tmp_path, monkeypatch):
         assert 'model_reasoning_effort="high"' in args
         disabled = {args[i+1] for i,x in enumerate(args) if x=="--disable"}
         assert {"memories","apps","plugins","multi_agent","shell_tool"} <= disabled
-        assert "skip_host_skill_discovery" in args
+        assert "skip_host_skill_discovery" in args and "omit_skill_descriptions" in args
+        assert "suppress_unstable_features_warning=true" in args
+        assert "skill_search" in disabled and 'web_search="disabled"' in args
         issuer = "manager" if "常驻科研负责人" in kw["input"].decode() else "launcher"
         calls.append((issuer, kw["cwd"], kw["input"].decode().split("本次身份为")[0]))
         answer = json.dumps(dict(choice="a", decision="run", reason=issuer))
@@ -185,3 +187,15 @@ def test_direction_governs_next_draft(tmp_path, action):
         path.write_bytes(astra.canonical(dict(ticket, **update)))
         with pytest.raises(ValueError):
             draft(state)
+
+
+def test_extra_review_events_are_still_rejected(monkeypatch):
+    events = [
+        {"type": "thread.started", "thread_id": "unique"},
+        {"type": "item.completed", "item": {"type": "error"}},
+        {"type": "turn.completed"},
+    ]
+    out = b"\n".join(json.dumps(x).encode() for x in events)
+    monkeypatch.setattr(astra.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=out))
+    with pytest.raises(ValueError, match="unexpected CLI action"):
+        astra.counsel(dict(mode="auto", active=None, revision=4, guidance="goal"), {}, ["a"])

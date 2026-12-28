@@ -113,7 +113,9 @@ def _advice(role, subject, packet, choices):
     args = ["codex", "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
             "--disable", "apps", "--disable", "plugins", "--disable", "memories",
             "--disable", "multi_agent", "--disable", "shell_tool",
-            "--enable", "skip_host_skill_discovery",
+            "--enable", "skip_host_skill_discovery", "--enable", "omit_skill_descriptions",
+            "--disable", "skill_search", "-c", 'web_search="disabled"',
+            "-c", "suppress_unstable_features_warning=true",
             "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'approval_policy="never"',
             "-c", 'model_reasoning_effort="high"', "-m", MODEL, "--json", "-"]
     env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "LC_ALL", "USER") if k in os.environ}
