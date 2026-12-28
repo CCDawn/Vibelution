@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Kaggle 工作台支持在页面内打开服务器 Chrome、登录官网和等待 Santa 2026 数据下载，原有 API 和 ZIP 工具收进更多选项。
 
 ## 9.9.4 - 2026-12-28
 - Kaggle 工作台默认复用服务器的 Vibelution Chrome，可接管登录、核对本机 API 账号、等待 Santa 2026 网页下载并在本地回放样例。
