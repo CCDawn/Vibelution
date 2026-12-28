@@ -433,7 +433,10 @@ def _has_recent_image_attachment_reference(message: str) -> bool:
     if "desktop_control_tool" in normalized:
         normalized = re.sub(r"不(?:带|要|需)?截图|\bscreenshot\s*=\s*(?:true|false)\b", "", normalized)
     has_reference = s._contains_any_attachment_reference_pattern(normalized, s._RECENT_IMAGE_REFERENCE_WORDS)
-    has_image_target = s._contains_any_attachment_reference_pattern(normalized, s._RECENT_IMAGE_TARGET_WORDS)
+    # The 图 in 意图 (intent) is not a reference to an attachment. Keep
+    # 示意图, 创意图, 注意图片 and independent mentions elsewhere intact.
+    target_text = re.sub(r"(?<![示创注])意图", "意向", normalized)
+    has_image_target = s._contains_any_attachment_reference_pattern(target_text, s._RECENT_IMAGE_TARGET_WORDS)
     return has_reference and has_image_target
 
 

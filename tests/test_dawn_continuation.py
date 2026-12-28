@@ -373,7 +373,7 @@ def test_review_instruction_not_routed_to_image_lookup():
         SimpleNamespace(Review=Review), SimpleNamespace(reviewer="r"), [], 1
     )
     prompt = "把答案放在解释之前。按实际意图归类，不依赖命名。"
-    assert _has_recent_image_attachment_reference(prompt)
+    assert not _has_recent_image_attachment_reference(prompt)
     assert not _has_recent_image_attachment_reference(
         session.ask("r", prompt, "review")
     )
@@ -1578,3 +1578,17 @@ def test_ticket_change_while_reading_hold_supersedes_draft(tmp_path, monkeypatch
 
     monkeypatch.setattr(feedback, "held_action", change_ticket)
     assert cycle.tick(tmp_path, fixture["team"]) == {"state": "superseded"}
+
+@pytest.mark.parametrize("message,expected", [
+    ("上一版有歧义，请区分事实和待办意图。", False),
+    ("解释这个用户意图。", False),
+    ("按意图归类，再对比刚才的截图。", True),
+    ("看看之前的示意图。", True),
+    ("请看前面那份创意图。", True),
+    ("请注意图片上刚才标出的点。", True),
+    ("看上一张图，说明用户的意图。", True),
+])
+def test_text_intent_does_not_swallow_image_references(message, expected):
+    from core.web.services.session.image_attachments import _has_recent_image_attachment_reference
+
+    assert _has_recent_image_attachment_reference(message) is expected
