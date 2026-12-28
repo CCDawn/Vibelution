@@ -16,7 +16,7 @@ from core.web.services.research_ledger_service import ResearchLedgerError
 
 from ..research_runtime.operator_authorization import require_server_operator
 from ..storage_durability import inter_process_lock
-from . import campaigns, native_run, submission_store, trials
+from . import campaigns, council, native_run, submission_store, trials
 
 _TERMINAL = {"completed", "stopped"}
 
@@ -77,6 +77,7 @@ class Research:
         rounds=3,
         expected_revision=None,
         native_agent_id=None,
+        team_mode=False,
     ):
         if (
             type(rounds) is not int
@@ -85,6 +86,8 @@ class Research:
             or len(key) > 128
         ):
             raise ValueError("轮数或幂等键无效")
+        if team_mode and (self.q.team != native_run.TEAM_ID or rounds != 3):
+            raise ValueError("团队实验仅限 Kaggle 团队三轮授权")
         if self.q.team == native_run.TEAM_ID and native_agent_id is None:
             native_agent_id = native_run.lead_agent(self.q.team)
         with self._lock():
@@ -94,6 +97,7 @@ class Research:
                 if (
                     old["snapshotId"] != snapshot_id
                     or old["budget"]["rounds"] != rounds
+                    or ("council" in old) != team_mode
                     or old.get("nativeBinding", {}).get("agentId") != native_agent_id
                 ):
                     raise campaigns.CampaignConflict("同一操作不能更改授权")
@@ -182,6 +186,8 @@ class Research:
                 state.update(
                     nativeBinding=binding, nativeDecision=None, nativeAttempts=[]
                 )
+            if team_mode:
+                council.initialize(state, old)
             return self._save(state, "autonomy_started")
 
     def command(self, action, revision, key):
@@ -348,6 +354,8 @@ class Research:
             == "outside_tolerance"
         ):
             return self._halt(s, "score_discrepancy", blocked=True)
+        if "council" in s:
+            evidence = council.evidence(s, evidence)
         b["calls"] += 1
         s["reservation"] = evidence
         if s["provider"] == native_run.PROVIDER:
@@ -393,6 +401,7 @@ class Research:
             return self._halt(s, "budget_exhausted")
         b["reservedSeconds"] = trials.SECONDS
         s["pending"] = {
+            **({"arm": "adaptive"} if "council" in s else {}),
             "round": evidence["round"],
             "decision": plan,
             "codeSha256": code,
@@ -457,12 +466,16 @@ class Research:
         b["reservedSeconds"] = 0
         b["cpuNs"] += assessment["cpuNs"] or 0
         b["unknownCpuJobs"] += int(assessment["cpuNs"] is None)
+        if "council" in s:
+            trial = council.pair(s, trial, self.folder)
+            if trial is None:
+                return self._save(s, "control_planned")
         feedback = submission_store.feedback(self.q, s["scoringKey"])
         if feedback and feedback["comparison"] == "outside_tolerance":
             trial["promotionBlocked"] = True
-        elif assessment["outcome"] == "gain":
+        elif trial["outcome"] == "gain":
             s["best"] = {k: trial[k] for k in ("jobId", "score", "csvSha256")}
-        if assessment["outcome"] != "failed":
+        if trial["outcome"] != "failed":
             s["validation"] = trial["decision"]["validation"]
         s["history"].append(trial)
         s["pending"] = None
@@ -471,11 +484,17 @@ class Research:
     def _close_native(self, s, receipt, decision, reason):
         attempt = s["nativeDecision"]
         cancellation = attempt.get("cancelReason")
+        if "council" in s and not (reason or cancellation or s["status"] == "stopped"):
+            try:
+                decision = council.accept(s, decision)
+            except (KeyError, ValueError):
+                decision = None
+                reason = "native_invalid_decision"
         outcome = "discarded" if cancellation else ("failed" if reason else "completed")
         receipt.update(status=outcome)
         if cancellation or reason:
             receipt["failure"] = cancellation or reason
-        if decision is not None:
+        if decision is not None and not cancellation:
             receipt["decision"] = decision.model_dump(exclude={"solver"})
         s["nativeAttempts"].append(receipt)
         s["nativeDecision"] = None
@@ -483,6 +502,18 @@ class Research:
             "input_tokens": receipt.get("inputTokens", 0),
             "output_tokens": receipt.get("outputTokens", 0),
         }
+        if (
+            "council" in s
+            and not (cancellation or s["status"] == "stopped")
+            and (
+                (not reason and decision is None)
+                or (reason == "native_invalid_decision" and council.retry(s, receipt))
+            )
+        ):
+            s["budget"]["inputTokens"] += usage["input_tokens"]
+            s["budget"]["outputTokens"] += usage["output_tokens"]
+            s["reservation"] = None
+            return self._save(s, "council_retry" if reason else "council_answer")
         if s["status"] == "stopped" or cancellation or reason:
             s["budget"]["inputTokens"] += usage["input_tokens"]
             s["budget"]["outputTokens"] += usage["output_tokens"]
@@ -540,6 +571,8 @@ class Research:
         except (ValueError, RuntimeError, OSError, campaigns.CampaignConflict) as exc:
             # Admission may have committed before reporting an error. Keep the
             # intent and original key for a later lookup or explicit stop.
+            # Do not persist a half-settled model receipt if planning failed.
+            s = self.status()
             attempt = s["nativeDecision"]
             attempt.update(
                 status="blocked",

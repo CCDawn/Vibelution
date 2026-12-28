@@ -16,7 +16,7 @@ from ..research_runtime.operator_authorization import (
     server_operator_scope,
 )
 from ..research_runtime.operator_permissions import operator_has_privileged_role
-from . import campaigns, native_run, submissions
+from . import campaigns, council, native_run, submissions
 from .autonomy import Research
 from .jobs import KaggleJobs
 
@@ -186,6 +186,8 @@ def _project(s):
             native_run.project(s["nativeDecision"]) if s["nativeDecision"] else None
         )
         summary["nativeReceipts"] = s["nativeAttempts"]
+    if "council" in s:
+        summary["council"] = council.project(s)
     summary["thinking"] = bool(s.get("reservation"))
     summary["submissionEligible"] = False
     return summary
@@ -193,7 +195,11 @@ def _project(s):
 
 def get(team, project, campaign):
     view = _project(Research(KaggleJobs(team, project, campaign)).status())
-    if team == native_run.TEAM_ID and view["status"] in {"idle", "completed", "stopped"}:
+    if team == native_run.TEAM_ID and view["status"] in {
+        "idle",
+        "completed",
+        "stopped",
+    }:
         try:
             binding = native_run.bind(team, native_run.lead_agent(team))
             view["leadModel"] = binding["modelId"]
@@ -209,7 +215,9 @@ def command(
 ):
     q = KaggleJobs(team, project, campaign)
     research = Research(q)
-    if action == "start":
+    if action == "start_team" and team != native_run.TEAM_ID:
+        raise PermissionError("command_forbidden")
+    if action in {"start", "start_team"}:
         view = q._view()
         campaigns._expect(view, snapshot)
         if not view.latest:
@@ -221,6 +229,7 @@ def command(
             key,
             expected_revision=revision,
             native_agent_id=native_agent_id,
+            team_mode=action == "start_team",
         )
     else:
         state = research.status()

@@ -11,6 +11,7 @@ import { listTeams } from "../../api/teams";
 import { VButton, VDenseOpsPage, VInput, VMetricChip, VPanel, VStatusChip, VStringSelect } from "../../components/vui";
 import { useShellI18n } from "../../i18n/useShellI18n";
 import styles from "./KaggleRoute.styles";
+import { SquaresCouncilPanel, squaresCouncilBudget } from "./SquaresCouncilPanel";
 import { ServerBrowser } from "./ServerBrowser";
 
 const reasons: Record<string, [string, string]> = {
@@ -31,6 +32,15 @@ const reasons: Record<string, [string, string]> = {
   verification_required: ["请核对比赛版本、审批记录与候选文件。", "Check version, approval and candidate integrity."],
   score_discrepancy: ["公开分超出本地显示误差，已暂停。请先核对文件和评分版本。", "Public score mismatch. Check the file and scoring version."],
   unbound_decision: ["模型返回的证据编号或题号不符。", "Model returned inconsistent evidence or targets."],
+};
+
+const councilReasons: Record<string, [string, string]> = {
+  native_team_mismatch: ["请检查五个原生角色是否由不同成员担任，并使用同一模型。", "Assign the five native roles to distinct members using the same model."],
+  native_turn_failed: ["当前角色的会话未完成，请检查其模型配置。", "The current role’s session did not finish. Check its model settings."],
+  native_invalid_decision: ["当前角色的回答未通过验证，本轮未派发实验。", "The current role’s answer failed validation. No experiment started this round."],
+  native_requires_text_only: ["五个角色都需要使用无工具、禁止委派的配置。", "All five roles require a text-only policy with delegation disabled."],
+  native_model_fallback_enabled: ["请为五个角色分别指定单一模型，关闭备用模型。", "Configure each role with one model and disable fallback."],
+  native_config_missing: ["请在团队设置中为五个角色绑定可用的对话模型。", "Bind an available dialogue model to each of the five roles in team settings."],
 };
 
 function TrialRow({ trial, zh }: { trial: Trial; zh: boolean }) {
@@ -165,7 +175,8 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
       if (!s) throw new Error("Missing run");
       // The controller may have committed a decision since the last poll.
       // Never forward an operator command to a replacement series.
-      const current = action === "start" ? s : await readResearch(item);
+      const starting = action === "start" || action === "start_team";
+      const current = starting ? s : await readResearch(item);
       if (current.runId !== s.runId) throw new Error("Run changed");
       return researchCommand(item, action, current.revision, crypto.randomUUID());
     },
@@ -177,7 +188,18 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
     {idle:"Ready",running:"Running",paused:"Paused",stopped:"Stopped",completed:"Finished",blocked:"Blocked"};
   const busy = mutation.isPending;
   const native = item.teamId === kaggleTeamId;
+  const nativeSquares = native && item.snapshot.slug === "squares-in-squares";
+  const council = nativeSquares ? s?.council : undefined;
+  const canStart = s && ["idle","completed","stopped"].includes(s.status);
+  const startDisabled = !item.localScoring || busy || Boolean(s?.leadBlocker || s?.nativeDecision) || (native && !s?.leadModel);
   const budget = s?.budget;
+  const showRunMetrics = !nativeSquares || (s && s.status !== "idle");
+  const callsLabel = council
+    ? (zh ? "团队模型调用" : "Team model calls")
+    : nativeSquares ? (zh ? "单独实验模型调用" : "Solo model calls") : (zh ? "模型调用" : "Model calls");
+  const reason = s?.reason ? (council ? councilReasons[s.reason] : undefined) ?? reasons[s.reason] : undefined;
+  const commandReason = mutation.error instanceof Error && mutation.variables === "start_team"
+    && Object.hasOwn(councilReasons, mutation.error.message) ? councilReasons[mutation.error.message] : undefined;
   const model = s?.nativeDecision?.modelId || s?.leadModel || s?.nativeReceipts?.at(-1)?.modelId;
   const rows = s ? [...s.history, ...(s.pending ? [s.pending] : [])].reverse() : [];
   return <>
@@ -185,27 +207,39 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
       <div className={styles.row}>
         <h2 className={styles.title}>{native ? "Squares in Squares" : item.snapshot.slug}</h2>
         {s && <VStatusChip tone={s.status==="blocked"?"warning":"neutral"}>{labels[s.status]}</VStatusChip>}
-        {s?.thinking && s.status === "running" && <span role="status">{zh ? "AI 正在分析实验依据" : "Reviewing the evidence"}</span>}
+        {!council && s?.thinking && s.status === "running" && <span role="status">{zh ? "AI 正在分析实验依据" : "Reviewing the evidence"}</span>}
       </div>
       <div className={styles.row}>
         <VMetricChip label={zh ? "起始分数" : "Baseline"} value={(s?.baseline?.score ?? item.latest?.score)?.toFixed(12) ?? "—"} />
         <VMetricChip label={zh ? "本地最低分" : "Local best"} value={s?.best?.score.toFixed(12) ?? "—"} />
-        <VMetricChip label={zh ? "已评测" : "Evaluated"} value={(s?.history.length ?? 0) + " / " + (budget?.rounds ?? 3)} />
-        <VMetricChip label={zh ? "模型调用" : "Model calls"} value={(budget?.calls ?? 0) + " / " + (budget?.maxCalls ?? 4)} />
-        {budget && <VMetricChip label={zh ? "已记录 CPU" : "Measured CPU"} value={(budget.cpuNs/1e9).toFixed(2)+" s"} />}
+        {showRunMetrics && <>
+          <VMetricChip label={council ? (zh ? "已配对轮次" : "Paired rounds") : (zh ? "已评测" : "Evaluated")}
+            value={(council ? council.rounds.filter(round => round.adaptive && round.fixed).length : s?.history.length ?? 0)
+              + " / " + (budget?.rounds ?? 3)} />
+          <VMetricChip label={callsLabel} value={(budget?.calls ?? 0) + " / " + (budget?.maxCalls ?? (council ? 20 : 4))} />
+          {budget && <VMetricChip label={zh ? "已记录 CPU" : "Measured CPU"} value={(budget.cpuNs/1e9).toFixed(2)+" s"} />}
+        </>}
       </div>
-      {native && model && <p className={styles.note}>{zh ? "科研负责人" : "Research lead"} · {model}
+      {native && !council && model && <p className={styles.note}>{zh ? "科研负责人" : "Research lead"} · {model}
         {budget && " · "+(budget.inputTokens+budget.outputTokens).toLocaleString()+" tokens"}</p>}
       {s?.leadBlocker && <p role="alert">{(reasons[s.leadBlocker] ?? reasons.native_config_missing)[zh?0:1]}</p>}
-      <p className={styles.note}>{zh ? "分数越低越好。每次授权 3 轮，最多 4 次模型决策，每轮最多 30 秒求解。只运行本地实验，不向 Kaggle 提交。" :
-        "Lower is better. Each run allows 3 trials, up to 4 model decisions and 30 solver seconds per trial. Local only. No submissions."}</p>
+      {nativeSquares && (council || canStart) && <p className={styles.note}>{squaresCouncilBudget(zh)}</p>}
+      {(!council || canStart) && <p className={styles.note}>{zh
+        ? `${nativeSquares ? "负责人单独实验：" : ""}分数越低越好。每次授权 3 轮，最多 4 次模型决策，每轮最多 30 秒求解。只运行本地实验，不向 Kaggle 提交。`
+        : `${nativeSquares ? "Solo lead experiment: " : ""}Lower is better. Each run allows 3 trials, up to 4 model decisions and 30 solver seconds per trial. Local only. No submissions.`}</p>}
       {!item.latest && !s?.baseline && <p className={styles.note}>{zh ? "暂无候选，将从网格基线起步。" : "A grid baseline will be used."}</p>}
       {!item.localScoring && <p role="alert">{zh ? "当前比赛或评分版本不支持本地实验。" : "Unsupported competition or scoring version."}</p>}
-      {s?.reason && <p className={styles.note}>{s.stopDecision?.reason ?? reasons[s.reason]?.[zh ? 0 : 1] ?? s.reason}</p>}
-      {(mutation.isError || query.isError) && <p role="alert">{zh ? "无法更新课题，请核对权限或刷新状态。" : "Check permissions or refresh."}</p>}
+      {s?.reason && <p className={styles.note}>{s.stopDecision?.reason ?? reason?.[zh ? 0 : 1] ?? s.reason}</p>}
+      {(mutation.isError || query.isError) && <p role="alert">
+        {commandReason?.[zh ? 0 : 1] ?? (zh ? "无法更新课题，请核对权限或刷新状态。" : "Check permissions or refresh.")}
+      </p>}
       <div className={styles.row}>
-        {s && ["idle","completed","stopped"].includes(s.status) && <VButton variant="primary" icon={<Play size={15}/>} isDisabled={!item.localScoring || busy || Boolean(s.leadBlocker || s.nativeDecision) || (native && !s.leadModel)}
-          onPress={()=>mutation.mutate("start")}>{zh ? "开始 3 轮实验" : "Start 3 trials"}</VButton>}
+        {canStart && nativeSquares && <VButton variant="primary" icon={<Play size={15}/>} isDisabled={startDisabled}
+          onPress={()=>mutation.mutate("start_team")}>{zh ? "开始团队实验" : "Start team experiment"}</VButton>}
+        {canStart && <VButton variant={nativeSquares ? "secondary" : "primary"} icon={<Play size={15}/>} isDisabled={startDisabled}
+          onPress={()=>mutation.mutate("start")}>{nativeSquares
+            ? (zh ? "负责人单独实验" : "Lead-only experiment")
+            : (zh ? "开始 3 轮实验" : "Start 3 trials")}</VButton>}
         {s?.status==="running" && <VButton icon={<Pause size={15}/>} isDisabled={busy} onPress={()=>mutation.mutate("pause")}>{zh ? "暂停" : "Pause"}</VButton>}
         {s && s.reason !== "native_usage_unknown" && ["paused","blocked"].includes(s.status) && <VButton variant="primary" isDisabled={busy} onPress={()=>mutation.mutate("resume")}>{zh ? "恢复" : "Resume"}</VButton>}
         {s && ["running","paused","blocked"].includes(s.status) && <VButton variant="secondary" icon={<Square size={14}/>} isDisabled={busy} onPress={()=>mutation.mutate("stop")}>{zh ? "停止" : "Stop"}</VButton>}
@@ -214,7 +248,10 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
     </VPanel>
     {item.teamId !== kaggleTeamId && item.localScoring && <SubmissionPanel item={item} zh={zh}
       candidate={s?.status === "completed" && s.best?.jobId ? s.best.csvSha256 : undefined}/>}
-    {rows.map(trial => <TrialRow key={trial.round} trial={trial} zh={zh}/>)}
+    {council && s
+      ? <SquaresCouncilPanel key={s.runId} council={council} status={s.status}
+        decision={s.nativeDecision} receipts={s.nativeReceipts} zh={zh} />
+      : rows.map(trial => <TrialRow key={trial.round} trial={trial} zh={zh}/>)}
   </>;
 }
 

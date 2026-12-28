@@ -11,7 +11,7 @@ from core.research.kaggle import proposals
 from core.web.services.team.kaggle_research import LEAD_ROLE, TEAM_ID, TEAM_SOURCE
 from core.web.services.team_workflow.generic import native
 
-from . import results
+from . import results, trials
 
 PROVIDER = "native-session"
 _SUCCESS = {"ready", "completed", "done", "success", "succeeded"}
@@ -21,7 +21,20 @@ class NativeDecisionError(ValueError):
     """Bounded reason safe for the competition timeline."""
 
 
+ROLES = {
+    "method": "kaggle_method_researcher",
+    "engineer": "kaggle_experiment_engineer",
+    "critic": "kaggle_critic",
+    "reviewer": "kaggle_reviewer",
+    "lead": LEAD_ROLE,
+}
+
+
 def lead_agent(team_id):
+    return role_agent(team_id, "lead")
+
+
+def role_agent(team_id, role):
     from core.web.services import team_service
 
     team = team_service.get_team(team_id)
@@ -32,20 +45,22 @@ def lead_agent(team_id):
     ):
         raise NativeDecisionError("native_team_mismatch")
     lead = [
-        row["agentId"] for row in team["members"] if row.get("memberId") == LEAD_ROLE
+        row["agentId"]
+        for row in team["members"]
+        if row.get("memberId") == ROLES[role] and row.get("status") != "archived"
     ]
     if len(lead) != 1 or not lead[0]:
         raise NativeDecisionError("native_lead_missing")
     return lead[0]
 
 
-def bind(team_id, agent_id):
+def bind(team_id, agent_id, role="lead"):
     from core.web.services import session_service as sessions
     from core.web.services.agent_config_authority import canonical_agent_config_payload
     from core.web.services.external_management.native import NativeAgentGateway
     from core.web.services.external_management.store import digest
 
-    if agent_id != lead_agent(team_id):
+    if agent_id != role_agent(team_id, role):
         raise NativeDecisionError("native_lead_mismatch")
     native.validate_owner(team_id, agent_id)
     gateway = NativeAgentGateway(sessions.PROJECT_ROOT)
@@ -87,8 +102,11 @@ def intent(state, evidence):
         "gw-"
         + sha256_hex([state["runId"], state["budget"]["calls"], evidence["id"]])[:48]
     )
+    role = evidence.get("role")
+    binding = state["roleBindings"][role] if role else state["nativeBinding"]
     return {
-        **state["nativeBinding"],
+        **binding,
+        **({"role": role} if role else {}),
         "key": key,
         "taskId": key,
         "evidenceId": evidence["id"],
@@ -102,6 +120,10 @@ def intent(state, evidence):
 
 
 def prompt(evidence):
+    if "role" in evidence:
+        from core.research.kaggle.squares_council import prompt as council_prompt
+
+        return council_prompt(evidence["role"], evidence)
     return (
         proposals._INSTRUCTIONS
         + "\nReturn one raw JSON object without a Markdown fence. JSON schema:\n"
@@ -125,7 +147,7 @@ def lookup(attempt, evidence):
 
 
 def submit(team_id, attempt, evidence):
-    current = bind(team_id, attempt["agentId"])
+    current = bind(team_id, attempt["agentId"], attempt.get("role", "lead"))
     if any(attempt[key] != value for key, value in current.items()):
         raise NativeDecisionError("native_binding_changed")
     return native.submit_pinned(
@@ -228,7 +250,12 @@ def settle(attempt, result):
         reason = "native_invalid_decision"
     else:
         try:
-            decision = Decision.model_validate_json(text)
+            if role := attempt.get("role"):
+                from core.research.kaggle.squares_council import parse
+
+                decision = parse(role, text)
+            else:
+                decision = Decision.model_validate_json(text)
             reason = ""
         except ValueError:
             reason = "native_invalid_decision"
@@ -238,7 +265,7 @@ def settle(attempt, result):
 def find_dispatched_job(queue, state):
     """Find a committed solver launch when the controller missed its ACK."""
     trial = state["pending"]
-    title = f"{state['runId']}-{trial['round']}"
+    title = trials.trial_key(state, trial)
     cursor = None
     found = None
     while True:
@@ -268,6 +295,7 @@ def project(attempt):
         key: attempt[key]
         for key in (
             "taskId",
+            "role",
             "agentId",
             "sessionId",
             "turnId",

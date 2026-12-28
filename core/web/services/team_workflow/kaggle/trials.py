@@ -30,6 +30,11 @@ def package(folder: Path, solver: str) -> str:
     return digest
 
 
+def trial_key(state, trial):
+    suffix = "-fixed" if trial.get("arm") == "fixed" else ""
+    return f"{state['runId']}-{trial['round']}{suffix}"
+
+
 def dispatch(q, folder, state):
     trial = state["pending"]
     code = (folder / "programs" / (trial["codeSha256"] + ".txt")).read_bytes()
@@ -47,7 +52,7 @@ def dispatch(q, folder, state):
     ):
         raise ValueError("初始解或比赛已变更")
     scope = {"team_id": q.team}
-    key = state["runId"] + "-" + str(trial["round"])
+    key = trial_key(state, trial)
     ledger = q.ledger
     project = ledger.create_project(
         **scope,

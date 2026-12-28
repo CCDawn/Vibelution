@@ -6,8 +6,12 @@ export type Competition = CompetitionScope & {
   snapshot: { slug: string; url: string; deadline?: string | null; numAllowedNow?: number | null; userHasEntered?: boolean | null; observedAt?: string };
   latest: { score: number; accepted: number; missing: number } | null;
 };
-export type ResearchAction = "start" | "pause" | "resume" | "stop";
-export type NativeReceipt = { taskId:string; agentId:string; sessionId:string; turnId:string; modelId:string; round:number; inputTokens?:number; outputTokens?:number; status:string };
+export type ResearchAction = "start" | "start_team" | "pause" | "resume" | "stop";
+export type NativeReceipt = {
+  taskId: string; agentId: string; sessionId: string; turnId: string; modelId: string;
+  round: number; status: string; role?: keyof CouncilAnswers;
+  inputTokens?: number; outputTokens?: number; usageKnown?: boolean;
+};
 export type Trial = {
   nativeReceipt?:NativeReceipt; verificationRunId?:string;
   round: number; jobId: string | null; codeSha256: string; score?: number | null;
@@ -21,7 +25,47 @@ export type Trial = {
     nextIfWin: string; nextIfLoss: string; validation: string;
   };
 };
+type CouncilProposal = { route: string; hypothesis: string; falsifier: string };
+export type CouncilAnswers = {
+  method?: CouncilProposal;
+  engineer?: CouncilProposal;
+  critic?: { counterexample: string; challenge: "A" | "B"; test: string };
+  reviewer?: { verdict: "A" | "B" | "both" | "neither"; reason: string; test: string };
+  lead?: { choice: "A" | "B" | "stop"; reason: string; nextIfWin: string; nextIfLoss: string };
+};
+export type CouncilResult = {
+  score: number | null;
+  delta: number | null;
+  outcome: string;
+  failure?: string | null;
+  verificationRunId?: string | null;
+  jobId?: string | null;
+};
+export type CouncilRound = {
+  round: number;
+  answers: CouncilAnswers;
+  route?: string;
+  fixedRoute?: string;
+  lesson?: string;
+  adaptive?: CouncilResult;
+  fixed?: CouncilResult;
+};
+export type CouncilMetrics = {
+  trials: number;
+  repeats: number;
+  validHypotheses: number;
+  verified: number;
+  gain: number;
+  cpuSeconds: number;
+  gainPerCpuSecond: number | null;
+};
+export type CouncilState = {
+  phase: string;
+  rounds: CouncilRound[];
+  metrics: { adaptive: CouncilMetrics; fixed: CouncilMetrics };
+};
 export type ResearchState = {
+  council?: CouncilState;
   runId?: string;
   leadModel?:string; leadBlocker?:string; nativeDecision?:NativeReceipt|null;
   nativeReceipts?:NativeReceipt[]; provider?:string;

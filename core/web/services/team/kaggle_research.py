@@ -99,9 +99,7 @@ def ensure_team() -> dict[str, Any]:
                     primary_mode="research",
                     role_key=role,
                     created_by=TEAM_SOURCE,
-                    initial_tool_policy=_TEXT_ONLY_POLICY
-                    if role == LEAD_ROLE
-                    else None,
+                    initial_tool_policy=_TEXT_ONLY_POLICY,
                     metadata={
                         "teamId": TEAM_ID,
                         "kaggleResearchRole": role,
