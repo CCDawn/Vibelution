@@ -30,7 +30,7 @@ Linux 原生 EditableText 输入直接发给获批控件，不使用剪贴板、
 
 Linux X11 普通 Agent 的 `desktop_control_tool` 增加了 `browser`。它通过当前窗口的 AT-SPI 网页文档操作，无需连接浏览器调试端口、安装扩展或共享全屏。原有桌面、Open Skydive 和沙箱工具仍可使用。每次调用都要批准，整批动作会在同一张审批卡中显示，输入内容仅显示字符数。
 
-知道名称时直接填写并点击。只有用户同时要求搜索和滚动时，才在搜索后加上滚动步骤。以下示例会提交网站搜索并向下滚动一次。
+Linux 下明确获准使用该工具的普通 Agent 会在新会话收到批量操作指引。指引不授予权限，也不能保证模型每次都合并步骤。知道名称时直接填写并点击。只有用户同时要求搜索和滚动时，才在搜索后加上滚动步骤。以下示例会提交网站搜索并向下滚动一次。
 
 ```json
 {"action":"browser","window":"Python.org","steps":[{"action":"set_value","label":"Search This Site","text":"asyncio"},{"action":"click","label":"GO"},{"action":"scroll","text":"down"}]}

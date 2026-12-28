@@ -241,3 +241,25 @@ def test_batch_remains_optional_and_bounded_after_schema_projection():
     for invalid in [[], [WRITE] * 7]:
         with pytest.raises(ValueError):
             browser(steps=invalid)
+
+
+def test_browser_guidance_only_reaches_linux_agents_with_explicit_desktop_access(monkeypatch):
+    import sys
+    from core.web.services.agent_directory import projections
+
+    monkeypatch.setattr(projections, "_team_knowledge_access_lines", lambda *_: [])
+    monkeypatch.setattr(sys, "platform", "linux")
+    name = "desktop_control_tool"
+
+    def context(allowed, blocked=(), role="ordinary"):
+        agent = {"agentId": "test", "roleKey": role,
+                 "toolPolicy": {"allowedTools": allowed, "blockedTools": list(blocked)}}
+        return "\n".join(projections.build_agent_runtime_static_lines(
+            "test", agent_snapshot=agent, memory_policy_snapshot={}))
+
+    assert "action=browser" in context([name])
+    assert "action=browser" not in context([])
+    assert "action=browser" not in context([name], [name])
+    assert "action=browser" not in context([name], role="personal_assistant")
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert "action=browser" not in context([name])

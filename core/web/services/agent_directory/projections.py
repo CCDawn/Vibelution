@@ -12,6 +12,7 @@ import copy
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from collections.abc import Iterable, Mapping
@@ -380,6 +381,19 @@ def build_agent_runtime_static_lines(
         *_team_knowledge_access_lines(resolved_agent_id, memory_policy),
         "- Knowledge bodies are tool-readable only; do not treat team knowledge as prompt-injected memory.",
     ]
+    if (
+        sys.platform == "linux"
+        and agent.get("roleKey") != "personal_assistant"
+        and "desktop_control_tool" in allowed_tools
+        and "desktop_control_tool" not in (tool_policy.get("blockedTools") or ())
+    ):
+        lines.append(
+            "- 通过 desktop_control_tool 操作 Chrome 网页时，使用 action=browser。"
+            "用户已给控件名称时，首次调用直接传完整 steps，省略 screenshot，不先观察。"
+            "同表单多项填写一次完成。用户要求搜索后滚动时，一次传 set_value、click、scroll。"
+            "只列用户要求的动作，仍需审批。工具会自动核验并返回页面控件，证据足够就直接回答。"
+            "被拒绝或输入中断时立即报告并结束，不换方式重试。"
+        )
     persona_lines = s._format_persona_profile_context(agent.get("personaProfile"))
     if persona_lines:
         lines.extend(persona_lines)
