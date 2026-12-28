@@ -8,7 +8,14 @@ const CONTROL_TOKEN_HEADER_FALLBACK = "X-Vibelution-Control-Token";
 const INVALID_CONTROL_TOKEN_DETAIL = "Missing or invalid web control token";
 export const CONTROL_TOKEN_TIMEOUT_MS = 8_000;
 
-const controlTokenPromises = new Map<string, Promise<{ header: string; token: string }>>();
+// Coalesce a burst of polls. A quiet tab revalidates on demand before sending
+// protected requests to a possibly restarted backend. No background timer.
+const CONTROL_BURST_MS = 1_000;
+type ControlFlight = {
+  promise: Promise<{ header: string; token: string }>;
+  readyAt?: number;
+};
+const controlFlights = new Map<string, ControlFlight>();
 let fetchJsonFailureReporter: ((report: FetchJsonFailureReport) => void) | null = null;
 
 export type FetchJsonFailureReport = {
@@ -57,23 +64,24 @@ export function isFetchJsonHttpError(error: unknown): error is FetchJsonHttpErro
 }
 
 export function resetControlTokenForTests() {
-  controlTokenPromises.clear();
+  controlFlights.clear();
 }
 
-/** Pre-seed the control token so tests make no bootstrap fetch. */
+/** Fixed fixture for non-transport tests, including tests that advance the clock.
+ * Expiry tests must bootstrap via fetch so they exercise the real timing. */
 export function seedControlTokenForTests(token = "test-control-token") {
-  controlTokenPromises.set(
+  controlFlights.set(
     controlTokenCacheKey(""),
-    Promise.resolve({ header: CONTROL_TOKEN_HEADER_FALLBACK, token }),
+    { promise: Promise.resolve({ header: CONTROL_TOKEN_HEADER_FALLBACK, token }) },
   );
 }
 
 export function clearControlToken(origin?: string) {
   if (origin === undefined) {
-    controlTokenPromises.clear();
+    controlFlights.clear();
     return;
   }
-  controlTokenPromises.delete(controlTokenCacheKey(normalizeControlOrigin(origin)));
+  controlFlights.delete(controlTokenCacheKey(normalizeControlOrigin(origin)));
 }
 
 export function setFetchJsonFailureReporter(reporter: ((report: FetchJsonFailureReport) => void) | null) {
@@ -106,11 +114,17 @@ export async function getControlToken(origin = "", signal?: AbortSignal | null):
   if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
   const controlOrigin = normalizeControlOrigin(origin);
   const cacheKey = controlTokenCacheKey(controlOrigin);
-  if (!controlTokenPromises.has(cacheKey)) {
+  const cached = controlFlights.get(cacheKey);
+  if (cached?.readyAt !== undefined) {
+    const age = Date.now() - cached.readyAt;
+    if (age < 0 || age >= CONTROL_BURST_MS) controlFlights.delete(cacheKey);
+  }
+  if (!controlFlights.has(cacheKey)) {
     const endpoint = controlOrigin ? `${controlOrigin}${CONTROL_TOKEN_ENDPOINT}` : CONTROL_TOKEN_ENDPOINT;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(createTimeoutAbortReason(CONTROL_TOKEN_TIMEOUT_MS)), CONTROL_TOKEN_TIMEOUT_MS);
     const tokenRequest = fetch(endpoint, {
+      cache: "no-store",
       headers: { Accept: "application/json" },
       credentials: controlOrigin ? "include" : "same-origin",
       signal: controller.signal,
@@ -129,16 +143,21 @@ export async function getControlToken(origin = "", signal?: AbortSignal | null):
           token,
         };
       });
-    const tokenPromise = waitForSignal(tokenRequest, controller.signal)
+    const tokenPromise: ControlFlight["promise"] = waitForSignal(tokenRequest, controller.signal)
+      .then(control => {
+        const flight = controlFlights.get(cacheKey);
+        if (flight?.promise === tokenPromise) flight.readyAt = Date.now();
+        return control;
+      })
       .catch((error) => {
         // A cleared/replaced flight may still fail late. It owns only its slot.
-        if (controlTokenPromises.get(cacheKey) === tokenPromise) controlTokenPromises.delete(cacheKey);
+        if (controlFlights.get(cacheKey)?.promise === tokenPromise) controlFlights.delete(cacheKey);
         throw error;
       })
       .finally(() => clearTimeout(timeout));
-    controlTokenPromises.set(cacheKey, tokenPromise);
+    controlFlights.set(cacheKey, { promise: tokenPromise });
   }
-  return waitForSignal(controlTokenPromises.get(cacheKey)!, signal);
+  return waitForSignal(controlFlights.get(cacheKey)!.promise, signal);
 }
 
 function normalizeControlOrigin(origin: string): string {
@@ -232,15 +251,15 @@ export async function fetchWithControl(input: string, init?: RequestInit): Promi
   headers.set("Accept", headers.get("Accept") ?? "application/json");
   const controlOrigin = controlOriginForRequest(input);
   let controlHeaderName: string | null = null;
-  let usedControlFlight: Promise<{ header: string; token: string }> | undefined;
+  let usedControlFlight: ControlFlight | undefined;
   const readControl = async () => {
     const result = getControlToken(controlOrigin!, init?.signal);
-    usedControlFlight = controlTokenPromises.get(controlTokenCacheKey(normalizeControlOrigin(controlOrigin!)));
+    usedControlFlight = controlFlights.get(controlTokenCacheKey(normalizeControlOrigin(controlOrigin!)));
     return result;
   };
-  const clearRejectedControl = () => {
+  const clearUsedControl = () => {
     const key = controlTokenCacheKey(normalizeControlOrigin(controlOrigin!));
-    if (controlTokenPromises.get(key) === usedControlFlight) clearControlToken(controlOrigin!);
+    if (controlFlights.get(key) === usedControlFlight) clearControlToken(controlOrigin!);
   };
   if (controlOrigin !== null) {
     const control = await readControl();
@@ -261,6 +280,9 @@ export async function fetchWithControl(input: string, init?: RequestInit): Promi
       });
     } catch (error) {
       if (!isFetchAbortError(error)) {
+        // A disconnect may be the first sign of a restart. Invalidate only
+        // this flight and leave the failed request (including writes) alone.
+        if (controlOrigin !== null && !init?.signal?.aborted) clearUsedControl();
         const message = error instanceof Error ? error.message : String(error);
         reportFetchJsonFailure(input, {
           method,
@@ -279,7 +301,7 @@ export async function fetchWithControl(input: string, init?: RequestInit): Promi
   if (!response.ok && response.status === 403 && controlOrigin !== null) {
     parsedFailureDetails = await readFailureDetails(response);
     if (parsedFailureDetails.message === INVALID_CONTROL_TOKEN_DETAIL) {
-      clearRejectedControl();
+      clearUsedControl();
       const refreshedControl = await readControl();
       if (controlHeaderName) {
         headers.delete(controlHeaderName);
@@ -301,7 +323,7 @@ export async function fetchWithControl(input: string, init?: RequestInit): Promi
     ) {
       // The bounded retry has already been used. Leave the next user action
       // able to bootstrap again without turning this request into a loop.
-      clearRejectedControl();
+      clearUsedControl();
     }
     reportFetchJsonFailure(input, {
       method,

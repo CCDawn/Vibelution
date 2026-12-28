@@ -99,6 +99,72 @@ describe("control-token waiting boundaries", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("renews once before the first guarded burst after an idle restart", async () => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const session = "/api/sessions";
+    const tasks = "/api/runtime-tasks";
+    const bootstrap = "/api/control-token";
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+      calls.push(path);
+      return new Response(JSON.stringify(path === bootstrap ? { controlToken: "fixture" } : {}));
+    }));
+    await fetchWithControl(session);
+    await fetchWithControl(tasks);
+    expect(calls).toEqual([bootstrap, session, tasks]);
+    calls.length = 0;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toEqual([]);
+    await Promise.all([fetchWithControl(session), fetchWithControl(tasks)]);
+    expect(calls).toEqual([bootstrap, session, tasks]);
+  });
+
+  it("forgets only the disconnected origin and never replays the failed write", async () => {
+    const origin = "http://127.0.0.1:8765";
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ controlToken: "fixture" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    await getControlToken(origin);
+    await getControlToken();
+    fetchMock.mockClear().mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await expect(fetchWithControl("/api/sessions", { method: "POST" })).rejects.toThrow("Failed to fetch");
+    await getControlToken(origin);
+    await getControlToken();
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(["/api/sessions", "/api/control-token"]);
+  });
+
+  it("shares a slow handshake and measures freshness from its completion", async () => {
+    vi.useFakeTimers();
+    let finish!: (response: Response) => void;
+    const handshake = new Promise<Response>(resolve => { finish = resolve; });
+    const fetchMock = vi.fn().mockReturnValue(handshake);
+    vi.stubGlobal("fetch", fetchMock);
+    const first = getControlToken();
+    await vi.advanceTimersByTimeAsync(3_000);
+    const second = getControlToken();
+    finish(new Response(JSON.stringify({ controlToken: "fixture" })));
+    await Promise.all([first, second]);
+    await getControlToken();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ cache: "no-store" });
+  });
+
+  it("keeps the replacement handshake when an earlier connection fails late", async () => {
+    let reject!: (reason: Error) => void;
+    const late = new Promise<never>((_, fail) => { reject = fail; });
+    const fetchMock = vi.fn().mockReturnValueOnce(late)
+      .mockResolvedValue({ ok: true, json: async () => ({ controlToken: "replacement" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    seedControlTokenForTests();
+    const old = fetchWithControl("/api/sessions");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    clearControlToken();
+    await getControlToken();
+    reject(new TypeError("Failed to fetch"));
+    await expect(old).rejects.toThrow("Failed to fetch");
+    await getControlToken();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("bounds a token refresh after a 403 by the original caller deadline", async () => {
     vi.useFakeTimers();
     seedControlTokenForTests();
