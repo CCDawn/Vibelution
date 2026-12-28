@@ -20,6 +20,98 @@ def _adapter(monkeypatch):
     monkeypatch.setattr(semantic.embeddings, "encode", lambda texts, **_: [[1.0, 0.0] for _ in texts])
 
 
+def _steward_ingest(env):
+    team_id = env["team"]["teamId"]
+    inbox = knowledge.collect_source_to_inbox(
+        "team", team_id, source_type="manual_user_entry", source_ref={"note": "steward sync"},
+        original_content="同步验证：蓝杉计划每五天备份一次。", original_filename="backup.txt",
+        title="蓝杉计划", actor_agent_id=env["member"]["agentId"],
+    )
+    return knowledge.review_owner_inbox_source(
+        "team", team_id, inbox["inboxSourceId"], decision="accepted", ingest_on_accept=True,
+        reviewed_by_agent_id=knowledge.agent_directory_service.KNOWLEDGE_STEWARD_AGENT_ID,
+        knowledge_base_id=env["base"]["knowledgeBaseId"], knowledge_title="蓝杉计划",
+        knowledge_content="蓝杉计划每五天备份一次，以防重要文件意外丢失。",
+    )["directIngestion"]
+
+
+def test_steward_direct_ingestion_indexes_only_its_own_team_item(knowledge_env, monkeypatch):
+    env = knowledge_env
+    other, _ = _item(env)
+    _adapter(monkeypatch)
+    steward = knowledge.agent_directory_service.KNOWLEDGE_STEWARD_AGENT_ID
+    direct = _steward_ingest(env)
+    base_id = direct["scopedKnowledgeBaseId"]
+    assert direct["semanticIndex"]["status"] == "indexed"
+    assert [r["knowledgeItemId"] for r in index._load_all_index_records()] == [direct["item"]["knowledgeItemId"]]
+    with pytest.raises(knowledge.TeamKnowledgePermissionError):
+        semantic.build_knowledge_index(base_id, agent_id=steward)
+    forged = {**other, "reviewedByAgentId": steward, "ingestionMode": "source_review_direct"}
+    monkeypatch.setattr(semantic.embeddings, "encode", lambda *_a, **_k: pytest.fail("unapproved embedding"))
+    assert semantic.sync_reviewed_item(base_id, forged, agent_id=steward)["status"] == "failed"
+    assert semantic.sync_reviewed_item(base_id, direct["item"], agent_id=env["member"]["agentId"])["status"] == "failed"
+
+
+def test_steward_direct_ingestion_rechecks_authority_after_embedding(knowledge_env, monkeypatch):
+    _adapter(monkeypatch)
+    encoded = []
+
+    def revoke(texts, **_):
+        encoded.append(True)
+        monkeypatch.setattr(knowledge, "_is_global_knowledge_steward", lambda _: False)
+        return [[1.0, 0.0] for _ in texts]
+
+    # Retain team read access so it is the approval check that rejects publication.
+    steward = knowledge.agent_directory_service.KNOWLEDGE_STEWARD_AGENT_ID
+    can_access = knowledge._can_access
+
+    def read_only(owner, base, actor, action, **kwargs):
+        if actor == steward and action == "read":
+            return True
+        return can_access(owner, base, actor, action, **kwargs)
+
+    monkeypatch.setattr(knowledge, "_can_access", read_only)
+    monkeypatch.setattr(semantic.embeddings, "encode", revoke)
+    direct = _steward_ingest(knowledge_env)
+    assert encoded and direct["semanticIndex"]["status"] == "failed"
+    assert not index._load_all_index_records()
+
+
+def test_steward_sync_cannot_embed_another_agents_private_item(knowledge_env, monkeypatch):
+    owner = knowledge_env["outsider"]["agentId"]
+    base = knowledge.create_agent_knowledge_base(owner, name="Private documents", actor_agent_id=owner)
+    inbox = knowledge.collect_source_to_inbox(
+        "agent", owner, source_type="agent_authored", source_ref={"note": "private"},
+        original_content="For the owner only.", title="Private source", actor_agent_id=owner,
+    )
+    direct = knowledge.review_owner_inbox_source(
+        "agent", owner, inbox["inboxSourceId"], decision="accepted", ingest_on_accept=True,
+        reviewed_by_agent_id=owner, knowledge_base_id=base["scopedKnowledgeBaseId"],
+        knowledge_title="Private item", knowledge_content="For the owner only.",
+    )["directIngestion"]
+    _adapter(monkeypatch)
+    steward = knowledge.agent_directory_service.KNOWLEDGE_STEWARD_AGENT_ID
+    assert semantic.sync_reviewed_item(base["scopedKnowledgeBaseId"], direct["item"], agent_id=steward)["status"] == "failed"
+    assert not index._load_all_index_records()
+    assert semantic.sync_reviewed_item(base["scopedKnowledgeBaseId"], direct["item"], agent_id=owner)["status"] == "indexed"
+
+
+@pytest.mark.skipif(not os.environ.get("VIBELUTION_KNOWLEDGE_MODEL_CACHE"), reason="Explicit prepared model required")
+def test_real_steward_ingest_is_immediately_searchable_without_rebuild(knowledge_env, monkeypatch):
+    cache = Path(os.environ["VIBELUTION_KNOWLEDGE_MODEL_CACHE"])
+    monkeypatch.setattr(semantic, "_cache_dir", lambda: cache)
+    direct = _steward_ingest(knowledge_env)
+    assert direct["semanticIndex"]["status"] == "indexed"
+    actor = knowledge_env["member"]["agentId"]
+    health = semantic.get_semantic_index_health(agent_id=actor)
+    assert health["indexedItemCount"] == 1 and health["missingItemCount"] == 0
+    results = knowledge.search_knowledge_items(
+        agent_id=actor, knowledge_base_id=direct["scopedKnowledgeBaseId"],
+        query="重要文档多久做一次备份？", search_mode="semantic", limit=1,
+    )["results"]
+    assert results[0]["knowledgeItemId"] == direct["item"]["knowledgeItemId"]
+
+
 def test_index_build_is_review_scoped_and_embeds_the_full_tail(knowledge_env, monkeypatch):
     env = knowledge_env
     item, _ = _item(env)

@@ -178,9 +178,7 @@ def get_semantic_index_health(*, agent_id: str = "", internal: bool = False) -> 
 def build_knowledge_index(knowledge_base_id: str, *, agent_id: str, prepare_model: bool = False) -> dict[str, Any]:
     """Build an owner-scoped index only with canonical review permission."""
     owner, base = knowledge._require_base_with_owner(knowledge_base_id)
-    knowledge._require_permission(owner, base, agent_id, "review")
-    if owner["ownerType"] == "agent" and owner["ownerId"] != agent_id:
-        raise knowledge.TeamKnowledgePermissionError("Private knowledge indexing requires its owner.")
+    _require_index_permission(owner, base, agent_id)
     if str(base.get("status") or "active") != "active":
         raise knowledge.TeamKnowledgeError("An archived knowledge base cannot be indexed.")
     if not _BUILD_LOCK.acquire(blocking=False):
@@ -232,9 +230,25 @@ def build_knowledge_index(knowledge_base_id: str, *, agent_id: str, prepare_mode
         _BUILD_LOCK.release()
 
 
+def _require_index_permission(owner: dict, base: dict, agent_id: str, *, reviewed_item: dict | None = None) -> None:
+    """Only a single-item sync may follow the steward's direct source approval."""
+    if (reviewed_item is not None and owner["ownerType"] == "team"
+            and reviewed_item.get("ingestionMode") == "source_review_direct"
+            and reviewed_item.get("reviewedByAgentId") == agent_id
+            and knowledge._is_global_knowledge_steward(agent_id)):
+        knowledge._require_permission(owner, base, agent_id, "propose")
+        return
+    knowledge._require_permission(owner, base, agent_id, "review")
+    if owner["ownerType"] == "agent" and owner["ownerId"] != agent_id:
+        raise knowledge.TeamKnowledgePermissionError("Private knowledge indexing requires its owner.")
+
+
 def _publish_item(knowledge_base_id: str, metadata: dict, *, owner: dict, base: dict, agent_id: str,
-                  expected_dimension: int | None = None) -> bool:
+                  expected_dimension: int | None = None, reviewed_sync: bool = False) -> bool:
     item = knowledge.get_readable_knowledge_item(knowledge_base_id, metadata["knowledgeItemId"], agent_id=agent_id)
+    if reviewed_sync:
+        # Only the canonical item can attest who approved this source.
+        _require_index_permission(owner, base, agent_id, reviewed_item=item)
     body = str(item.get("content") or "")
     chunks = _chunks(body)
     texts = [str(item.get("title") or "")[:80] + "\n" + body[row["start"]:row["end"]] for row in chunks]
@@ -252,14 +266,12 @@ def _publish_item(knowledge_base_id: str, metadata: dict, *, owner: dict, base: 
         # complete during inference. Re-read every publishing authority while
         # holding the canonical store lock before writing derived vectors.
         current_owner, current_base = knowledge._require_base_with_owner(knowledge_base_id)
-        knowledge._require_permission(current_owner, current_base, agent_id, "review")
-        if current_owner["ownerType"] == "agent" and current_owner["ownerId"] != agent_id:
-            raise knowledge.TeamKnowledgePermissionError("Private knowledge indexing requires its owner.")
         if str(current_base.get("status") or "active") != "active":
             return False
         current = knowledge.get_readable_knowledge_item(
             knowledge_base_id, metadata["knowledgeItemId"], agent_id=agent_id,
         )
+        _require_index_permission(current_owner, current_base, agent_id, reviewed_item=current if reviewed_sync else None)
         artifacts = {
             row["sourceArtifactId"]: row
             for row in knowledge._source_artifacts_for_base(current_owner, current_base["knowledgeBaseId"])
@@ -286,10 +298,9 @@ def sync_reviewed_item(knowledge_base_id: str, item: dict, *, agent_id: str) -> 
         return {"status": "unavailable", "reason": "model_not_prepared"}
     try:
         owner, base = knowledge._require_base_with_owner(knowledge_base_id)
-        knowledge._require_permission(owner, base, agent_id, "review")
         metadata = {**item, "ownerType": owner["ownerType"], "ownerId": owner["ownerId"], "contentHash": index._content_hash(item)}
         ok = _publish_item(knowledge_base_id, metadata, owner=owner, base=base, agent_id=agent_id,
-                           expected_dimension=_model_dimension(state))
+                           expected_dimension=_model_dimension(state), reviewed_sync=True)
         return {"status": "indexed" if ok else "stale", "embeddingModel": embeddings.DEFAULT_MODEL_NAME}
     except (RuntimeError, ValueError, knowledge.TeamKnowledgeError):
         return {"status": "failed", "reason": "index_sync_failed"}

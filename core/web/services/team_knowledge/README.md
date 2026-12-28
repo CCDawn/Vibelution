@@ -64,6 +64,7 @@ Prefer slice modules over growing `team_knowledge_service.py` when possible.
 
 ## Formal memory retrieval
 
+- With the offline model prepared, a global knowledge steward can automatically index a team item it directly approved through the source inbox. The service checks the stored approval and current authority before embedding and again before publishing. Whole-base builds still require review permission. Only the owner can index an Agent's private knowledge. A failed sync leaves the approved item intact and reports its status in `directIngestion.semanticIndex`.
 - After routes are ready, the workbench uses its serialized startup worker to warm an installed embedding model if index records exist. No downloads, corpus reads or index rebuilds occur in that worker. A query arriving immediately can still wait for the shared model lock.
 - Hybrid retrieval filters after RRF. The voyage-4-nano cosine floor (0.40) applies to indexed rows without full lexical support. A single opaque alphanumeric reference must appear in the searchable text. Keep explicit semantic search for broad exploration and literal search for exact checks. Re-evaluate the floor when changing models. Preserve lexical fallback for missing vectors.
 - Search results and item reads include the approved item summary (up to four lines and 500 characters). It is untrusted reference material, separate from chunk excerpts, body offsets and linked source snapshots. Existing owner, lifecycle and memory-policy checks precede projection.
