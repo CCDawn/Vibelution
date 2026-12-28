@@ -529,6 +529,16 @@ def is_tool_visible_to_agent(tool_name: str, visible_tool_names: Iterable[Any] |
 
 def hidden_tool_call_message(tool_name: str) -> str:
     name = _coerce_text(tool_name).strip() or "[unknown_tool]"
+    # A valid group envelope has already become its native call before this
+    # guard. Avoid telling the model to request broader permissions for a typo.
+    from core.orchestration.tool_groups import is_group_name
+
+    if is_group_name(name):
+        return (
+            f"[工具调用未执行] 若本轮提供了 `{name}`，请只传一个可用的操作对象，"
+            '格式为 {"操作名": {"参数名": "值"}}，无参数用空对象。'
+            "若入口或操作未列出，则本轮不可用，不要重试。"
+        )
     return HIDDEN_TOOL_CALL_MESSAGE.format(name=name)
 
 

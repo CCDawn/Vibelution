@@ -17,6 +17,7 @@ Model 可见性
   → AgentRuntime._init_llm / _get_llm_for_current_mode
   → ToolPolicy v2（agent_directory · agent_role_tool_profile_service）
   → create_key_tools() / create_llm_facing_tools() 过滤
+  → turn_llm_adapter 每次请求按已绑定工具投影模型入口，返回后还原原工具名与参数
 
 执行（不可绕过）
   → ToolLifecycleBridge（语义 call identity）
@@ -34,6 +35,21 @@ Model 可见性
 **禁止：** 在 route/service 直接 `ToolExecutor` 调未注册名；在 `Key_Tools` 外暴露第二套 LLM tool list；协议 adapter 自行增删授权。
 
 ---
+
+## 普通 Agent 的模型工具入口
+
+[`tool_groups.py`](../core/orchestration/tool_groups.py) 只为当前请求中已有、可执行的工具生成操作选项。每次调用只能传一个操作对象，例如 `git_inspect_tool({"changes": {"limit": 1}})`。无参数操作传空对象。缺少操作、夹带第二个操作、选择不可用操作均不会分派到原工具。未开放的旧工具不会因分组重新出现。
+
+| 模型入口 | 操作 |
+| --- | --- |
+| `terminal_tool` | run 短命令、start 可继续命令、stdin 输入或轮询 |
+| `workspace_edit_tool` | replace 局部替换、patch 多文件补丁、write 整文件写入 |
+| `git_inspect_tool` | status 状态、changes 历史、worktree 工作树 |
+| `knowledge_governance_tool` | plan 计划、tasks 队列、recommendations 建议、workbench 工作台、health 健康 |
+| `memory_lookup_tool` | lookup 正式知识与记忆、research 科研知识、long_term 长期记忆、private 私有记忆 |
+| `public_search_tool` | web 批量、papers 论文、projects 项目、news 新闻、single 仅兼容已绑定的旧单次搜索 |
+
+原工具继续负责授权、审批、调用预算、执行和审计。权限配置只填写原名。治理写操作、知识详情和网页抓取各自独立。复用客户端、重试和历史投影见 [分组测试](../tests/test_tool_groups.py)。
 
 ## 模块索引（工具名 → 文件 → 主测）
 

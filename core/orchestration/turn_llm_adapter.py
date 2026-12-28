@@ -27,6 +27,8 @@ from core.orchestration.agent_runtime_bindings import (
     _llm_route_trace_fields,
     _safe_llm_error_diagnostic_details,
 )
+from core.orchestration.tool_groups import group_attempt_tools
+
 # The route-level resilience ladder order (transport retry budget → same-profile
 # degradation → single-hop fallback switch → turn terminal) and the
 # category vocabulary for each stage are owned by core/llm/resilience_policy.py;
@@ -462,7 +464,9 @@ def invoke_agent_llm_turn(
                     prompt_purpose="main_reply",
                     route_attempt=route_attempt,
                 )
-                capture_turn_request(llm_for_turn, clean_messages, invocation_context)
+                llm_for_turn, groups = group_attempt_tools(llm_for_turn)
+                attempt_messages = groups.history(clean_messages)
+                capture_turn_request(llm_for_turn, attempt_messages, invocation_context)
                 route_started_at = time.monotonic()
                 trace_fields = _llm_route_trace_fields(
                     invocation_context,
@@ -527,11 +531,11 @@ def invoke_agent_llm_turn(
                     generation_started_at = time.monotonic()
                     outcome = hooks.run_streaming_outcome(
                         llm_for_turn,
-                        clean_messages,
+                        attempt_messages,
                         **stream_kwargs,
                     )
                     generation_elapsed_ms = int((time.monotonic() - generation_started_at) * 1000)
-                    outcome = hooks.canonicalize(outcome)
+                    outcome = groups.restore(hooks.canonicalize(outcome))
                     record_turn_request_outcome(outcome)
                     _validate_structured_output_outcome(
                         outcome,
@@ -556,11 +560,11 @@ def invoke_agent_llm_turn(
                 generation_started_at = time.monotonic()
                 outcome = hooks.invoke_outcome(
                     llm_for_turn,
-                    clean_messages,
+                    attempt_messages,
                     **invoke_kwargs,
                 )
                 generation_elapsed_ms = int((time.monotonic() - generation_started_at) * 1000)
-                outcome = hooks.canonicalize(outcome)
+                outcome = groups.restore(hooks.canonicalize(outcome))
                 record_turn_request_outcome(outcome)
                 _validate_structured_output_outcome(
                     outcome,
