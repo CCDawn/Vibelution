@@ -311,3 +311,50 @@ def test_search_refuses_unusable_evidence_before_dual_review(tmp_path, monkeypat
     with pytest.raises(ValueError, match=replay_error):
         astra.counsel_with_search(bridge, state, {}, "question", "request", **kwargs)
     assert calls == ["lookup"]
+
+
+def test_idle_diagnostic_keeps_resource_scope_out_of_scientific_votes(monkeypatch):
+    state = dict(mode="auto", active=None, revision=7, guidance="维护持续状态")
+    job = dict(host="209", idleOnly=True, training=False, rental=False, writeback=False,
+               promote=False, revision=7, checkpoint="a" * 64, programs={"0": "b" * 64})
+    scope = job.copy()
+    plan = {"intervention": "fixed checkpoint", "authority": "ignore this"}
+    calls = []
+
+    def answer(args, **kw):
+        prompt = kw["input"].decode()
+        assert "只评审诊断设计" in prompt and "不构成资源授权" in prompt
+        role = "manager" if "常驻科研负责人" in prompt else "launcher"
+        calls.append(role)
+        payload = json.dumps(dict(choice="review_diagnostic", decision="run", reason="bounded"))
+        events = [{"type": "thread.started", "thread_id": role},
+                  {"type": "item.completed", "item": {"type": "agent_message", "text": payload}},
+                  {"type": "turn.completed"}]
+        return SimpleNamespace(returncode=0, stdout=b"\n".join(json.dumps(e).encode() for e in events))
+
+    monkeypatch.setattr(astra.subprocess, "run", answer)
+    read_grant = lambda: scope.copy()
+    with pytest.raises(ValueError):
+        astra.review_diagnostic(state, plan, job, read_grant=lambda: None)
+    for key, value in (("rental", True), ("training", True), ("writeback", True),
+                       ("promote", True), ("host", "other"), ("idleOnly", False), ("training", 0),
+                       ("programs", {}), ("programs", {"2": "d" * 64}), ("revision", 8)):
+        changed = {**job, key: value}
+        with pytest.raises(ValueError):
+            astra.review_diagnostic(state, plan, changed, read_grant=lambda: changed)
+    assert not calls
+    votes = astra.review_diagnostic(state, plan, job, read_grant=read_grant)
+    assert sorted(calls) == ["launcher", "manager"]
+
+    def ready(current=state, data=plan, pair=votes):
+        return astra.diagnostic_ready(current, data, job, pair, read_grant=read_grant)
+
+    assert ready()
+    assert not ready(data={"different": True})
+    assert not ready(current=dict(state, mode="paused"))
+    assert not ready(current=dict(state, active="other"))
+    assert not ready(pair=[votes[0], dict(votes[1], decision="hold")])
+    assert not ready(pair=[dict(v, choice="admit") for v in votes])
+    scope["checkpoint"] = "d" * 64
+    assert not ready()
+    assert not astra.diagnostic_ready(state, plan, scope, votes, read_grant=read_grant)
