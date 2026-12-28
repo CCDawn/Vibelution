@@ -168,6 +168,12 @@ def test_offline_cycle(tmp_path):
     result = ranking.run(*args, workers=3)
     assert not result["submissions"] and not list(out.rglob("*.csv"))
     assert result["fresh"]["rows"] == 25
+    from core.research.kaggle import ensemble_attribution as attribution
+
+    proof = attribution.analyze(f, s, parent, out, frontier.digest(out / "report.json"))
+    assert set(proof["cohorts"]) == {"risk", "study", "fresh"}
+    with pytest.raises(ValueError, match="摘要"):
+        attribution.analyze(f, s, parent, out, "wrong")
     assert ranking.run(*args, audit=True)["refitBatches"] == 8
     with (out / "additional/predictions.npy").open("ab") as file:
         file.write(b"changed")
@@ -196,3 +202,14 @@ def test_augmented_stack_with_clear_extra_signal():
     assert not decision["rankOverMixed"]["accepted"]
     with pytest.raises(ValueError):
         blend.decide(matrix[:-1], y, np.arange(n) % 3 + 1)
+
+
+def test_fixed_contributions_symmetry_and_conservation():
+    from core.research.kaggle import ensemble_attribution as attribution
+
+    y = np.array([1, 0, 1, 0])
+    base = np.zeros(len(y))
+    delta = y - 0.5
+    info = attribution.explain(y, base, {"a": delta, "b": delta, "noop": base})
+    assert info["p11"] == 0.5 and info["mixed"] == 1
+    assert info["contributions"] == {"a": 0.25, "b": 0.25, "noop": 0.0}
