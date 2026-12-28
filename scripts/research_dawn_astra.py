@@ -41,7 +41,8 @@ def verified_ctm(batch, hashes, exp, handoff):
         "unbound CTM receipt",
     )
     for name, pin in pins.items():
-        require(re.fullmatch(r"(?:initial-review/)?[a-z0-9_.-]+", name)
+        signed_module = name in ("pkg/research_dawn_astra.py", "pkg/research_dawn_search.py")
+        require((signed_module or re.fullmatch(r"(?:initial-review/)?[a-z0-9_.-]+", name))
                 and re.fullmatch(r"[a-f0-9]{64}", pin), "invalid CTM pin")
         path = batch / name
         require(path.resolve() == path and path.is_file() and path.stat().st_size <= 32*1024*1024

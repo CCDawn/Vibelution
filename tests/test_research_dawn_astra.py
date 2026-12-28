@@ -60,7 +60,10 @@ def test_decisions_are_read_only_and_separate(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("issue", ["clean", "review", "same", "file", "kb", "promote", "forged"])
+@pytest.mark.parametrize("issue", [
+    "clean", "review", "same", "file", "kb", "promote", "forged",
+    "signed_code", "other_code", "changed_code", "nested_code",
+])
 def test_signed_ctm_handoff(tmp_path, issue):
     def put(name, **info):
         payload = astra.canonical(info)
@@ -82,6 +85,17 @@ def test_signed_ctm_handoff(tmp_path, issue):
                 release=hashes["release.json"], review=reviews)
     pins = {**hashes, "stats.json": st, "acceptance.json": audit,
             "package-verified.json": put("package-verified.json", **hashes)}
+    if issue.endswith("_code"):
+        (tmp_path / "pkg").mkdir()
+        for mod in ("astra", "search"):
+            key = f"pkg/research_dawn_{mod}.py"
+            pins[key] = put(key, version=1)
+        if issue == "changed_code":
+            put(key, version=2)
+        if issue == "other_code":
+            pins["pkg/other.py"] = put("pkg/other.py")
+        if issue == "nested_code":
+            pins["pkg/../stats.json"] = st
     common = dict(round="r", summary="ok", promote=issue == "promote", pins=pins)
     signoff = put("signoff.json", **common, baseUpdated=False, modelsUpdated=True, experiment="e")
     put("evidence_receipt.json", **common, signoff=signoff, review=audit)
@@ -90,7 +104,7 @@ def test_signed_ctm_handoff(tmp_path, issue):
     if issue == "file":
         put("stats.json", events=7)
     args = tmp_path, hashes, exp, dict(roundId="r", knowledgeId="k")
-    if issue == "clean":
+    if issue in ("clean", "signed_code"):
         assert astra.verified_ctm(*args) == "ok"
     else:
         with pytest.raises(ValueError):
