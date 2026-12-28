@@ -11,6 +11,7 @@ import { listTeams } from "../../api/teams";
 import { VButton, VDenseOpsPage, VInput, VMetricChip, VPanel, VStatusChip, VStringSelect } from "../../components/vui";
 import { useShellI18n } from "../../i18n/useShellI18n";
 import styles from "./KaggleRoute.styles";
+import { ServerBrowser } from "./ServerBrowser";
 
 const reasons: Record<string, [string, string]> = {
   budget_exhausted: ["已达到本次授权上限。", "Run budget reached."],
@@ -236,6 +237,7 @@ export function KaggleRoute() {
         {teams.data && !project && !projects.isLoading && <p className={styles.note}>{zh ? "请先在团队中选择科研项目。" : "Select a research project in Teams first."}</p>}
         {(open.isPending || campaign.isFetching) && <p role="status">{zh ? "正在读取比赛资料…" : "Reading competition…"}</p>}
       </VPanel>
+      <ServerBrowser zh={zh} competitionUrl={url || campaign.data?.snapshot.url || ""}/>
       {campaign.data && (campaign.data.snapshot.slug === "playground-series-s6e12"
         ? <SubmissionPanel key={campaign.data.snapshotId} item={campaign.data} zh={zh} />
         : <CampaignPanel key={campaign.data.snapshotId} item={campaign.data} zh={zh} />)}

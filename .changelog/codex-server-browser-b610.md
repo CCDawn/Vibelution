@@ -1,0 +1,1 @@
+- Kaggle 工作台默认复用服务器的 Vibelution Chrome，可接管登录、核对本机 API 账号、等待 Santa 2026 网页下载并在本地回放样例。

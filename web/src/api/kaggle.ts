@@ -75,3 +75,32 @@ export function filingCommand(item: Competition, intent: FilingAction) {
     csvSha256: target.csvSha256, intentId: "intentId" in target ? target.intentId : undefined,
   });
 }
+
+export type BrowserMode = "existing" | "competition" | "guest";
+export type ServerBrowserAction = "inspect" | "rules" | "data" | "takeover" | "probe";
+export type ServerBrowserReport = {
+  slug: string;
+  profile: "unavailable" | "ready" | "running";
+  page: "unknown" | "login" | "competition" | "ambiguous" | "opening";
+  api: "missing" | "unchecked" | "unknown" | "match" | "mismatch";
+  entered: boolean | null;
+};
+export type SantaReplay = {
+  source: "browser-file" | "kaggle-api"; rows: number; practice: number; score: number;
+  evaluator: string; hashes: Record<string, string>;
+};
+const serverBrowser = "/api/kaggle/server-browser";
+export function serverBrowserAction(action: ServerBrowserAction, url: string, account: string, mode: BrowserMode) {
+  return post<ServerBrowserReport>(serverBrowser, { action, url, mode, account: action === "probe" ? account : "" });
+}
+export function downloadServerSanta(account: string) {
+  return post<SantaReplay>(serverBrowser + "/santa/download", { account });
+}
+export function replayBrowserSanta(file: File) {
+  return fetchJson<SantaReplay>(serverBrowser + "/santa/replay", {
+    method: "POST", headers: { "Content-Type": "application/zip" }, body: file,
+  });
+}
+export function watchSantaZip(previous: string | null) {
+  return post<{version:string; replay:SantaReplay | null}>(serverBrowser + "/santa/watch", { previous });
+}

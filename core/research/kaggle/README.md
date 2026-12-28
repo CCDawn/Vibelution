@@ -5,7 +5,16 @@
 - [Squares in Squares](https://www.kaggle.com/competitions/squares-in-squares) 支持离线评测、三轮实验、回分演练和独立授权的单次 CSV 提交。
 - [Predicting Employee Attrition](https://www.kaggle.com/competitions/playground-series-s6e12) 支持读取公开赛题、文件清单、参赛状态、额度与截止时间。使用评分页的前三行样例和合成标签演示 ROC AUC。暂未接入训练数据、隐藏标签或真实提交。
 
-- [Santa 2026](https://www.kaggle.com/competitions/santa-2026) 在科研命令行支持读赛规、查榜、下载与复算、逐题合并、单次授权及跨渠道对账。工作台只展示该赛题快照，原 Squares 三轮按钮仍只用于几何题。
+- [Santa 2026](https://www.kaggle.com/competitions/santa-2026) 在科研命令行支持读赛规、查榜、下载与复算、逐题合并、单次授权及跨渠道对账。工作台支持浏览器下载后本地回放和本机 API 核验下载，原 Squares 三轮按钮仍只用于几何题。
+
+## 在服务器的 Kaggle 工作台打开比赛
+
+在服务器本机的 `/kaggle` 页面输入比赛链接。浏览器面板空链接默认 Santa 2026。仅具有控制权限的回环客户端可以操作。默认使用 Linux X11 桌面已有的 Vibelution Chrome 资料 `~/.local/share/vibelution-server/dawn-chrome`。打开规则和数据使用固定官网地址。选择按比赛隔离或访客窗口才会使用其他资料。服务需要同用户的桌面、Chrome 和 wmctrl。
+
+选择标签页后可以预览。支持滚轮转发的浏览器还可单独授权滚动。预览只在发起共享的页面显示。登录和验证请在原服务器窗口完成。接管时停止预览。窗口提示仅来自当前可见的 Kaggle 标题，无法证明账号、报名或具体比赛。多个目标窗口时需先手动选择。切换比赛或浏览器资料会取消等待。
+
+- 使用网页下载时，先点「等待网页下载并回放」，再在数据页下载。每 5 秒检查一次服务器 `~/Downloads/santa-2026.zip`，只回放新版本。另存文件或已有文件用手动选择。ZIP 限 32 MiB，仅读三个固定 CSV，不落盘解压。本地结果包含样例总步数、练习题结构和文件摘要，无法仅凭文件判定官方来源。
+- 使用本机 API 时，填入预期用户名检查已配置的本机 Kaggle 客户端。账号匹配且报名后才可下载，按账号和赛规版本复用校验通过的资料。还未报名时可主动开启等待，每 15 秒复核。账号不匹配或发现登录页即暂停。两种等待均限当前页面 10 分钟，可手动停止。面板不执行报名或提交，不跨机器调用。
 
 ## P13 和 P14 操作员命令行
 
@@ -14,7 +23,7 @@
 ```bash
 umask 077
 SANTA=https://www.kaggle.com/competitions/santa-2026
-export VIBELUTION_KAGGLE_READER=laptop
+export VIBELUTION_KAGGLE_READER=local
 python -m core.research.kaggle.pilot "$SANTA" inspect
 python -m core.research.kaggle.pilot "$SANTA" probe --account "$ACCOUNT"
 python -m core.research.kaggle.pilot "$SANTA" board --team "$TEAM"
@@ -105,7 +114,7 @@ python -m core.research.kaggle.pilot "$SANTA" reconcile --account "$ACCOUNT" --i
 ```bash
 umask 077
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-export VIBELUTION_KAGGLE_READER=laptop
+export VIBELUTION_KAGGLE_READER=local
 python -m core.research.kaggle.study_link \
   https://www.kaggle.com/competitions/playground-series-s6e12 --output "$RUN"
 python -m core.research.kaggle.study_watch "$RUN/official"

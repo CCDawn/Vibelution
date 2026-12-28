@@ -343,3 +343,39 @@ def test_acquire_does_not_publish_partial_or_unscorable_inputs(
         santa_study.acquire(root, snapshot, channel, "OWNER")
     assert not root.exists()
     assert not [path for path in tmp_path.iterdir() if path.is_dir()]
+
+
+def test_browser_archive_replays_raw_inputs_only():
+    import zipfile
+
+    from core.research.kaggle.santa_archive import replay_archive
+
+    files = {
+        "practice_puzzles.csv": _puzzles(
+            ("[3]", "[3]", "9", "48", "tiny", "easy", "0"), practice=True
+        ),
+        "puzzles.csv": _puzzles(),
+        "sample_submission.csv": _submission(),
+    }
+
+    def archive(values):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            for name, content in values.items():
+                z.writestr(name, content)
+        return data.getvalue()
+
+    valid = archive(files)
+    result = replay_archive(valid)
+    assert (result["rows"], result["practice"], result["score"]) == (1000, 200, 0)
+    assert result["hashes"] == {
+        k: hashlib.sha256(v).hexdigest() for k, v in files.items()
+    }
+    for bad in (
+        valid[:-12],
+        archive({**files, "../other": b"x"}),
+        archive({**files, "sample_submission.csv": b"invalid"}),
+        archive({**files, "practice_puzzles.csv": b"invalid"}),
+    ):
+        with pytest.raises(ValueError):
+            replay_archive(bad)

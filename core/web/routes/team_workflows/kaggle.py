@@ -9,11 +9,17 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from core.research.kaggle import santa_archive
 from core.research.kaggle.squares import MAX_BYTES
 from core.web.services.research_batch_service import ResearchBatchError
 from core.web.services.research_ledger_service import ResearchLedgerError
 from core.web.services.team_service import TeamNotFoundError
-from core.web.services.team_workflow.kaggle import campaigns, control, submissions
+from core.web.services.team_workflow.kaggle import (
+    campaigns,
+    control,
+    server_browser,
+    submissions,
+)
 from core.web.services.team_workflow.kaggle.jobs import KaggleJobs
 from core.web.services.team_workflow.research_projects import (
     ResearchProjectNotFoundError,
@@ -188,3 +194,58 @@ def kaggle_submission_action(
         return submissions.command(
             queue, action, payload.snapshotId, payload.intentId, payload.csvSha256
         )
+
+
+@contextmanager
+def _server_browser_operator(request: Request):
+    if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(403, detail="local_operator_required")
+    with _authorized(request):
+        yield
+
+
+@router.post("/kaggle/server-browser", response_model=server_browser.BrowserReport)
+def kaggle_server_browser(request: Request, payload: server_browser.BrowserRequest):
+    with _server_browser_operator(request):
+        return server_browser.inspect_browser(payload)
+
+
+@router.post(
+    "/kaggle/server-browser/santa/download", response_model=server_browser.ReplayReport
+)
+def kaggle_server_download(request: Request, payload: server_browser.DownloadRequest):
+    with _server_browser_operator(request):
+        return server_browser.download_and_verify(payload.account)
+
+
+@router.post(
+    "/kaggle/server-browser/santa/replay",
+    response_model=server_browser.ReplayReport,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/zip": {"schema": {"type": "string", "format": "binary"}}
+            },
+        }
+    },
+)
+async def kaggle_server_replay(request: Request):
+    with _server_browser_operator(request):
+        if request.headers.get("content-type") != "application/zip":
+            raise HTTPException(415, detail="请发送 ZIP 文件")
+        data = bytearray()
+        async for part in request.stream():
+            if len(data) + len(part) > santa_archive.MAX_ARCHIVE:
+                raise HTTPException(413, detail="ZIP 文件超过本地回放大小限制")
+            data.extend(part)
+        result = await run_in_threadpool(santa_archive.replay_archive, bytes(data))
+        return server_browser.ReplayReport(source="browser-file", **result)
+
+
+@router.post(
+    "/kaggle/server-browser/santa/watch", response_model=server_browser.WatchReport
+)
+def kaggle_server_watch(request: Request, payload: server_browser.WatchRequest):
+    with _server_browser_operator(request):
+        return server_browser.watch_download(payload)
