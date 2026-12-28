@@ -16,7 +16,7 @@ from core.web.services.research_ledger_service import ResearchLedgerError
 
 from ..research_runtime.operator_authorization import require_server_operator
 from ..storage_durability import inter_process_lock
-from . import campaigns, council, native_run, submission_store, trials
+from . import campaigns, council, evolution, native_run, submission_store, trials
 
 _TERMINAL = {"completed", "stopped"}
 
@@ -79,6 +79,7 @@ class Research:
         native_agent_id=None,
         team_mode=False,
         code_mode=False,
+        evolution_mode=False,
     ):
         if (
             type(rounds) is not int
@@ -87,6 +88,8 @@ class Research:
             or len(key) > 128
         ):
             raise ValueError("轮数或幂等键无效")
+        if evolution_mode and not code_mode:
+            raise ValueError("算法进化需要自主编程授权")
         if code_mode and not team_mode:
             raise ValueError("自主编程需要团队授权")
         if team_mode and (self.q.team != native_run.TEAM_ID or rounds != 3):
@@ -102,6 +105,7 @@ class Research:
                     or old["budget"]["rounds"] != rounds
                     or ("council" in old) != team_mode
                     or (old.get("council", {}).get("mode") == "code") != code_mode
+                    or bool(old.get("council", {}).get("evolution")) != evolution_mode
                     or old.get("nativeBinding", {}).get("agentId") != native_agent_id
                 ):
                     raise campaigns.CampaignConflict("同一操作不能更改授权")
@@ -196,6 +200,8 @@ class Research:
                     from . import algorithm
 
                     algorithm.initialize(state)
+                    if evolution_mode:
+                        evolution.initialize(state, old, self.folder)
             return self._save(state, "autonomy_started")
 
     def command(self, action, revision, key):
@@ -232,25 +238,12 @@ class Research:
             s["commands"][key] = [action, revision]
             if action == "stop":
                 p = s["pending"]
-                if (
-                    p
-                    and not p["jobId"]
-                    and p.get("dispatchStarted")
-                    and (recovered := native_run.find_dispatched_job(self.q, s))
-                ):
-                    p.update(
-                        jobId=recovered["jobId"], experimentId=recovered["experimentId"]
-                    )
-                if p and p.get("jobId"):
-                    job = self.q._job(p["jobId"])
-                    if job["status"] in {"running", "queued"}:
-                        self.q.cancel(job["jobId"])
-                    else:
-                        self.q.poll(job["jobId"])
-                    if self.q._paths(job)[0].exists():
-                        raise campaigns.CampaignConflict("作业回收尚未确认，请重新核对")
-                    s["budget"]["spentSeconds"] += s["budget"]["reservedSeconds"]
-                    s["budget"]["unknownCpuJobs"] += 1
+                for active in (p, s.pop("peer", None)):
+                    if active and evolution.cancel(self.q, s, active):
+                        s["budget"]["spentSeconds"] += trials.SECONDS
+                        s["budget"]["unknownCpuJobs"] += 1
+                if p and p.get("choice"):
+                    evolution.mark_cancelled(s)
                 s["budget"]["reservedSeconds"] = 0
                 s["interrupted"] = p
                 s["pending"] = None
@@ -338,6 +331,18 @@ class Research:
             "declined": s["declined"],
             "validation": s["validation"],
         }
+        if (
+            s.get("council", {}).get("evolution")
+            and s.get("controls")
+            and s["controls"][-1].get("verificationRunId")
+        ):
+            reference = s["controls"][-1]
+            data["profile"]["lastComparison"] = {
+                "startingScore": reference["before"],
+                "fixedScore": reference["score"],
+                "bestCandidateScore": history[-1]["score"],
+                "fixedImprovedPuzzles": reference.get("changed", [])[:16],
+            }
         receipt = submission_store.feedback(self.q, s["scoringKey"])
         if receipt:
             data["officialFeedback"] = receipt
@@ -428,11 +433,15 @@ class Research:
         }
         if receipt is not None:
             s["pending"]["nativeReceipt"] = receipt
+        if evidence.get("evolution"):
+            evolution.plan(s, self.folder)
         return self._save(s, "experiment_planned")
 
     def _advance(self, s):
         trial = s["pending"]
         b = s["budget"]
+        if s.get("peer") and not trial["jobId"]:
+            return evolution.launch(self, s)
         recovered = None
         if not trial["jobId"] and trial.get("dispatchStarted"):
             recovered = native_run.find_dispatched_job(self.q, s)
@@ -462,6 +471,8 @@ class Research:
                 experimentId=job["experimentId"],
                 started=time.time(),
             )
+            if trial.get("choice"):
+                evolution.running(s, trial)
             return self._save(s, "experiment_dispatched")
         job = self.q.poll(trial["jobId"])
         if job["status"] == "running":
@@ -475,16 +486,23 @@ class Research:
             trial["verificationRunId"] = verification_run_id
         assessment = trials.assess(self.q, s, job)
         trial.update(assessment, finishedAt=_now())
-        b["spentSeconds"] += b["reservedSeconds"]
-        b["reservedSeconds"] = 0
+        b["spentSeconds"] += trials.SECONDS
+        b["reservedSeconds"] -= trials.SECONDS
         b["cpuNs"] += assessment["cpuNs"] or 0
         b["unknownCpuJobs"] += int(assessment["cpuNs"] is None)
+        if trial.get("choice"):
+            trial = evolution.collect(s, trial)
+            if trial is None:
+                return self._save(s, "candidate_assessed")
         if "council" in s:
             trial = council.pair(s, trial, self.folder)
             if trial is None:
                 return self._save(s, "control_planned")
         feedback = submission_store.feedback(self.q, s["scoringKey"])
-        if feedback and feedback["comparison"] == "outside_tolerance":
+        if (
+            s.get("council", {}).get("evolution")
+            and s["controls"][-1]["outcome"] == "failed"
+        ) or (feedback and feedback["comparison"] == "outside_tolerance"):
             trial["promotionBlocked"] = True
         elif trial["outcome"] == "gain":
             s["best"] = {k: trial[k] for k in ("jobId", "score", "csvSha256")}

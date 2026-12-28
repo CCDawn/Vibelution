@@ -3,6 +3,8 @@ import { CheckCircle2, Circle, CircleAlert, FlaskConical, Lightbulb, LoaderCircl
 import type { Competition, CouncilAnswers, CouncilRound, CouncilState, NativeReceipt, ResearchState } from "../../api/kaggle";
 import { VButton } from "../../components/vui";
 import { LayoutPair, ScoreChart, routeName } from "./SquaresPlots";
+import { SquaresRoundCode } from "./SquaresCodePanel";
+import { RoundScores, SquaresEvolutionTrials } from "./SquaresEvolutionPanel";
 import styles from "./SquaresMonitor.styles";
 
 const members = [
@@ -14,7 +16,7 @@ const members = [
 ] as const;
 type Role = keyof CouncilAnswers;
 
-function result(answers: CouncilAnswers, role: Role, zh: boolean) {
+function result(answers: CouncilAnswers, role: Role, zh: boolean, evolution: boolean) {
   switch (role) {
     case "method":
     case "engineer": return (role==="method" ? "A · " : "B · ") + (routeName(answers[role]?.route,zh) ?? "—");
@@ -26,7 +28,7 @@ function result(answers: CouncilAnswers, role: Role, zh: boolean) {
       return (zh ? "准入 " : "Admits ") + (verdict === "both" ? "A / B" : verdict);
     }
     case "lead": return answers.lead && (answers.lead.choice === "stop" ? (zh?"停止":"Stop") :
-      (zh ? "选择 " : "Chose ") + answers.lead.choice);
+      (evolution ? (zh ? "偏好 " : "Prefers ") : (zh ? "选择 " : "Chose ")) + answers.lead.choice);
   }
 }
 
@@ -34,8 +36,8 @@ type MonitorProps = {
   item: Competition; council: CouncilState; status: ResearchState["status"];
   runId: string; baseline?: number; zh: boolean; receipts: NativeReceipt[]; decision?: NativeReceipt|null;
 };
-function MemberProgress({ row, phase, status, zh, receipts, decision }: {
-  row: CouncilRound; phase: string;
+function MemberProgress({ row, phase, status, zh, receipts, decision, evolution }: {
+  row: CouncilRound; phase: string; evolution: boolean;
 } & Pick<MonitorProps, "status"|"zh"|"receipts"|"decision">) {
   const [expanded, expand] = useState<Role>();
   const done = members.filter(([role])=>row.answers[role]).length;
@@ -71,7 +73,7 @@ function MemberProgress({ row, phase, status, zh, receipts, decision }: {
           <VButton variant={expanded===role?"secondary":"ghost"} aria-expanded={expanded===role}
             icon={<Icon size={16}/>} onPress={()=>expand(expanded===role?undefined:role)}>{name}</VButton>
           <div className={styles.memberInfo}>
-            <span className={styles.small}>{result(row.answers,role,zh) ?? "—"}</span>
+            <span className={styles.small}>{result(row.answers,role,zh,evolution) ?? "—"}</span>
             {retry && <span className={styles.warn}>{retry}</span>}
           </div>
           <span className={answer ? styles.ok : failed ? styles.warn : active ? styles.highlight : styles.small}>
@@ -92,6 +94,7 @@ function MemberProgress({ row, phase, status, zh, receipts, decision }: {
 
 export function SquaresMonitor(props: MonitorProps) {
   const {item,council,zh,runId,baseline,status}=props;
+  const evolution = council.evolution === true;
   const [selected,select] = useState<number>();
   const latest=council.rounds.at(-1);
   const row=council.rounds.find(r=>r.round===selected) ?? latest;
@@ -101,7 +104,7 @@ export function SquaresMonitor(props: MonitorProps) {
   const phase = row===latest ? council.phase : "done";
   return <div className={styles.body}>
     <div className={styles.header}>
-      <div className={styles.row}>{[1,2,3].map(n=>
+      <div className={styles.row} role="group" aria-label={zh ? "实验轮次" : "Experiment rounds"}>{[1,2,3].map(n=>
         <VButton key={n} variant={row.round===n?"primary":"secondary"} aria-pressed={row.round===n}
           isDisabled={!council.rounds.some(r=>r.round===n)}
           onPress={()=>select(n===latest?.round ? undefined : n)}>{zh?`第 ${n} 轮`:`Round ${n}`}</VButton>
@@ -110,10 +113,19 @@ export function SquaresMonitor(props: MonitorProps) {
     </div>
     <div className={styles.columns}>
       <div className={styles.left}>
-        <MemberProgress key={row.round} row={row} phase={phase} status={status} zh={zh} receipts={props.receipts} decision={props.decision}/>
-        <ScoreChart rounds={council.rounds} baseline={baseline} zh={zh}/>
+        <MemberProgress key={row.round} row={row} phase={phase} status={status} zh={zh} receipts={props.receipts}
+          decision={props.decision} evolution={evolution}/>
+        <ScoreChart rounds={council.rounds} baseline={baseline} zh={zh} evolution={evolution}/>
+        {evolution && <RoundScores round={row} zh={zh} />}
       </div>
-      {ready ? <LayoutPair key={row.round} item={item} runId={runId} round={row} zh={zh}/> :
+      {evolution ? <div className={styles.left} key={row.round}>
+        <SquaresEvolutionTrials round={row} runningFixed={phase === "fixed" && status === "running"} zh={zh} />
+        {ready && <LayoutPair item={item} runId={runId} round={row} zh={zh} evolution />}
+        <SquaresRoundCode round={row} zh={zh} roleLabel={role => {
+          const member = members.find(([key]) => role === key);
+          return member?.[zh ? 1 : 2] ?? role;
+        }} />
+      </div> : ready ? <LayoutPair key={row.round} item={item} runId={runId} round={row} zh={zh}/> :
         <div className={styles.figures}>
           <div className={styles.empty}>
             <div>{zh?"本轮配对结果":"Round results"}</div>

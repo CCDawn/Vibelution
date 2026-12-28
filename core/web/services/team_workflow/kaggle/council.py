@@ -247,7 +247,9 @@ def pair(state, trial, folder):
     row = panel["rounds"][-1]
     if trial.get("arm") != "fixed":
         row["adaptive"] = _result(trial)
-        if panel.get("mode") == "code":
+        if panel.get("evolution"):
+            row["adaptive"] = row["candidates"][trial["choice"]]
+        elif panel.get("mode") == "code":
             from . import algorithm
 
             algorithm.feedback(row, trial)
@@ -285,14 +287,35 @@ def pair(state, trial, folder):
     row["lesson"] = (
         f"{row['route']} 实测{verdict}。下一步建议 {candidate['decision'][branch]}"
     )
+    if (
+        panel.get("evolution")
+        and candidate["choice"] != row["answers"]["lead"]["choice"]
+    ):
+        row["lesson"] = (
+            f"{row['route']} 实测{verdict}。实际选优与原偏好不同，结合两路实测调整。"
+        )
     panel["phase"] = "done" if row["round"] >= state["budget"]["rounds"] else "method"
     return candidate
 
 
-def _metrics(rows, arm):
-    runs = [r[arm] for r in rows if arm in r]
+def _metrics(rows, arm, state):
+    parallel = arm == "adaptive" and state["council"].get("evolution")
+    if parallel:
+        runs = [
+            r
+            for row in rows
+            for r in row.get("candidates", {}).values()
+            if r.get("status") in {"verified", "failed"} and r.get("jobId")
+        ]
+    else:
+        runs = [r[arm] for r in rows if arm in r]
     valid = [r for r in runs if r["verificationRunId"] and r["outcome"] != "failed"]
-    gain = -sum(r["delta"] for r in valid)
+    # Charge both programs' CPU but count only actual checkpoint gains.
+    gain = (
+        state["council"]["startScore"] - state["best"]["score"]
+        if parallel
+        else -sum(r["delta"] for r in valid)
+    )
     seconds = sum((r["cpuNs"] or 0) for r in runs) / 1e9
     timed = seconds > 0 and all(r["cpuNs"] is not None for r in runs)
     return {
@@ -309,7 +332,11 @@ def _metrics(rows, arm):
 def project(state):
     panel = state["council"]
     return {
-        **{k: panel[k] for k in ("mode", "startScore") if k in panel},
+        **{
+            k: panel[k]
+            for k in ("mode", "startScore", "evolution", "library")
+            if k in panel
+        },
         "phase": panel["phase"],
         "rounds": [
             {
@@ -320,6 +347,6 @@ def project(state):
             for row in panel["rounds"]
         ],
         "metrics": {
-            arm: _metrics(panel["rounds"], arm) for arm in ("adaptive", "fixed")
+            arm: _metrics(panel["rounds"], arm, state) for arm in ("adaptive", "fixed")
         },
     }

@@ -1,4 +1,4 @@
-"""Prompts and reply parsing for the Squares I3 algorithm council."""
+"""Prompts and reply parsing for the Squares code councils."""
 
 from __future__ import annotations
 
@@ -57,6 +57,16 @@ _PROPOSER_INSTRUCTIONS = {
         "优先解决可测瓶颈，说明可在当前基线上重现的失败条件。"
     ),
 }
+_EVOLUTION_REVIEW = {
+    "critic": "盲审 A、B，指出更易失败者的一个具体反例及可测阈值。",
+    "reviewer": "盲审 A、B，逐份判断是否准入，两份都合格就填 both。",
+    "lead": (
+        "choice 是 eligible 中的先验偏好和实测同分裁决。最终以独立复算分为准，分数越低越好。"
+        "若选中 challenge 指向的方案，回应反例。分别给出有改善与未改善时的具体动作。"
+        "如需终止搜索选 stop 并说明理由，无准入方案时必须 stop。"
+    ),
+}
+_EVOLUTION_PAIR = "独立评审准入的程序都会运行，并与固定 portfolio 对照。"
 
 
 def _check_proposal(role: str, answer: object, *, model_reply: bool = True) -> dict:
@@ -124,6 +134,14 @@ def parse(role: str, text: str) -> dict:
 
 def _measurements(facts: dict) -> dict:
     history = facts.get("history", [])
+    data = {
+        "round": facts.get("round"),
+        "bestScore": facts.get("bestScore"),
+        "profile": facts.get("profile", {}),
+    }
+    if facts.get("evolution") is True:
+        # The memory reader provides the bounded role-specific projection.
+        return {**data, "history": history}
     if not isinstance(history, list) or any(
         not isinstance(row, dict) for row in history[-6:]
     ):
@@ -141,12 +159,7 @@ def _measurements(facts: dict) -> dict:
         if isinstance(source := row.get("source"), str) and source:
             item["source"] = _draft(source)
             break
-    return {
-        "round": facts.get("round"),
-        "bestScore": facts.get("bestScore"),
-        "profile": facts.get("profile", {}),
-        "history": rows,
-    }
+    return {**data, "history": rows}
 
 
 def _draft(source: str) -> str:
@@ -162,14 +175,24 @@ def prompt(role: str, facts: dict) -> str:
     fields = squares_council._schema(role)
     if not isinstance(facts, dict) or facts.get("role", role) != role:
         raise ValueError("I3 事实角色不符")
+    evolution = facts.get("evolution") is True
     if role in _PROPOSERS:
         context = _measurements(facts)
         if "draft" in facts:
             context["draft"] = _draft(facts["draft"])
         from .algorithm_guard import RULES
 
+        if evolution:
+            context["strategy"] = facts["strategy"]
+            direction = (
+                "按 strategy 独立实现一个最小实验。依据 history 的实测分差和诊断改一个具体环节，"
+                "从 profile 选目标，避免复用原样源码。没有历史时先验证一个可测假设。"
+                + _EVOLUTION_PAIR
+            )
+        else:
+            direction = _PROPOSER_INSTRUCTIONS[role]
         instructions = (
-            f"{_PROPOSER_INSTRUCTIONS[role]}\n{_SOLVER}\n"
+            f"{direction}\n{_SOLVER}\n"
             f"以下仅为 solver 源码规则，外层格式和长度以上限 10000 字节的答复协议为准。\n{RULES}\n"
             "输出 JSON，字段仅限 route（自定简短英文算法名）、hypothesis、"
             "falsifier（均为可检验的单行说明，最多 240 字）、targets（1–1000 中 "
@@ -201,9 +224,13 @@ def prompt(role: str, facts: dict) -> str:
             f"{field}（{'/'.join(options)}）" if options else field
             for field, options in fields.items()
         )
+        review = (
+            f"{_EVOLUTION_REVIEW[role]} {_EVOLUTION_PAIR}"
+            if evolution
+            else squares_council._INSTRUCTIONS[role]
+        )
         instructions = (
-            f"{squares_council._INSTRUCTIONS[role]} "
-            "检查代码实际几何约束、更新键是否属于 targets、搜索预算和最小自测。"
+            f"{review} 检查代码实际几何约束、更新键是否属于 targets、搜索预算和最小自测。"
             f"仅输出一个 JSON 对象，字段仅限 {shape}。各值须为不超过 240 字的单行字符串。"
         )
     if "retry" in facts:

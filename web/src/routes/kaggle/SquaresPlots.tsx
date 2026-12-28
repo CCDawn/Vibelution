@@ -46,8 +46,8 @@ function Diagram({ layout, width, color, zh, title }: {
   </svg>;
 }
 
-export function LayoutPair({ item, runId, round, zh }: {
-  item: Competition; runId: string; round: CouncilRound; zh: boolean;
+export function LayoutPair({ item, runId, round, zh, evolution = false }: {
+  item: Competition; runId: string; round: CouncilRound; zh: boolean; evolution?: boolean;
 }) {
   const [puzzle, setPuzzle] = useState(0);
   const [draft, setDraft] = useState("");
@@ -83,7 +83,9 @@ export function LayoutPair({ item, runId, round, zh }: {
     </div>
     <div className={styles.plots}>
       {arms.map(arm=>{
-        const data = pair[arm], title = names[arm][zh ? 0 : 1];
+        const data = pair[arm], title = evolution && arm === "adaptive" && round.winner
+          ? (zh ? "入选候选 " : "Selected candidate ") + round.winner
+          : names[arm][zh ? 0 : 1];
         return <figure key={arm} className={styles.plot}>
           <strong className={arm === "adaptive" ? styles.highlight : styles.ok}>{title} · {routeName(round[arm === "adaptive" ? "route" : "fixedRoute"],zh)}</strong>
           <span className={styles.score}>{round[arm]?.score?.toFixed(6)}</span>
@@ -96,14 +98,18 @@ export function LayoutPair({ item, runId, round, zh }: {
       })}
     </div>
     <div className={styles.small}>
-      {pair.gap === 0 ? (zh ? "本题同分" : "Tied puzzle") :
-        names[best][zh?0:1] + (zh ? "在本题领先 " : " leads here by ") + Math.abs(pair.gap).toPrecision(6)}
-      {" · "}{zh ? "同一比例，分数越低越好" : "Same scale, lower score wins"}
+      {!evolution && <>
+        {pair.gap === 0 ? (zh ? "本题同分" : "Tied puzzle") :
+          names[best][zh?0:1] + (zh ? "在本题领先 " : " leads here by ") + Math.abs(pair.gap).toPrecision(6)}
+        {" · "}
+      </>}
+      {evolution ? (zh ? "布局使用相同比例" : "Layouts share the same scale")
+        : (zh ? "同一比例，分数越低越好" : "Same scale, lower score wins")}
     </div>
   </div>;
 }
 
-export function ScoreChart({ rounds, baseline, zh }: {rounds: CouncilRound[];baseline?: number;zh: boolean}) {
+export function ScoreChart({ rounds, baseline, zh, evolution = false }: {rounds: CouncilRound[];baseline?: number;zh: boolean;evolution?: boolean}) {
   const values = arms.map(arm=>[baseline,...rounds.map(row=>row[arm]?.score)]);
   const scores = values.flat().filter((v):v is number=>v != null);
   if (!scores.length) return null;
@@ -114,7 +120,7 @@ export function ScoreChart({ rounds, baseline, zh }: {rounds: CouncilRound[];bas
     <div className={styles.header}>
       <strong>{zh ? "各轮得分 ↓" : "Scores by round ↓"}</strong>
       <span className={styles.row}>
-        <span className={styles.highlight}>● {names.adaptive[zh?0:1]}</span>
+        <span className={styles.highlight}>● {evolution ? (zh ? "候选最优" : "Best candidate") : names.adaptive[zh?0:1]}</span>
         <span className={styles.ok}>◆ {names.fixed[zh?0:1]}</span>
       </span>
     </div>

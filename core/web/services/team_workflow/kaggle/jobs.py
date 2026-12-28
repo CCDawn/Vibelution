@@ -202,39 +202,54 @@ class KaggleJobs:
         return self._job(created["jobId"])
 
     def dispatch(self, experiment_id: str, code: bytes) -> dict:
-        action = self.root / "actions" / sha256_hex({"experiment": experiment_id})
+        return self.dispatch_group([(experiment_id, code)])[0]
+
+    def dispatch_group(self, plans):
+        """Stage both approved inputs before either detached CPU unit starts."""
+        if not 1 <= len(plans) <= 2 or len({exp for exp, _ in plans}) != len(plans):
+            raise ValueError("每批只能派发一到两个不同实验")
         with inter_process_lock(self.root / "dispatch", timeout_s=30):
-            campaigns._root(self.team, self.project, self.campaign)
-            experiment = self._experiment(experiment_id)
-            job = None
-            if action.exists():
-                job = self._job(json.loads(action.read_bytes())["jobId"])
-                plan = results.validate_spec(job, experiment)
-                if (
-                    job["experimentId"] != experiment_id
-                    or _code(code) != plan["codeSha256"]
-                ):
-                    raise ValueError("重放的实验与原作业不一致")
-                if job["status"] != "queued" or job["attemptCount"]:
-                    return job
-            limits, data = self._prepare(experiment, code)
-            job = job or self._create(experiment_id, experiment, action)
-            results.validate_spec(job, experiment)
-            with self._lock(job):
-                current = self._job(job["jobId"])
-                if current["status"] != "queued" or current["attemptCount"]:
-                    return current
-                self.batch.register_worker(
-                    team_id=self.team,
-                    worker_id=_WORKER,
-                    actor=EXECUTOR,
-                    capabilities=[_WORKER],
-                    lease_ttl_ms=600_000,
-                )
-                claimed = self.batch.claim_job(
-                    team_id=self.team, job_id=job["jobId"], worker_id=_WORKER
-                )
-                return self._launch(claimed, limits, code, data)
+            prepared = [self._admit(exp, code) for exp, code in plans]
+            return [self._start(*entry) for entry in prepared]
+
+    def _admit(self, experiment_id, code):
+        action = self.root / "actions" / sha256_hex({"experiment": experiment_id})
+        campaigns._root(self.team, self.project, self.campaign)
+        experiment = self._experiment(experiment_id)
+        job = None
+        if action.exists():
+            job = self._job(json.loads(action.read_bytes())["jobId"])
+            plan = results.validate_spec(job, experiment)
+            if (
+                job["experimentId"] != experiment_id
+                or _code(code) != plan["codeSha256"]
+            ):
+                raise ValueError("重放的实验与原作业不一致")
+            if job["status"] != "queued" or job["attemptCount"]:
+                return job, None, None, None
+        limits, data = self._prepare(experiment, code)
+        job = job or self._create(experiment_id, experiment, action)
+        results.validate_spec(job, experiment)
+        return job, limits, code, data
+
+    def _start(self, job, limits, code, data):
+        if limits is None:
+            return job
+        with self._lock(job):
+            current = self._job(job["jobId"])
+            if current["status"] != "queued" or current["attemptCount"]:
+                return current
+            self.batch.register_worker(
+                team_id=self.team,
+                worker_id=_WORKER,
+                actor=EXECUTOR,
+                capabilities=[_WORKER],
+                lease_ttl_ms=600_000,
+            )
+            claimed = self.batch.claim_job(
+                team_id=self.team, job_id=job["jobId"], worker_id=_WORKER
+            )
+            return self._launch(claimed, limits, code, data)
 
     def _lock(self, job):
         return inter_process_lock(self.root / "locks" / job["specHash"], timeout_s=90)

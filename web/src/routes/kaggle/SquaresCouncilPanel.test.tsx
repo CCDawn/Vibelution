@@ -44,6 +44,23 @@ const codeCouncil: CouncilState = {
     diagnostics: [{ role: "engineer", message: "第 5 题没有通过重叠检查" }],
   }],
 };
+const parentHash = "c".repeat(64);
+const evolutionCouncil: CouncilState = {
+  ...codeCouncil, evolution: true, phase: "adaptive",
+  rounds: [{
+    ...codeCouncil.rounds[0], adaptive: undefined, fixedRoute: "portfolio",
+    answers: {
+      ...council.rounds[0].answers,
+      reviewer: { verdict: "both", reason: "都符合约束", test: "复算" },
+    },
+    strategy: { method: "扩展邻题搜索", engineer: "收紧旋转步长" },
+    candidates: { A: { status: "running" }, B: { status: "queued" } },
+  }],
+  library: [{
+    runId: "previous-run", round: 3, choice: "B", route: "compress", sha256: parentHash,
+    source: codeSource, targets: [5, 10], score: 10.2, delta: -0.1, outcome: "gain", diagnostic: null,
+  }],
+};
 let host: HTMLDivElement;
 let root: Root;
 let client: QueryClient;
@@ -84,7 +101,8 @@ beforeEach(() => {
     if (options?.method === "POST") {
       const { action } = JSON.parse(String(options.body));
       const status = action === "pause" ? "paused" : action === "stop" ? "stopped" : "running";
-      const nextCouncil = action === "start_team" ? council : action === "start_code" ? codeCouncil : state.council;
+      const nextCouncil = action === "start_team" ? council : action === "start_code" ? codeCouncil :
+        action === "start_evolution" ? evolutionCouncil : state.council;
       state = { ...state, status, revision: state.revision + 1, council: nextCouncil };
     }
     return state;
@@ -265,12 +283,87 @@ describe("Squares team experiment", () => {
 
   it("applies the same start guard to team and code modes", async () => {
     await render({ ...item, localScoring: false });
-    for (const label of ["开始团队实验", "开始 AI 编写算法"]) {
+    for (const label of ["开始团队实验", "开始 AI 编写算法", "开始算法进化"]) {
       const button = [...host.querySelectorAll("button")].find(element => element.textContent?.trim() === label);
       expect(button?.disabled).toBe(true);
       await press(label);
     }
     expect(commands()).toEqual([]);
+  });
+
+  it("starts evolution, refreshes parallel trial results and switches round evidence in place", async () => {
+    await render();
+    expect(host.textContent).toContain("每轮至多 3 路，每路 30 秒");
+    await press("开始算法进化");
+    expect(commands()).toEqual([expect.objectContaining({
+      action: "start_evolution", expectedRevision: 1, key: expect.any(String),
+      teamId: item.teamId, researchProjectId: item.researchProjectId, snapshotId: item.snapshotId,
+    })]);
+    const section = (name: string) => host.querySelector(`[aria-label="${name}"]`)!;
+    expect(section("A · 方法研究员").textContent).toContain("运行中");
+    expect(section("B · 实验工程师").textContent).toContain("排队中");
+    expect(section("固定对照 · portfolio").textContent).toBe("固定对照 · portfolio");
+    expect(section("A · 方法研究员").textContent).toContain("扩展邻题搜索");
+    expect(section("B · 实验工程师").textContent).toContain("收紧旋转步长");
+
+    const round = evolutionCouncil.rounds[0];
+    state = { ...state, council: { ...evolutionCouncil, rounds: [{
+      ...round, candidates: { A: { status: "running" }, B: { status: "running" } },
+    }] } };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2050); });
+    expect(section("A · 方法研究员").textContent).toContain("运行中");
+    expect(section("B · 实验工程师").textContent).toContain("运行中");
+
+    const winning = { score: 9.5, delta: -1, outcome: "gain", verificationRunId: "b-verify" };
+    state = { ...state, council: { ...evolutionCouncil, rounds: [{
+      ...round, winner: "B", adaptive: winning, fixed: { score: 9, delta: -1.5, outcome: "gain", verificationRunId: "fixed-verify" },
+      candidates: { A: { status: "failed", diagnostic: "检测到重叠" }, B: { ...winning, status: "verified", changed: [5, 10] } },
+    }, {
+      round: 2, answers: {}, candidates: { A: { status: "rejected", diagnostic: "评审未准入" } },
+      programs: { engineer: { source: "def next_round(): pass", sha256: "d".repeat(64), targets: [10], parent: parentHash } },
+    }] } };
+    await act(async () => { await vi.advanceTimersByTimeAsync(2050); });
+    expect(section("A · 方法研究员").textContent).toContain("未准入");
+    expect(section("实测赢家").textContent).toContain("—");
+    expect(host.textContent).toContain("def next_round(): pass");
+    await press("第 1 轮");
+    expect(section("负责人偏好").textContent).toContain("· A");
+    expect(section("实测赢家").textContent).toContain("· B");
+    expect(section("A · 方法研究员").textContent).toContain("检测到重叠");
+    expect(section("B · 实验工程师").textContent).toContain("9.500000000000");
+    expect(section("B · 实验工程师").textContent).toContain("变更题号 · 5, 10");
+    expect(section("B · 实验工程师").textContent).toContain("复核记录 · b-verify");
+    expect(host.textContent).not.toContain("在本题领先");
+    expect(section("各轮得分对比")).toBeTruthy();
+    expect(section("三路复算得分对比").querySelectorAll("circle")).toHaveLength(2);
+    expect(host.textContent).not.toContain("def next_round(): pass");
+    await press("跟随最新一轮");
+    expect(section("实测赢家").textContent).toContain("—");
+    expect(commands()).toHaveLength(1);
+  });
+
+  it("shows past-run lineage and reveals escaped historical source on demand", async () => {
+    const parent = evolutionCouncil.library![0];
+    state = { ...base, status: "completed", council: { ...evolutionCouncil, library: [
+      parent,
+      { ...parent, runId: base.runId!, round: 1, choice: "A", sha256: "a".repeat(64), parent: parentHash,
+        outcome: "failed", score: null, delta: null, diagnostic: "候选未通过校验" },
+    ] } };
+    await render();
+    const library = host.querySelector('[aria-label="跨批次算法记忆"]')!;
+    expect(library.textContent).toContain("父版本 · previous-run · 第 3 轮 · B");
+    expect(library.textContent).toContain("候选未通过校验");
+    expect(library.querySelector("pre")).toBeNull();
+    const previousSource = library.querySelector<HTMLButtonElement>(
+      '[aria-label="查看历史源码 · previous-run · 第 3 轮 · B"]',
+    )!;
+    expect(previousSource.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => previousSource.click());
+    expect(previousSource.getAttribute("aria-expanded")).toBe("true");
+    expect(library.querySelector("pre")?.textContent).toBe(codeSource);
+    expect(library.querySelector("script")).toBeNull();
+    await act(async () => previousSource.click());
+    expect(library.querySelector("pre")).toBeNull();
   });
 
   it("starts the existing solo mode with the original action", async () => {
@@ -287,6 +380,7 @@ describe("Squares team experiment", () => {
     await render(competition);
     expect(host.textContent).not.toContain("开始团队实验");
     expect(host.textContent).not.toContain("开始 AI 编写算法");
+    expect(host.textContent).not.toContain("开始算法进化");
     expect(host.textContent).toContain("开始 3 轮实验");
   });
 });

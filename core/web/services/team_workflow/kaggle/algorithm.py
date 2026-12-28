@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from core.infrastructure.canonical_json import sha256_hex
 from core.research.autonomy.decisions import Decision
-from core.research.kaggle import algorithm_guard
+from core.research.kaggle import algorithm_guard, evolution_memory
 
 from . import native_run, results
 
@@ -39,18 +39,23 @@ def _previous(row):
 
 def evidence(state, measured):
     panel = state["council"]
+    evolution = panel.get("evolution") is True
+    rounds = panel["rounds"]
     n = measured["round"]
-    if len(panel["rounds"]) < n:
-        panel["rounds"].append(
-            {
-                "round": n,
-                "answers": {},
-                "programs": {},
-                "diagnostics": [],
-                "fixedRoute": "portfolio",
-            }
-        )
-    row = panel["rounds"][-1]
+    if len(rounds) < n:
+        row = {
+            "round": n,
+            "answers": {},
+            "programs": {},
+            "diagnostics": [],
+            "fixedRoute": "portfolio",
+        }
+        if evolution:
+            row["strategy"] = evolution_memory.strategy(
+                panel["library"], rounds, measured["profile"]
+            )
+        rounds.append(row)
+    row = rounds[-1]
     role = panel["phase"]
     visible = {}
     if role not in AUTHORS:
@@ -68,9 +73,19 @@ def evidence(state, measured):
         "round": n,
         "profile": measured["profile"],
         "bestScore": measured["bestScore"],
-        "history": [_previous(r) for r in panel["rounds"][:-1]],
         "answers": visible,
     }
+    if evolution:
+        facts["evolution"] = True
+        facts["history"] = (
+            evolution_memory.context(panel["library"], rounds[:-1], role)
+            if role in (*AUTHORS, "lead")
+            else []
+        )
+        if role in AUTHORS:
+            facts["strategy"] = row["strategy"][role]
+    else:
+        facts["history"] = [_previous(r) for r in rounds[:-1]]
     if row.get("retry"):
         facts["retry"] = row["retry"]
         if role in AUTHORS and row.get("draft"):
@@ -78,18 +93,26 @@ def evidence(state, measured):
     return {"id": sha256_hex([state["runId"], facts]), **facts}
 
 
-def _program(row, facts, answer):
+def _program(panel, row, facts, answer):
     source = algorithm_guard.validate(answer["solver"])
     if len(source.encode()) > 10_000:
         raise ValueError("规范化程序超过 10000 字节，请精简后重新提交代码。")
     digest = results.digest(source.encode())
-    if any(
-        p["sha256"] == digest for p in [*row["programs"].values(), *facts["history"]]
-    ):
+    history = facts["history"]
+    if facts.get("evolution") is True:
+        known = [
+            *panel["library"],
+            *(p for past in panel["rounds"] for p in past["programs"].values()),
+        ]
+        parent = next((p for p in history if p.get("source")), None)
+    else:
+        known = [*row["programs"].values(), *history]
+        parent = history[-1] if history else None
+    if any(p["sha256"] == digest for p in known):
         raise ValueError("算法与已选版本或本轮另一版完全相同，请改变计算逻辑。")
     program = {"source": source, "sha256": digest, "targets": answer["targets"]}
-    if facts["history"]:
-        program["parent"] = facts["history"][-1]["sha256"]
+    if parent is not None:
+        program["parent"] = parent["sha256"]
     return program
 
 
@@ -97,7 +120,9 @@ def _decision(facts, lead):
     a = facts["answers"]
     choice = lead["choice"]
     stop = choice == "stop"
-    if not stop and a["reviewer"]["verdict"] not in (choice, "both"):
+    if not stop and (
+        choice not in CHOICE or a["reviewer"]["verdict"] not in (choice, "both")
+    ):
         raise ValueError("负责人只能选独立评审准入的程序，均被否决时请选择 stop。")
     proposal = None if stop else a[CHOICE[choice]]
     return Decision(
@@ -119,6 +144,16 @@ def _decision(facts, lead):
     )
 
 
+def decision_for(facts, lead, choice):
+    """Bind an admitted A/B program to the reviewed evidence."""
+    if choice not in CHOICE or lead["choice"] == "stop":
+        raise ValueError("停止决策不可执行，候选必须为 A 或 B。")
+    preferred = _decision(facts, lead)
+    if choice == lead["choice"]:
+        return preferred
+    return _decision(facts, {**lead, "choice": choice})
+
+
 def accept(state, answer):
     panel, facts = state["council"], state["reservation"]
     role, row = panel["phase"], panel["rounds"][-1]
@@ -127,7 +162,7 @@ def accept(state, answer):
     decision = None
     if role in AUTHORS:
         try:
-            program = _program(row, facts, answer)
+            program = _program(panel, row, facts, answer)
         except ValueError as exc:
             row["draft"] = answer["solver"]
             row["repair"] = str(exc)[:200]
@@ -139,13 +174,22 @@ def accept(state, answer):
         if decision.purpose == "stop":
             panel["phase"] = "done"
         else:
-            winner = CHOICE[answer["choice"]]
-            if (
-                results.digest(decision.solver.encode())
-                != row["programs"][winner]["sha256"]
-            ):
-                raise ValueError("受审程序已改变")
-            row["route"] = decision.mechanism
+            if facts.get("evolution") is True:
+                verdict = facts["answers"]["reviewer"]["verdict"]
+                for choice, author in CHOICE.items():
+                    if verdict in (choice, "both") and (
+                        results.digest(facts["answers"][author]["solver"].encode())
+                        != row["programs"][author]["sha256"]
+                    ):
+                        raise ValueError("受审程序已改变")
+            else:
+                winner = CHOICE[answer["choice"]]
+                if (
+                    results.digest(decision.solver.encode())
+                    != row["programs"][winner]["sha256"]
+                ):
+                    raise ValueError("受审程序已改变")
+                row["route"] = decision.mechanism
             panel["phase"] = "adaptive"
     else:
         roles = list(native_run.ROLES)

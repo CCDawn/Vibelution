@@ -11,7 +11,7 @@ import { listTeams } from "../../api/teams";
 import { VButton, VDenseOpsPage, VInput, VMetricChip, VPanel, VStatusChip, VStringSelect } from "../../components/vui";
 import { useShellI18n } from "../../i18n/useShellI18n";
 import styles from "./KaggleRoute.styles";
-import { SquaresCouncilPanel, squaresCodeBudget, squaresCouncilBudget } from "./SquaresCouncilPanel";
+import { SquaresCouncilPanel, squaresCodeBudget, squaresCouncilBudget, squaresEvolutionBudget } from "./SquaresCouncilPanel";
 import { ServerBrowser } from "./ServerBrowser";
 
 const reasons: Record<string, [string, string]> = {
@@ -165,7 +165,9 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
     queryKey: key, queryFn: () => readResearch(item),
     refetchInterval: q => {
       const state = q.state.data;
-      const draining = state?.status === "paused" && (state.thinking || state.pending?.jobId);
+      const candidates = state?.council?.rounds.at(-1)?.candidates;
+      const draining = state?.status === "paused" && (state.thinking || state.pending?.jobId ||
+        candidates?.A?.status === "running" || candidates?.B?.status === "running");
       return state?.status === "running" || draining ? 2000 : 15000;
     },
   });
@@ -175,7 +177,7 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
       if (!s) throw new Error("Missing run");
       // The controller may have committed a decision since the last poll.
       // Never forward an operator command to a replacement series.
-      const starting = action === "start" || action === "start_team" || action === "start_code";
+      const starting = action === "start" || action === "start_team" || action === "start_code" || action === "start_evolution";
       const current = starting ? s : await readResearch(item);
       if (current.runId !== s.runId) throw new Error("Run changed");
       return researchCommand(item, action, current.revision, crypto.randomUUID());
@@ -191,6 +193,7 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
   const nativeSquares = native && item.snapshot.slug === "squares-in-squares";
   const council = nativeSquares ? s?.council : undefined;
   const codeMode = council?.mode === "code";
+  const evolution = council?.evolution === true;
   const baseline = (codeMode ? council.startScore : undefined) ?? s?.baseline?.score;
   const canStart = s && ["idle","completed","stopped"].includes(s.status);
   const startDisabled = !item.localScoring || busy || Boolean(s?.leadBlocker || s?.nativeDecision) || (native && !s?.leadModel);
@@ -200,7 +203,8 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
     ? (zh ? "团队模型调用" : "Team model calls")
     : nativeSquares ? (zh ? "单独实验模型调用" : "Solo model calls") : (zh ? "模型调用" : "Model calls");
   const reason = s?.reason ? (council ? councilReasons[s.reason] : undefined) ?? reasons[s.reason] : undefined;
-  const commandReason = mutation.error instanceof Error && (mutation.variables === "start_team" || mutation.variables === "start_code")
+  const commandReason = mutation.error instanceof Error &&
+    (mutation.variables === "start_team" || mutation.variables === "start_code" || mutation.variables === "start_evolution")
     && Object.hasOwn(councilReasons, mutation.error.message) ? councilReasons[mutation.error.message] : undefined;
   const model = s?.nativeDecision?.modelId || s?.leadModel || s?.nativeReceipts?.at(-1)?.modelId;
   const rows = s ? [...s.history, ...(s.pending ? [s.pending] : [])].reverse() : [];
@@ -215,8 +219,10 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
         <VMetricChip label={zh ? "起始分数" : "Baseline"} value={(baseline ?? item.latest?.score)?.toFixed(council ? 6 : 12) ?? "—"} />
         <VMetricChip label={council ? (zh ? "团队最佳" : "Team best") : (zh ? "本地最低分" : "Local best")} value={s?.best?.score.toFixed(council ? 6 : 12) ?? "—"} />
         {showRunMetrics && <>
-          <VMetricChip label={council ? (zh ? "已配对轮次" : "Paired rounds") : (zh ? "已评测" : "Evaluated")}
-            value={(council ? council.rounds.filter(round => round.adaptive && round.fixed).length : s?.history.length ?? 0)
+          <VMetricChip label={evolution ? (zh ? "当前轮次" : "Current round")
+            : council ? (zh ? "已配对轮次" : "Paired rounds") : (zh ? "已评测" : "Evaluated")}
+            value={(evolution ? council?.rounds.at(-1)?.round ?? 0
+              : council ? council.rounds.filter(round => round.adaptive && round.fixed).length : s?.history.length ?? 0)
               + " / " + (budget?.rounds ?? 3)} />
           <VMetricChip label={callsLabel} value={(budget?.calls ?? 0) + " / " + (budget?.maxCalls ?? (council ? 20 : 4))} />
           {budget && <VMetricChip label={zh ? "已记录 CPU" : "Measured CPU"} value={(budget.cpuNs/1e9).toFixed(2)+" s"} />}
@@ -227,11 +233,12 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
       {s?.leadBlocker && <p role="alert">{(reasons[s.leadBlocker] ?? reasons.native_config_missing)[zh?0:1]}</p>}
       {nativeSquares && council && <details>
         <summary className={styles.summary}>{zh ? "实验预算与规则 · 仅本地，零提交" : "Limits and rules · Local only"}</summary>
-        <p className={styles.note}>{squaresCouncilBudget(zh)}</p>
+        <p className={styles.note}>{evolution ? squaresEvolutionBudget(zh) : squaresCouncilBudget(zh)}</p>
         {canStart && <p className={styles.note}>{zh?"负责人单独实验每次最多 3 轮、4 次决策，每轮求解 30 秒。":"Solo mode allows 3 rounds, 4 decisions, 30 seconds per solve."}</p>}
       </details>}
       {nativeSquares && !council && canStart && <p className={styles.note}>{squaresCouncilBudget(zh)}</p>}
-      {nativeSquares && (canStart || codeMode) && <p className={styles.note}>{squaresCodeBudget(zh)}</p>}
+      {nativeSquares && (canStart || (codeMode && !evolution)) && <p className={styles.note}>{squaresCodeBudget(zh)}</p>}
+      {nativeSquares && canStart && !evolution && <p className={styles.note}>{squaresEvolutionBudget(zh)}</p>}
       {!council && <p className={styles.note}>{zh
         ? `${nativeSquares ? "负责人单独实验：" : ""}分数越低越好。每次授权 3 轮，最多 4 次模型决策，每轮最多 30 秒求解。只运行本地实验，不向 Kaggle 提交。`
         : `${nativeSquares ? "Solo lead experiment: " : ""}Lower is better. Each run allows 3 trials, up to 4 model decisions and 30 solver seconds per trial. Local only. No submissions.`}</p>}
@@ -246,6 +253,8 @@ export function CampaignPanel({ item, zh }: { item: Competition; zh: boolean }) 
           onPress={()=>mutation.mutate("start_team")}>{zh ? "开始团队实验" : "Start team experiment"}</VButton>}
         {canStart && nativeSquares && <VButton variant="secondary" icon={<Play size={15}/>} isDisabled={startDisabled}
           onPress={()=>mutation.mutate("start_code")}>{zh ? "开始 AI 编写算法" : "Start AI algorithm development"}</VButton>}
+        {canStart && nativeSquares && <VButton variant="secondary" icon={<Play size={15}/>} isDisabled={startDisabled}
+          onPress={()=>mutation.mutate("start_evolution")}>{zh ? "开始算法进化" : "Start algorithm evolution"}</VButton>}
         {canStart && <VButton variant={nativeSquares ? "secondary" : "primary"} icon={<Play size={15}/>} isDisabled={startDisabled}
           onPress={()=>mutation.mutate("start")}>{nativeSquares
             ? (zh ? "负责人单独实验" : "Lead-only experiment")

@@ -1,4 +1,5 @@
 import { SquaresCodePanel } from "./SquaresCodePanel";
+import { SquaresEvolutionMemory } from "./SquaresEvolutionPanel";
 import { SquaresMonitor } from "./SquaresMonitor";
 import type { Competition, CouncilAnswers, CouncilMetrics, CouncilResult, CouncilRound, CouncilState, NativeReceipt, ResearchState } from "../../api/kaggle";
 import { VMetricChip, VPanel, VStatusChip } from "../../components/vui";
@@ -33,6 +34,12 @@ export function squaresCodeBudget(zh: boolean) {
   return text(zh,
     "五角色编写、调试和优化 Python 算法。在本地隔离环境求解，最多 3 轮、20 次模型调用、6 次求解，零提交。",
     "Five roles write, debug and improve Python algorithms. Solves run in local isolation. Up to 3 rounds, 20 model calls and 6 solves, with zero submissions.");
+}
+
+export function squaresEvolutionBudget(zh: boolean) {
+  return text(zh,
+    "算法进化最多 3 轮、20 次模型调用，每轮至多 3 路，每路 30 秒，零提交。A、B 均过审时并行实测，同时占用两个求解名额。只有一支过审时仅测试该支。候选实测结束后，再跑固定 portfolio 对照。A、B 按复算分取优，同分按负责人偏好裁决。",
+    "Up to 3 rounds and 20 model calls, with up to 3 trials per round, 30 seconds per trial and zero submissions. If both candidates pass review, they run in parallel using both solver slots. If only one passes, only that candidate runs. The fixed portfolio control runs after candidate testing. The candidate with the lower verified score wins, with the lead preference breaking ties.");
 }
 
 function NativeUsage({ decision, receipts, zh }: {
@@ -74,7 +81,7 @@ function Metrics({ metrics, title, zh }: { metrics: CouncilMetrics; title: strin
   </div>;
 }
 
-function RoleAnswers({ answers, zh }: { answers: CouncilAnswers; zh: boolean }) {
+function RoleAnswers({ answers, evolution, zh }: { answers: CouncilAnswers; evolution: boolean; zh: boolean }) {
   const { critic, reviewer, lead } = answers;
   return <div className={styles.answers}>
     {(["method", "engineer"] as const).map((role, index) => {
@@ -99,7 +106,8 @@ function RoleAnswers({ answers, zh }: { answers: CouncilAnswers; zh: boolean }) 
       <p>{text(zh, "检验", "Test")} · {reviewer.test}</p>
     </div>}
     {lead && <div className={styles.answer}>
-      <strong>{label(zh, "lead")} · {lead.choice === "stop" ? text(zh, "停止", "Stops") : text(zh, "选择", "Selects") + " " + lead.choice}</strong>
+      <strong>{label(zh, "lead")} · {lead.choice === "stop" ? text(zh, "停止", "Stops")
+        : (evolution ? text(zh, "偏好", "Prefers") : text(zh, "选择", "Selects")) + " " + lead.choice}</strong>
       <p>{lead.reason}</p>
       <p>{text(zh, "若改善", "If improved")} · {lead.nextIfWin}</p>
       <p>{text(zh, "若未改善", "Otherwise")} · {lead.nextIfLoss}</p>
@@ -133,8 +141,8 @@ function Result({ result, route, title, pending, zh }: {
   </div>;
 }
 
-function Round({ round, phase, status, current, zh }: {
-  round: CouncilRound; phase: string; status: ResearchState["status"]; current: boolean; zh: boolean;
+function Round({ round, phase, status, current, evolution, zh }: {
+  round: CouncilRound; phase: string; status: ResearchState["status"]; current: boolean; evolution: boolean; zh: boolean;
 }) {
   const pending = (step: string) => {
     if (!current || phase === "done" || status === "completed" || status === "stopped") {
@@ -154,7 +162,7 @@ function Round({ round, phase, status, current, zh }: {
     </div>
     {Object.keys(round.answers).length > 0 && <details open={current && status === "running"}>
       <summary className={styles.summary}>{text(zh, "假设、反例与决策", "Hypotheses, counterexamples and decision")}</summary>
-      <RoleAnswers answers={round.answers} zh={zh} />
+      <RoleAnswers answers={round.answers} evolution={evolution} zh={zh} />
     </details>}
     <div className={styles.pair}>
       <Result result={round.adaptive} route={round.route} title={label(zh, "adaptive")} pending={pending("adaptive")} zh={zh} />
@@ -169,7 +177,8 @@ export function SquaresCouncilPanel({ item, runId, baseline, council, status, de
   decision?: NativeReceipt | null; receipts?: NativeReceipt[]; zh: boolean;
 }) {
   const codeMode = council.mode === "code";
-  const title = codeMode
+  const evolution = council.evolution === true;
+  const title = evolution ? text(zh, "算法进化", "Algorithm evolution") : codeMode
     ? text(zh, "AI 编写算法", "AI algorithm development")
     : text(zh, "团队实验", "Team experiment");
   return <VPanel ariaLabel={title} className={styles.panel}>
@@ -181,17 +190,19 @@ export function SquaresCouncilPanel({ item, runId, baseline, council, status, de
     </div>
     {runId && <SquaresMonitor item={item} runId={runId} baseline={baseline} status={status} council={council}
       decision={decision} receipts={receipts} zh={zh}/>}
-    {codeMode && <SquaresCodePanel rounds={council.rounds} roleLabel={role => label(zh, role)} zh={zh} />}
+    {codeMode && !evolution && <SquaresCodePanel rounds={council.rounds} roleLabel={role => label(zh, role)} zh={zh} />}
+    {evolution && <SquaresEvolutionMemory entries={council.library ?? []} runId={runId} zh={zh} />}
     <details>
       <summary className={styles.summary}>{zh ? "团队用量、假设与复核记录" : "Usage, hypotheses and reviews"}</summary>
       <div className={styles.stack}>
         <NativeUsage decision={decision} receipts={receipts} zh={zh} />
         <div className={styles.comparison} aria-label={text(zh, "配对策略比较", "Paired strategy comparison")}>
-          <Metrics metrics={council.metrics.adaptive} title={label(zh, "adaptive")} zh={zh} />
+          <Metrics metrics={council.metrics.adaptive} title={evolution ? text(zh, "团队候选汇总", "Team candidate totals") : label(zh, "adaptive")} zh={zh} />
           <Metrics metrics={council.metrics.fixed} title={label(zh, "fixed")} zh={zh} />
         </div>
         {[...council.rounds].reverse().map((round, index) =>
-          <Round key={round.round} round={round} current={index === 0 && !(round.adaptive && round.fixed)} phase={council.phase} status={status} zh={zh} />
+          <Round key={round.round} round={round} current={index === 0 && !(round.adaptive && round.fixed)} phase={council.phase} status={status}
+            evolution={evolution} zh={zh} />
         )}
       </div>
     </details>

@@ -10,7 +10,6 @@ export function SquaresCodePanel({ rounds, roleLabel, zh }: {
 }) {
   const [selected, select] = useState<number>();
   const round = rounds.find(entry => entry.round === selected) ?? rounds.at(-1);
-  const diagnostics = round?.diagnostics ?? [];
   const title = zh ? "代码迭代与调试" : "Code iterations and debugging";
 
   return <section aria-label={title} className={styles.panel}>
@@ -29,7 +28,16 @@ export function SquaresCodePanel({ rounds, roleLabel, zh }: {
         </VButton>
       </div>}
     </div>
-    {round ? <div key={round.round} className={styles.stack}>
+    {round ? <SquaresRoundCode key={round.round} round={round} roleLabel={roleLabel} zh={zh} />
+      : <p className={styles.note}>{zh ? "等待首轮代码" : "Waiting for the first code iteration"}</p>}
+  </section>;
+}
+
+export function SquaresRoundCode({ round, roleLabel, zh }: {
+  round: CouncilRound; roleLabel: (role: string) => string; zh: boolean;
+}) {
+  const diagnostics = round.diagnostics ?? [];
+  return <div className={styles.stack}>
       <div className={styles.programs}>
         {programRoles.map((role, index) => {
           const program = round.programs?.[role];
@@ -63,6 +71,5 @@ export function SquaresCodePanel({ rounds, roleLabel, zh }: {
           </li>)}
         </ul>
       </details>}
-    </div> : <p className={styles.note}>{zh ? "等待首轮代码" : "Waiting for the first code iteration"}</p>}
-  </section>;
+  </div>;
 }

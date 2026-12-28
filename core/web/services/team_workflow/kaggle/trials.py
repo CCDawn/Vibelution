@@ -32,10 +32,16 @@ def package(folder: Path, solver: str) -> str:
 
 def trial_key(state, trial):
     suffix = "-fixed" if trial.get("arm") == "fixed" else ""
+    if trial.get("choice"):
+        suffix = "-" + trial["choice"]
     return f"{state['runId']}-{trial['round']}{suffix}"
 
 
 def dispatch(q, folder, state):
+    return q.dispatch(*stage(q, folder, state))
+
+
+def stage(q, folder, state):
     trial = state["pending"]
     code = (folder / "programs" / (trial["codeSha256"] + ".txt")).read_bytes()
     if results.digest(code) != trial["codeSha256"]:
@@ -94,7 +100,7 @@ def dispatch(q, folder, state):
     ledger.start_round(
         **scope, actor=EXECUTOR, idempotency_key=key + "-start", expected_revision=2
     )
-    return q.dispatch(exp, code)
+    return exp, code
 
 
 def report(q, best):

@@ -6,7 +6,7 @@ export type Competition = CompetitionScope & {
   snapshot: { slug: string; url: string; deadline?: string | null; numAllowedNow?: number | null; userHasEntered?: boolean | null; observedAt?: string };
   latest: { score: number; accepted: number; missing: number } | null;
 };
-export type ResearchAction = "start" | "start_team" | "start_code" | "pause" | "resume" | "stop";
+export type ResearchAction = "start" | "start_team" | "start_code" | "start_evolution" | "pause" | "resume" | "stop";
 export type NativeReceipt = {
   taskId: string; agentId: string; sessionId: string; turnId: string; modelId: string;
   round: number; status: string; role?: keyof CouncilAnswers;
@@ -47,6 +47,22 @@ type CouncilProgram = {
   targets: number[];
   parent?: string;
 };
+export type CouncilChoice = "A" | "B";
+export type CouncilCandidate = Partial<CouncilResult> & {
+  status: "queued" | "running" | "verified" | "failed" | "rejected";
+  diagnostic?: string | null;
+  changed?: number[];
+};
+export type CouncilLibraryEntry = CouncilProgram & {
+  runId: string;
+  round: number;
+  choice: CouncilChoice;
+  route: string;
+  score: number | null;
+  outcome: string;
+  diagnostic: string | null;
+  delta: number | null;
+};
 export type CouncilRound = {
   round: number;
   answers: CouncilAnswers;
@@ -57,6 +73,9 @@ export type CouncilRound = {
   lesson?: string;
   adaptive?: CouncilResult;
   fixed?: CouncilResult;
+  candidates?: Partial<Record<CouncilChoice, CouncilCandidate>>;
+  winner?: CouncilChoice;
+  strategy?: { method: string; engineer: string };
 };
 export type CouncilMetrics = {
   trials: number;
@@ -69,6 +88,8 @@ export type CouncilMetrics = {
 };
 export type CouncilState = {
   mode?: "code";
+  evolution?: true;
+  library?: CouncilLibraryEntry[];
   startScore?: number;
   phase: string;
   rounds: CouncilRound[];
