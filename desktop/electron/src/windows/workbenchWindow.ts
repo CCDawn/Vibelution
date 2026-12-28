@@ -25,7 +25,7 @@ export function createWorkbenchWindow(
     width: 1440,
     height: 960,
     show: false,
-    title: options?.title?.trim() || instanceWindowTitle("workbench"),
+    title: options?.title?.trim() || instanceWindowTitle("workbench", undefined, paths.workspaceRoot),
     icon: resolveWorkspaceIconPath(paths),
     backgroundColor: "#f7fafc",
     titleBarStyle: "hidden",

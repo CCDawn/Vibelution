@@ -49,7 +49,7 @@ function stubLauncherIpcBridge(invoke: (payload: unknown) => Promise<LauncherIpc
 describe("launcher api helpers", () => {
   it("reads only the current checkout identity for a workbench title", async () => {
     vi.stubGlobal("window", { location: { origin: "http://127.0.0.1:8000", href: "http://127.0.0.1:8000/chat" } });
-    const identity = { schemaVersion: 1, currentId: "main", currentShortName: "main", currentWorkbenchTitle: "Vibelution 工作台 · main", currentLauncherTitle: "Vibelution 启动管理" };
+    const identity = { schemaVersion: 1, currentId: "main", currentShortName: "main", currentWorkbenchTitle: "Vibelution 工作台", currentLauncherTitle: "Vibelution 启动管理" };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ header: "X-Vibelution-Control-Token", controlToken: "test-token" }) })
       .mockResolvedValueOnce({ ok: true, json: async () => identity });

@@ -849,6 +849,21 @@ describe("Electron window provider state", () => {
     expect(provider.snapshot().workbench.open).toBe(true);
   });
 
+  it("does not pin legacy branch labels over the renderer's environment title", async () => {
+    const isolated = new FakeWindow(99, "", 9999);
+    const provider = new ElectronWindowProvider(desktopPaths, "http://127.0.0.1:8765/launcher", "http://127.0.0.1:8002", {
+      createLauncherWindow: (url) => new FakeWindow(7, url, 7070),
+      createWorkbenchWindow: () => isolated
+    });
+    await provider.openOrFocusInstanceWorkbench({
+      instanceId: "worktree:release", url: "http://127.0.0.1:8004/",
+      title: "Vibelution 测试工作台 · vibe-4905058f4"
+    });
+    isolated.setTitle("Vibelution 工作台");
+    isolated.emit("page-title-updated", { preventDefault: () => { throw new Error("unexpected title lock"); } });
+    expect(isolated.title).toBe("Vibelution 工作台");
+  });
+
   it("keeps presenting an isolated instance window by default and when present is true", async () => {
     const isolated = new FakeWindow(99, "", 9999);
     const provider = new ElectronWindowProvider(desktopPaths, "http://127.0.0.1:8765/launcher", "http://127.0.0.1:8002", {

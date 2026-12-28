@@ -6,7 +6,9 @@ Main stays ``main``. Other checkouts keep the full Git branch as
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
+from pathlib import PurePosixPath
 from typing import Any
 
 MAIN_SHORT_NAME = "main"
@@ -14,12 +16,20 @@ BRANCH_NAME_PREFIX = "branch+"
 RETIRED_NAME_PREFIX = "retired+"
 
 
-def workbench_window_title(short_name: str) -> str:
+def workbench_window_title(short_name: str, *, path: str = "", branch: str = "", head: str = "") -> str:
+    """Display the environment without repurposing branch names or instance IDs."""
     name = _clean_short_name(short_name) or MAIN_SHORT_NAME
+    root = PurePosixPath(path.replace("\\", "/"))
     if name == MAIN_SHORT_NAME:
-        return "Vibelution 工作台 · main"
-    label = name.removeprefix(BRANCH_NAME_PREFIX).removeprefix(RETIRED_NAME_PREFIX)
-    return f"Vibelution 测试工作台 · {label}"
+        return "Vibelution 开发工作台" if root.name.casefold() == "vibelution-dev" else "Vibelution 工作台"
+
+    # The server pins a detached checkout under releases/vibe-<commit>.
+    # Detached task checkouts and branches named like a release stay test windows.
+    if branch == "detached" and root.parent.name == "releases" and name.startswith(BRANCH_NAME_PREFIX):
+        release = re.fullmatch(r"vibe-([0-9a-f]{7,12})", root.name)
+        if release and head.startswith(release[1]):
+            return "Vibelution 工作台"
+    return "Vibelution 测试工作台"
 
 
 def launcher_window_title(short_name: str) -> str:
@@ -64,7 +74,9 @@ def assign_instance_display_names(items: Iterable[dict[str, Any]]) -> None:
             suffix += 1
         used.add(name)
         item["shortName"] = name
-        item["workbenchTitle"] = workbench_window_title(name)
+        item["workbenchTitle"] = workbench_window_title(
+            name, path=path, branch=str(item.get("branch") or ""), head=str(item.get("head") or ""),
+        )
         item["launcherTitle"] = launcher_window_title(name)
 
 

@@ -101,7 +101,7 @@ def test_current_instance_identity_does_not_read_launcher_inventory(monkeypatch,
     payload = {
         "schemaVersion": 1, "currentId": "worktree:one",
         "currentShortName": "branch+codex/one",
-        "currentWorkbenchTitle": "Vibelution 测试工作台 · codex/one",
+        "currentWorkbenchTitle": "Vibelution 测试工作台",
         "currentLauncherTitle": "Vibelution 启动管理",
     }
     monkeypatch.setattr(launcher_routes.launcher_service, "PROJECT_ROOT", tmp_path)
