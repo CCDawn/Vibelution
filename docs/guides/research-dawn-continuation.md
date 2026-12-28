@@ -162,7 +162,7 @@ Dawn 调度器识别已回收的冻结评测和审核退回的草案。无执行
 
 ## CTM 训练回执与独立助理
 
-对 `dawn-ctm-autonomy`，先按原流程核对账本、发布包、父轮、签发修订号和独立验收。随后检查同一批目录的 `kb-receipt.json`、`evidence_receipt.json`、`signoff.json`、`acceptance.json` 和两份独立结果评审。校验消息摘要、实验编号、未晋级标志、实际测量和文件内容。任一不符即停止。旧训练与冻结评测的流程不变。已签收的材料只供立项，不能据此启动实验。
+对 `dawn-ctm-autonomy`，先按原流程核对账本、发布包、父轮、签发修订号和独立验收。随后检查同一批目录的 `kb-receipt.json`、`evidence_receipt.json`、`signoff.json`、`acceptance.json` 和两份独立结果评审。校验消息摘要、实验编号、未晋级标志、实际测量和文件内容。签收清单中位于 `pkg/` 的文件只允许 `research_dawn_astra.py`、`research_dawn_search.py` 和 `research_dawn_return.py`，逐个核对真实路径与内容摘要。任一不符即停止。旧训练与冻结评测的流程不变。已签收的材料只供立项，不能据此启动实验。
 
 在 msa2 上，受管调度器可以调用 `scripts.research_dawn_astra.counsel(state, facts, choices)`。科研负责人和 Launcher 助理各发起一次独立的只读 Codex CLI 临时会话，共享相同的受限证据、操作者指导和候选列表，不读取对方意见。两边固定使用 gpt-6.3-astra 和官方 CLI 本地登录。不得向会话传入访问密钥或直接执行答复内的命令。调用失败、输出不完整或任何一方否决时停止。科研负责人选题，Launcher 助理可以否决。两方一致许可也不能替代原生双审、资源检查和主控的原子认领。
 

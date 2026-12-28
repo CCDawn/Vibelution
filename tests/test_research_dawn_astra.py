@@ -70,7 +70,7 @@ def test_decisions_are_read_only_and_separate(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("issue", [
     "clean", "review", "same", "file", "kb", "promote", "forged",
-    "signed_code", "other_code", "changed_code", "nested_code",
+    "signed_code", "return_code", "altered_return_code", "other_code", "changed_code", "nested_code",
 ])
 def test_signed_ctm_handoff(tmp_path, issue):
     def put(name, **info):
@@ -98,6 +98,11 @@ def test_signed_ctm_handoff(tmp_path, issue):
         for mod in ("astra", "search"):
             key = f"pkg/research_dawn_{mod}.py"
             pins[key] = put(key, version=1)
+        if issue in ("return_code", "altered_return_code"):
+            name = "pkg/research_dawn_return.py"
+            pins[name] = put(name, version=1)
+            if issue == "altered_return_code":
+                put(name, version=2)
         if issue == "changed_code":
             put(key, version=2)
         if issue == "other_code":
@@ -112,7 +117,7 @@ def test_signed_ctm_handoff(tmp_path, issue):
     if issue == "file":
         put("stats.json", events=7)
     args = tmp_path, hashes, exp, dict(roundId="r", knowledgeId="k")
-    if issue in ("clean", "signed_code"):
+    if issue in ("clean", "signed_code", "return_code"):
         assert astra.verified_ctm(*args) == "ok"
     else:
         with pytest.raises(ValueError):
