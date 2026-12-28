@@ -42,8 +42,12 @@ def test_decisions_are_read_only_and_separate(tmp_path, monkeypatch):
         assert args[args.index("-m")+1] == "gpt-6.3-astra"
         assert args[args.index("--sandbox")+1] == "read-only"
         assert "OPENAI_API_KEY" not in kw["env"]
+        assert 'model_reasoning_effort="high"' in args
+        disabled = {args[i+1] for i,x in enumerate(args) if x=="--disable"}
+        assert {"memories","apps","plugins","multi_agent","shell_tool"} <= disabled
+        assert "skip_host_skill_discovery" in args
         issuer = "manager" if "常驻科研负责人" in kw["input"].decode() else "launcher"
-        calls.append((issuer, kw["cwd"]))
+        calls.append((issuer, kw["cwd"], kw["input"].decode().split("本次身份为")[0]))
         answer = json.dumps(dict(choice="a", decision="run", reason=issuer))
         items = [dict(type="thread.started", thread_id=issuer),
                  dict(type="item.completed", item=dict(type="agent_message", text=answer)),
@@ -55,6 +59,8 @@ def test_decisions_are_read_only_and_separate(tmp_path, monkeypatch):
     votes = astra.counsel(state, {"result": "x"}, ["a"])
     assert astra.route(*votes, state) == "run"
     assert len(set(x[1] for x in calls)) == 2
+    assert len(set(x[2] for x in calls)) == 1
+    assert '"result":"x"' in calls[0][2]
     with pytest.raises(ValueError):
         astra.counsel(dict(state, mode="manual"), {}, ["a"])
     assert len(calls) == 2
