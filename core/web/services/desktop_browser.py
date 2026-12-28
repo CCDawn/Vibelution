@@ -10,6 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .personal_assistant_computer_driver import ComputerBlocked
 
 
+class UnresolvedControl(ComputerBlocked):
+    """A complete document was read, but no unique label could be used."""
+
+
 class BrowserStep(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["set_value", "click", "scroll"]
@@ -33,12 +37,15 @@ class BrowserStep(BaseModel):
 
 def parse_batch(steps):
     parsed = [BrowserStep.model_validate(item) for item in steps]
-    if not 1 <= len(parsed) <= 6 or any(
-        step.action != "set_value" for step in parsed[:-1]
-    ):
+    if not 1 <= len(parsed) <= 6:
         raise ValueError("batch")
-    if len(parsed) > 1 and parsed[-1].action == "scroll":
-        raise ValueError("scroll")
+    controls = parsed
+    if parsed[-1].action == "scroll":
+        controls = parsed[:-1]
+        if controls and controls[-1].action != "click":
+            raise ValueError("scroll")
+    if any(step.action != "set_value" for step in controls[:-1]):
+        raise ValueError("batch")
     return parsed
 
 
@@ -66,7 +73,7 @@ def _targets(snapshot, steps):
             in (row["label"].strip().casefold(), row["name"].strip().casefold())
         ]
         if len(matches) != 1:
-            raise ComputerBlocked(
+            raise UnresolvedControl(
                 "控件未找到或名称重复。请用 browser 读取当前页，按完整分组标签定位。",
                 "Missing or ambiguous control. Inspect with browser and use the full grouped label.",
             )
@@ -121,9 +128,10 @@ def _read_scroll(connection, window, before, direction, guard):
     return after, _scrolled(before, after, direction)
 
 
-def _read_click(connection, window, before, guard):
+def _read_click(connection, window, before, guard, *, follow_scroll):
     # Never re-click. A changed title cannot safely be followed under an old window match.
-    deadline = time.monotonic() + 2.5
+    deadline = time.monotonic() + (4.0 if follow_scroll else 2.5)
+    landing = None
     while True:
         guard()
         try:
@@ -132,8 +140,15 @@ def _read_click(connection, window, before, guard):
         except ComputerBlocked:
             return None, False
         guard()
+        if follow_scroll and (not before.get("origin") or before["origin"] != after.get("origin")):
+            return None, False
         if after["document"] != before["document"] and after["elements"]:
-            return after, True
+            if not follow_scroll or landing == after["fingerprint"]:
+                return after, True
+            # Do not dispatch during a redirect or while the page is still drawing.
+            landing = after["fingerprint"]
+        else:
+            landing = None
         if time.monotonic() >= deadline:
             return after, False
         time.sleep(0.12)
@@ -143,12 +158,13 @@ def run_browser(connection, window, before, steps, guard, progress):
     """Resolve all selectors once, then revalidate target IDs and read back each write."""
     check_document(before)
     batch = parse_batch(steps)
-    scroll = batch[0].action == "scroll"
-    original = [] if scroll else _targets(before, batch)
+    controls = batch[:-1] if batch[-1].action == "scroll" else batch
+    original = _targets(before, controls) if controls else []
     written = {}
     for index, step in enumerate(batch):
+        scroll = step.action == "scroll"
         if not scroll:
-            row = original[index] if not index else _targets(before, batch)[index]
+            row = original[index] if not index else _targets(before, controls)[index]
             if (
                 row["control_id"] != original[index]["control_id"]
                 or row["label"] != original[index]["label"]
@@ -166,7 +182,14 @@ def run_browser(connection, window, before, steps, guard, progress):
         progress.update(dispatching=False, executed=index + 1)
         guard()
         if step.action == "click":
-            return _read_click(connection, window, before, guard)
+            follow_scroll = index + 1 < len(batch)
+            after, verified = _read_click(connection, window, before, guard, follow_scroll=follow_scroll)
+            if not follow_scroll or not verified:
+                return after, verified
+            # The next step can only be the explicitly approved wheel action.
+            # The driver checks this exact landing fingerprint again at dispatch.
+            before = after
+            continue
         if scroll:
             return _read_scroll(connection, window, before, step.text, guard)
         after = connection.snapshot(window)
