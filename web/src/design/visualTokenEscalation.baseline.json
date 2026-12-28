@@ -1,7 +1,7 @@
 {
   "comment": "Baseline for visualTokenEscalationContract.test.ts. Ratchet: counts may only shrink. Regenerate with: npm run tokens:baseline-update (web/).",
-  "updatedAt": "2026-11-06",
-  "scannedFileCount": 1896,
+  "updatedAt": "2026-12-28",
+  "scannedFileCount": 1929,
   "exemptFiles": [
     "routes/chat/CliAgentRunTerminalPanel.tsx",
     "routes/teams/challenge-cup/questionArchiveExport.ts"
@@ -51,7 +51,7 @@
       }
     },
     "arbitraryTextSize": {
-      "total": 54,
+      "total": 53,
       "files": {
         "app/AppShell.styles.ts": 1,
         "components/conversation/ConversationFileReferenceChips.styles.ts": 1,
@@ -62,7 +62,7 @@
         "routes/AgentPersonaProfilePanel.styles.ts": 1,
         "routes/AgentRuntimePolicyPanel.styles.ts": 1,
         "routes/AgentTaskProfilePanel.styles.ts": 1,
-        "routes/chat/ChatSessionBrowser.styles.ts": 6,
+        "routes/chat/ChatSessionBrowser.styles.ts": 5,
         "routes/desktopPet/assistantTasks/LauncherAssistantTaskDetail.styles.ts": 5,
         "routes/desktopPet/assistantTasks/LauncherAssistantTaskSidebar.styles.ts": 3,
         "routes/desktopPet/LauncherAssistantQuestionCard.styles.ts": 1,

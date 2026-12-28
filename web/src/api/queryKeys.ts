@@ -234,7 +234,6 @@ export const queryKeys = {
   evolutionWorktreeRun: (runId: string) => ["evolution", "worktree-runs", runId] as const,
   evolutionWorktreeActiveRun: () => ["evolution", "worktree-runs", "active"] as const,
   evolutionSelfWorkspaceSnapshot: () => ["evolution", "self", "workspace-snapshot"] as const,
-  evolutionSelfObservationRun: (runId: string) => ["evolution", "self", "observation-runs", runId] as const,
   evolutionChatReview: () => ["evolution", "chat-review"] as const,
   chatReviewModelCurationStats: () => ["chat-review", "model-curation-stats"] as const,
   evolutionChatReviewCandidate: (candidateId: string) => ["evolution", "chat-review", candidateId] as const,

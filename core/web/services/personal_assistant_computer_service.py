@@ -630,16 +630,37 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
                     _require(check)
                     with_image = True
             if browser and steps:
-                after, verified = desktop_browser.run_browser(
-                    connection, window_record, before, steps, lambda: _require(check), progress)
+                try:
+                    after, verified = desktop_browser.run_browser(
+                        connection, window_record, before, steps, lambda: _require(check), progress)
+                except desktop_browser.UnresolvedControl:
+                    # Only the initial all-targets check can reuse this read. A partial
+                    # write invalidates it, even when no click has been dispatched.
+                    if progress["executed"] or progress["dispatching"]:
+                        raise
+                    with _lock:
+                        _require(check)
+                        result = _observe(owner, before, window_record, access)
+                        _status, _message = "ready", ("未定位到唯一控件。", "No unique control.")
+                    _event(action, "blocked", scope=scope)
+                    return {**result, "ok": False, "status": "blocked", **progress,
+                            "modality": "chromium_document", "verified": False, "needsObservation": False,
+                            "message": _text("未执行。控件缺失或重名，请从本次读回选择完整标签，无需重复观察。",
+                                             "Nothing sent. Missing or ambiguous control. Use the full grouped label from this readback.")}
                 with _lock:
                     _require(check)
                     result = _observe(owner, after, window_record, access) if after is not None else {"ok": True}
                     _status, _message = "ready", ("网页操作已结束。", "Browser actions finished.")
-                result.update(modality="chromium_document", executed=progress["executed"], verified=verified,
-                              status="completed" if verified else "unverified", needsObservation=not verified,
-                              message=_text("请根据读回内容核对业务结果，勿重复操作。",
-                                            "Check the page readback for the business result. Do not repeat the action."))
+                if verified:
+                    message = _text("各步已核验，以下是操作后的控件。根据读回值或标题回答，信息充分时无需再次观察。",
+                                    "Steps verified. Answer from the returned values or headings when sufficient. No extra observation needed.")
+                else:
+                    message = _text("仅确认已发送的步数，未核实全部效果。勿重复执行；缺少证据时只读核对。",
+                                    "Only dispatched steps are counted. Never replay. Inspect only if evidence is missing.")
+                # Keep the receipt ahead of the (possibly truncated) untrusted page content.
+                result = {"modality": "chromium_document", "executed": progress["executed"],
+                          "verified": verified, "needsObservation": not verified, "message": message, **result}
+                result["status"] = "completed" if verified else "unverified"
             elif (action == "observe" or browser) and not with_image:
                 with _lock:
                     _require(check)
@@ -696,6 +717,9 @@ def execute(owner, *, action="observe", observation_id="", element_id="", text="
         return {"ok": False, "status": "cancelled", **progress, "needsObservation": True, "message": _text("电脑操作已停止，未自动重试。", "Computer control has stopped. No automatic retry was attempted.")}
     except (ValueError, OSError, IndexError, KeyError, TypeError, TimeoutError, CuaDriverError) as exc:
         message = exc.message_pair if isinstance(exc, adapter.ComputerBlocked) else ("电脑操作未确认完成，已停止；请重新观察，勿盲目重试。", "Computer control could not be confirmed complete and has stopped. Observe again before retrying.")
+        if action == "browser" and progress["dispatching"]:
+            message = ("网页操作中断，可能已部分送达。请停止本轮操作并报告，等用户核对焦点、遮挡和页面内容。不要重试。",
+                       "Browser action interrupted, possibly partially delivered. Stop this turn and report. Ask the user to check focus, obstructions and page contents. Do not retry.")
         with _lock:
             if _status in {"working", "waiting_confirmation"}:
                 _invalidate("paused", message)

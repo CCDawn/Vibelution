@@ -1278,6 +1278,15 @@ export type LauncherProjectBundleState = {
 };
 
 export type LauncherStatus = {
+  /** Serving facts only. Older launchers may omit them and resolution can fail. */
+  frontend?: {
+    source: string;
+    fallbackReason: string;
+    release?: string;
+    dist?: string;
+    publishedAt?: number | null;
+    legacyDistUsed?: boolean;
+  };
   launcher: {
     mode: string;
     phase: string;

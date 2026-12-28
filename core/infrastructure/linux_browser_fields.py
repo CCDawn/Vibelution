@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from urllib.parse import urlsplit
 
 
 def _walk(root, *, documents=False):
@@ -93,6 +94,12 @@ def web_snapshot(window, root, atspi):
         raise ValueError
     doc = docs[0]
     uri = _uri(doc)
+    # The parent may compare origins for an approved post-navigation scroll.
+    # Do not send an address, credentials or query string up the pipe.
+    parts = urlsplit(uri)
+    origin = None
+    if parts.hostname and parts.username is None:
+        origin = hashlib.sha256(f"{parts.scheme}://{parts.netloc}".encode()).hexdigest()
     controls = {}
     rows = []
     viewport = doc.get_extents(atspi.CoordType.SCREEN)
@@ -158,6 +165,7 @@ def web_snapshot(window, root, atspi):
         "images": [],
         "modality": "chromium_document",
         "document": document,
+        "origin": origin,
         "viewport": bounds,
         "fingerprint": hashlib.sha256(key).hexdigest(),
     }, controls
@@ -205,22 +213,25 @@ def fill(node, args, old, atspi, x11, guard):
         time.sleep(0.03)
 
     def check(prefix):
-        deadline = time.monotonic() + 0.18
+        expected = base + prefix if prefix else old
+        deadline = time.monotonic() + 0.24
         while True:
             focused()
-            if _text(node, atspi) == (base + prefix if prefix else old):
-                break
+            # Chromium delivers text, selection and caret notifications separately.
+            # Wait for them to agree before sending the next character, never resend.
+            if _text(node, atspi) == expected:
+                selections = atspi.Text.get_n_selections(node)
+                if not prefix and old and not append:
+                    if selections != 1:
+                        raise ValueError
+                    selected = atspi.Text.get_selection(node, 0)
+                    if (selected.start_offset, selected.end_offset) != (0, len(old)):
+                        raise ValueError
+                    return
+                if not selections and atspi.Text.get_caret_offset(node) == len(base + prefix):
+                    return
             if time.monotonic() >= deadline:
                 raise ValueError
             time.sleep(0.012)
-        selections = atspi.Text.get_n_selections(node)
-        if not prefix and old and not append:
-            if selections != 1:
-                raise ValueError
-            selected = atspi.Text.get_selection(node, 0)
-            if (selected.start_offset, selected.end_offset) != (0, len(old)):
-                raise ValueError
-        elif selections or atspi.Text.get_caret_offset(node) != len(base + prefix):
-            raise ValueError
 
     send_text(text, check, lambda ch: x11.key(args["xid"], keys[ch]))

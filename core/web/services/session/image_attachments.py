@@ -431,7 +431,7 @@ def _has_recent_image_attachment_reference(message: str) -> bool:
     # A desktop observation option is not a reference to a chat upload.
     # Keep explicit references above and any other image words in the message.
     if "desktop_control_tool" in normalized:
-        normalized = re.sub(r"不带截图|\bscreenshot\s*=\s*(?:true|false)\b", "", normalized)
+        normalized = re.sub(r"不(?:带|要|需)?截图|\bscreenshot\s*=\s*(?:true|false)\b", "", normalized)
     has_reference = s._contains_any_attachment_reference_pattern(normalized, s._RECENT_IMAGE_REFERENCE_WORDS)
     has_image_target = s._contains_any_attachment_reference_pattern(normalized, s._RECENT_IMAGE_TARGET_WORDS)
     return has_reference and has_image_target

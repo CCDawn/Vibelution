@@ -1,6 +1,6 @@
 import { isValidElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { type RouteObject } from "react-router-dom";
+import { Navigate, type RouteObject } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const createBrowserRouterMock = vi.hoisted(() => vi.fn((routes: RouteObject[]) => ({ routes })));
@@ -116,6 +116,7 @@ describe("router route contracts", () => {
 
   it("redirects retired evolution routes to ordinary chat or existing history", () => {
     const redirects: Record<string, string> = {
+      evolution: "/chat",
       "supervised-evolution": "/chat",
       "self-evolution": "/chat",
       "supervised-evolution/runs": "/evolution/workspace",
@@ -123,7 +124,7 @@ describe("router route contracts", () => {
     };
     for (const [path, to] of Object.entries(redirects)) {
       const route = findWorkbenchRoute(path);
-      expect(isValidElement(route.element)).toBe(true);
+      expect(isValidElement(route.element) && route.element.type).toBe(Navigate);
       expect((route.element as ReactElement<{ to?: string; replace?: boolean }>).props).toMatchObject({ to, replace: true });
     }
   });

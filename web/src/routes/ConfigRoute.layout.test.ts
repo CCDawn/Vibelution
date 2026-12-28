@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import routeSourceRaw from "./ConfigRoute.tsx?raw";
 // Settings-align wave 3: route-local modules extracted from the ConfigRoute
 // monolith; layout contracts may live in any of them (concatenated below).
+import { CONFIG_COPY } from "./config/configCopy";
 import configCopySource from "./config/configCopy.ts?raw";
 import configEditorModelSource from "./config/configEditorModel.ts?raw";
 import configSectionEditorSource from "./config/ConfigSectionEditor.tsx?raw";
@@ -1136,7 +1137,9 @@ describe("ConfigRoute layout contract", () => {
     expect(routeSource).toContain("<ConfigSettingsSidebar");
     expect(routeSource).toContain("VSettingsFormPage");
     expect(routeSourceRaw).toContain('title={modelConnectionOnly ? modelConnectionTitle : isSectionVisible("models") ? MODEL_SETTINGS_COPY[');
-    expect(routeSourceRaw).toContain('].title : showingSettingsIndex ? (currentLanguage === "zh" ? "功能分类" : "Categories") : activePage?.title ?? copy.pageTitle}');
+    expect(CONFIG_COPY.zh.categoriesTitle).toBe("功能分类");
+    expect(CONFIG_COPY.en.categoriesTitle).toBe("Categories");
+    expect(routeSourceRaw).toContain('].title : showingSettingsIndex ? copy.categoriesTitle : activePage?.title ?? copy.pageTitle}');
     expect(routeSource).toContain("<ConfigSettingsIndex");
     expect(routeSource).not.toContain("返回设置列表");
     expect(routeSource).toContain('onShowAll={showingSettingsIndex ? undefined : () => showSettingsIndex()}');
