@@ -2,16 +2,15 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { connectKaggleWindow } from "../../api/kaggleWindow";
 import { ServerBrowser } from "./ServerBrowser";
-import { serverBrowserAction, watchSantaZip, downloadServerSanta, type ServerBrowserReport } from "../../api/kaggle";
+import { serverBrowserAction, watchSantaZip, downloadServerSanta } from "../../api/kaggle";
 
 vi.mock("../../api/kaggle", () => ({
   downloadServerSanta: vi.fn(), watchSantaZip:vi.fn(), serverBrowserAction: vi.fn(), replayBrowserSanta: vi.fn(),
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
-const probe = vi.mocked(serverBrowserAction);
-const waiting: ServerBrowserReport = {slug:"santa-2026", profile:"running", page:"competition",api:"match",entered:false};
 function button(text:string) {
   const el = [...host.querySelectorAll("button")].find(node => node.textContent?.trim() === text);
   if (!el) throw new Error("Missing " + text);
@@ -20,16 +19,17 @@ function button(text:string) {
 async function click(text:string) {
   await act(async () => button(text).click());
 }
-async function start() {
-  const input = host.querySelector<HTMLInputElement>('input[aria-label="预期 Kaggle 用户名"]')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"owner");
-    input.dispatchEvent(new Event("input",{bubbles:true}));
-  });
-  probe.mockResolvedValueOnce(waiting);
-  await click("核验本机 API");
-  await click("报名后自动下载并回放");
+async function openBrowser() {
+  vi.mocked(connectKaggleWindow).mockResolvedValueOnce({} as WebSocket);
+  await click("打开 Kaggle");
 }
+async function toolbar(label: string) {
+  const buttons = document.querySelectorAll('[role="dialog"] button');
+  const target = Array.from(buttons).find(b => b.textContent?.trim() === label);
+  if (!(target instanceof HTMLButtonElement)) throw new Error("Missing " + label);
+  await act(async () => target.click());
+}
+const replay = {source:"browser-file" as const, rows:1000, practice:200, score:4321, hashes:{}, evaluator:"fixture"};
 beforeEach(async () => {
   vi.useFakeTimers();
   vi.stubGlobal("React",React);
@@ -45,60 +45,72 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-describe("Server browser", () => {
-  it("replays a new browser download once without an SDK", async () => {
+describe("Kaggle entry", () => {
+  it("has one action and does not inspect accounts or downloads on open", async () => {
+    expect(host.querySelectorAll("button")).toHaveLength(1);
+    expect(host.querySelector("details, input, select, [role=combobox]")).toBeNull();
+    expect(host.textContent?.trim()).toBe("打开 Kaggle");
+    await openBrowser();
+    expect(serverBrowserAction).not.toHaveBeenCalled();
+    expect(watchSantaZip).not.toHaveBeenCalled();
+    expect(downloadServerSanta).not.toHaveBeenCalled();
+  });
+  it("replays a new Santa download once and displays the local score on return", async () => {
     vi.mocked(watchSantaZip).mockResolvedValueOnce({version:"old",replay:null})
-      .mockResolvedValueOnce({version:"new",replay:{source:"browser-file",rows:1000,practice:200,score:1,hashes:{},evaluator:"example"}});
-    await click("等待网页下载并回放");
-    await act(async () => vi.advanceTimersByTimeAsync(25_000).then(()=>{}));
+      .mockResolvedValueOnce({version:"new",replay});
+    await openBrowser();
+    await toolbar("下载后自动回放");
+    await toolbar("返回工作台");
+    expect(host.textContent).toContain("等待下载");
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
     expect(watchSantaZip).toHaveBeenNthCalledWith(1,null);
     expect(watchSantaZip).toHaveBeenNthCalledWith(2,"old");
     expect(watchSantaZip).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain("来源未核实");
+    expect(host.textContent).toContain("4321");
     expect(downloadServerSanta).not.toHaveBeenCalled();
   });
-  it("continues once for the same enrolled account",async () => {
-    await start();
-    probe.mockResolvedValueOnce(waiting).mockResolvedValueOnce({...waiting,entered:true});
-    await act(async () => vi.advanceTimersByTimeAsync(65_000).then(()=>{}));
-    expect(downloadServerSanta).toHaveBeenCalledExactlyOnceWith("owner");
-    expect(probe).toHaveBeenCalledTimes(3);
+  it.each(["cancel","switch"])("ignores late downloads after %s",async action => {
+    let finish!: (data: Awaited<ReturnType<typeof watchSantaZip>>) => void;
+    vi.mocked(watchSantaZip).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    await openBrowser();
+    await toolbar("下载后自动回放");
+    await toolbar("返回工作台");
+    if (action==="cancel") await click("取消");
+    else await act(async () => root.render(<ServerBrowser zh competitionUrl="https://www.kaggle.com/c/example"/>));
+    await act(async () => finish({version:"late",replay}));
+    expect(host.textContent?.trim()).toBe("打开 Kaggle");
+    await openBrowser();
+    if (action==="switch") {
+      expect(vi.mocked(connectKaggleWindow).mock.calls.at(-1)?.[0]).toBe("https://www.kaggle.com/c/example");
+      expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("下载后自动回放");
+    }
   });
-  it.each([{...waiting,api:"mismatch" as const,entered:null}, {...waiting,page:"login" as const,entered:true}])("stops if authorization changes",async report => {
-    await start();
-    probe.mockResolvedValueOnce(report);
-    await act(async () => vi.advanceTimersByTimeAsync(60_000).then(()=>{}));
-    expect(downloadServerSanta).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("等待已停止");
-    expect(button("下载并回放").disabled).toBe(true);
-  });
-  it("ignores a late response after manual cancellation", async () => {
-    await start();
-    let finish!: (value:ServerBrowserReport)=>void;
-    probe.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
-    await act(async () => vi.advanceTimersByTimeAsync(15_000).then(()=>{}));
-    await click("停止等待");
-    await act(async () => finish({...waiting,entered:true}));
-    expect(downloadServerSanta).not.toHaveBeenCalled();
-  });
-  it("drops the old grant when the competition changes", async () => {
-    await start();
-    await act(async () => root.render(<ServerBrowser zh competitionUrl="https://www.kaggle.com/c/example"/>));
-    await act(async () => vi.advanceTimersByTimeAsync(16_000).then(()=>{}));
-    expect(probe).toHaveBeenCalledTimes(1);
-    expect(host.textContent).not.toContain("下载并回放");
+  it("stops after ten minutes and allows another attempt",async () => {
+    vi.mocked(watchSantaZip).mockResolvedValue({version:"old",replay:null});
+    await openBrowser();
+    await toolbar("下载后自动回放");
+    await toolbar("返回工作台");
+    await act(async () => { await vi.advanceTimersByTimeAsync(620_000); });
+    expect(watchSantaZip).toHaveBeenCalledTimes(120);
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    await openBrowser();
+    await toolbar("下载后自动回放");
+    expect(watchSantaZip).toHaveBeenLastCalledWith(null);
+    await toolbar("停止等待下载");
+    await toolbar("返回工作台");
+    expect(host.textContent?.trim()).toBe("打开 Kaggle");
   });
 });
 
 describe("Embedded Kaggle window", () => {
   it("shows a single primary entry and mounts only after a click",async () => {
-    const {connectKaggleWindow}=await import("../../api/kaggleWindow");
     const connect=vi.mocked(connectKaggleWindow);
     const send=vi.fn();
     vi.stubGlobal("WebSocket",{OPEN:1});
     const stream={send,readyState:WebSocket.OPEN} as unknown as WebSocket;
     connect.mockResolvedValueOnce(stream);
-    expect(host.querySelector("details")?.open).toBe(false);
+    expect(host.querySelector("details")).toBeNull();
     expect(connect).not.toHaveBeenCalled();
     const previous=document.title;
     await click("打开 Kaggle");

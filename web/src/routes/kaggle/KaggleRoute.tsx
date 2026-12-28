@@ -223,9 +223,9 @@ export function KaggleRoute() {
     },
   });
   return <VDenseOpsPage ariaLabel="Kaggle" eyebrow="Kaggle" title={zh ? "自主科研" : "Autonomous research"}
+      actions={<ServerBrowser zh={zh} competitionUrl={url || campaign.data?.snapshot.url || ""}/>}
       meta={project?.name ?? (zh ? "选择科研团队" : "Select a research team")} bodyClassName={styles.body}>
     <div className={styles.content}>
-      <ServerBrowser zh={zh} competitionUrl={url || campaign.data?.snapshot.url || ""}/>
       <VPanel ariaLabel={zh ? "比赛入口" : "Competition"} className={styles.panel}>
         <div className={styles.entry}>
           <VStringSelect ariaLabel={zh ? "团队" : "Team"} value={teamId} isDisabled={open.isPending}
