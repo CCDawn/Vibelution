@@ -191,36 +191,47 @@ def _turn_usage(total, prior):
     return delta
 
 
-def _sessions(votes):
+def _sessions(votes, roles):
     ids = {}
-    for role, vote in zip(("manager", "launcher"), votes, strict=True):
+    for role, vote in zip(roles, votes, strict=True):
         sid = vote["session"]
         require(role == vote["role"] and re.fullmatch(
             r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", sid), "invalid role binding")
         ids[role] = {"role": role, "session": sid, "cumulative": vote["cumulative"]}
-    require(ids["manager"]["session"] != ids["launcher"]["session"], "shared Astra session")
+    require(len({v["session"] for v in votes}) == len(roles), "shared Astra session")
     return ids
 
 
 def counsel(state, facts, choices, *, session_dir=None):
     """Two read-only roles. Only the managed Dawn director opts into continuity."""
+    return _consult(state, facts, choices, session_dir, ("manager", "launcher"))
+
+
+def manager_advice(state, facts, choices, *, session_dir):
+    """External Codex is the independent reviewer. Never generate its vote here."""
+    return _consult(state, facts, choices, session_dir, ("manager",))[0]
+
+
+def _consult(state, facts, choices, session_dir, roles):
     require(state["mode"] == "auto" and state["active"] is None and choices, "operator hold")
     packet = dict(revision=state["revision"], guidance=state["guidance"], facts=facts)
     subject = digest(canonical([packet, choices]))
 
-    def pair(previous):
+    def request(previous):
+        if len(roles) == 1:
+            return [_advice("manager", subject, packet, choices, session_dir, previous.get("manager"))]
         with ThreadPoolExecutor(2) as pool:
             return list(pool.map(lambda role: _advice(role, subject, packet, choices,
                                                       session_dir, previous.get(role)),
-                                 ("manager", "launcher")))
+                                 roles))
 
     if session_dir is None:
-        return pair({})
+        return request({})
     from scripts.research_dawn_continuation import exclusive, publish
 
     require(state["guidance"].strip() and session_dir.resolve() == session_dir, "invalid session scope")
     session_dir.mkdir(exist_ok=True, mode=0o700)
-    ledger = session_dir / "pair.json"
+    ledger = session_dir / ("pair.json" if len(roles) == 2 else "manager.json")
     goal = digest(canonical([MODEL, state["guidance"]]))
     with exclusive(session_dir / "pair.lock"):
         previous = {}
@@ -228,14 +239,14 @@ def counsel(state, facts, choices, *, session_dir=None):
             record = read(ledger)
             require(record["revision"] <= state["revision"], "superseded Astra guidance")
             if record["goal"] == goal and record["roles"]:
-                previous = _sessions([record["roles"][k] for k in ("manager", "launcher")])
+                previous = _sessions([record["roles"][k] for k in roles], roles)
         # If one role fails, neither partially advanced thread is reused.
         marker = dict(goal=goal, revision=state["revision"], roles={})
         publish(ledger, marker, replace=True)
-        votes = pair(previous)
-        roles = _sessions(votes)
+        votes = request(previous)
+        sessions = _sessions(votes, roles)
         if max(v["usage"]["input_tokens"] for v in votes) < 32768:
-            publish(ledger, dict(marker, roles=roles), replace=True)
+            publish(ledger, dict(marker, roles=sessions), replace=True)
         return votes
 
 
@@ -273,6 +284,31 @@ def diagnostic_ready(state, plan, job, votes, *, read_grant):
                   facts=dict(design=plan, executionBoundary=job))
     subject = digest(canonical([packet, _DIAGNOSTIC]))
     return all(v.get("choice") == _DIAGNOSTIC[0] and v["subject"] == subject for v in votes)
+
+
+def manager_diagnostic(state, plan, job, *, read_grant, session_dir):
+    require(_in_idle_scope(state, job, read_grant), "diagnostic outside operator scope")
+    return manager_advice(state, dict(design=plan, executionBoundary=job), _DIAGNOSTIC,
+                          session_dir=session_dir)
+
+
+def managed_diagnostic_ready(state, plan, job, manager, *, read_grant, read_external):
+    """Read the independent owner's review separately from the model and job payloads."""
+    if not _in_idle_scope(state, job, read_grant):
+        return False
+    external = read_external()
+    packet = dict(revision=state["revision"], guidance=state["guidance"],
+                  facts=dict(design=plan, executionBoundary=job))
+    subject = digest(canonical([packet, _DIAGNOSTIC]))
+    for vote, role in ((manager, "manager"), (external, "external")):
+        if (not isinstance(vote, dict) or vote.get("role") != role or vote.get("decision") != "run"
+                or type(vote.get("revision")) is not int or vote["revision"] != state["revision"]
+                or vote.get("subject") != subject or not isinstance(vote.get("session"), str)
+                or not vote["session"].strip()):
+            return False
+    return (manager.get("model") == MODEL and manager.get("choice") == _DIAGNOSTIC[0]
+            and manager["session"] != external["session"]
+            and isinstance(external.get("reason"), str) and bool(external["reason"].strip()))
 
 
 def counsel_with_search(

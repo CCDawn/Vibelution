@@ -358,3 +358,45 @@ def test_idle_diagnostic_keeps_resource_scope_out_of_scientific_votes(monkeypatc
     scope["checkpoint"] = "d" * 64
     assert not ready()
     assert not astra.diagnostic_ready(state, plan, scope, votes, read_grant=read_grant)
+
+
+def test_externally_reviewed_diagnostic_has_one_model_and_two_independent_decisions(tmp_path, monkeypatch):
+    state = dict(mode="auto", active=None, revision=9, guidance="continuous state")
+    job = dict(host="209", idleOnly=True, training=False, rental=False, writeback=False,
+               promote=False, revision=9, checkpoint="a" * 64, programs={"1": "b" * 64})
+    plan = {"design": "same state"}
+    calls = []
+
+    def advice(role, subject, packet, choices, home, prior):
+        calls.append((role, prior is not None))
+        assert "external" not in packet["facts"]
+        return dict(role=role, model=astra.MODEL, subject=subject, revision=9,
+                    session="00000000-0000-0000-0000-000000000003",
+                    decision="run", choice=choices[0], cumulative={}, usage={"input_tokens": 100})
+
+    monkeypatch.setattr(astra, "_advice", advice)
+    with pytest.raises(ValueError):
+        astra.manager_diagnostic(state, plan, job, read_grant=lambda: None, session_dir=tmp_path)
+    for _ in range(2):
+        vote = astra.manager_diagnostic(state, plan, job, read_grant=lambda: job, session_dir=tmp_path)
+    assert calls == [("manager", False), ("manager", True)]
+    assert not (tmp_path / "pair.json").exists()
+    external = dict(subject=vote["subject"], revision=9, role="external", decision="run",
+                    reason="Full read-only comparison", session="external-review-1")
+
+    def ready(peer=external, current=state, manager=vote, data=plan, grant=job):
+        return astra.managed_diagnostic_ready(current, data, job, manager, read_grant=lambda: grant,
+                                              read_external=lambda: peer)
+
+    assert ready()
+    for change in [dict(role="launcher"), dict(decision="hold"), dict(subject="old"),
+                   dict(session=vote["session"]), dict(reason=""), dict(revision=8)]:
+        assert not ready(dict(external, **change))
+    assert not ready(None)
+    assert not ready(manager=dict(vote, decision="hold"))
+    assert not ready(manager=dict(vote, choice="admit"))
+    assert not ready(data={"design": "altered"})
+    assert not ready(current=dict(state, mode="paused"))
+    assert not ready(current=dict(state, active="another"))
+    assert not ready(grant=dict(job, training=True))
+    assert not ready(grant=None)
