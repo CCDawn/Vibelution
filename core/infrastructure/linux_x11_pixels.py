@@ -162,7 +162,34 @@ class X11:
             raise ValueError
         return window, (x, y, window.get_width(), window.get_height())
 
-    def target(self, xid):
+    def _window_pid(self, xid):
+        # Gdk.property_get cannot marshal the returned storage in PyGObject.
+        atom = c.c_ulong
+        self.lib.XInternAtom.argtypes = [_Display, c.c_char_p, c.c_int]
+        self.lib.XInternAtom.restype = atom
+        prop = self.lib.XInternAtom(self.display, b"_NET_WM_PID", True)
+        if not prop:
+            raise ValueError
+        self.lib.XGetWindowProperty.argtypes = [
+            _Display, _Window, atom, c.c_long, c.c_long, c.c_int, atom,
+            c.POINTER(atom), c.POINTER(c.c_int), c.POINTER(c.c_ulong),
+            c.POINTER(c.c_ulong), c.POINTER(c.c_void_p),
+        ]
+        kind, fmt, count, extra, data = atom(), c.c_int(), c.c_ulong(), c.c_ulong(), c.c_void_p()
+        cardinal = 6  # XA_CARDINAL. Format 32 is returned as native longs by Xlib.
+        status = self.lib.XGetWindowProperty(
+            self.display, xid, prop, 0, 1, False, cardinal,
+            c.byref(kind), c.byref(fmt), c.byref(count), c.byref(extra), c.byref(data),
+        )
+        try:
+            if status or not data or (kind.value, fmt.value, count.value, extra.value) != (cardinal, 32, 1, 0):
+                raise ValueError
+            return c.cast(data, c.POINTER(c.c_ulong))[0]
+        finally:
+            if data:
+                self.lib.XFree(data)
+
+    def target(self, xid, *, suggestion=None):
         window, rect = self._window(xid)
         x, y, width, height = rect
         screen = self.gdk.get_default_root_window()
@@ -178,7 +205,13 @@ class X11:
         for sibling in self._above(xid):
             other, (left, top, w, h) = self._window(sibling)
             if other.is_visible() and left < x + width and top < y + height and left + w > x and top + h > y:
-                raise ValueError
+                if (
+                    suggestion is None
+                    or other.get_type_hint() != self.gdk.WindowTypeHint.NOTIFICATION
+                    or not suggestion(self._window_pid(sibling), (left, top, w, h))
+                ):
+                    raise ValueError
+                suggestion = None  # A second overlay always blocks.
         return window, rect
 
     def png(self, window, rect):

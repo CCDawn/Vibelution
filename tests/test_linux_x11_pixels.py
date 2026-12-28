@@ -157,3 +157,24 @@ def test_browser_scroll_uses_only_document_center_and_never_captures(target):
     target.session.scroll_document(args, viewport)
     assert [e[4] for e in target.events if e[2] == pixels._PRESS] == [5, 5, 5]
     assert all(e[3] == (370, 330) for e in target.events)
+
+
+def test_typing_only_allows_one_verified_notification():
+    x = pixels.X11.__new__(pixels.X11)
+    row = SimpleNamespace(is_visible=lambda: True, get_type_hint=lambda: "notification")
+    x.gdk = SimpleNamespace(
+        WindowTypeHint=SimpleNamespace(NOTIFICATION="notification"),
+        get_default_root_window=lambda: SimpleNamespace(get_width=lambda: 1200, get_height=lambda: 900),
+    )
+    x._window = lambda xid: (row, (100, 100, 300, 200))
+    x._above = lambda _: [22]
+    x._window_pid = lambda xid: 42
+    verify = lambda pid, bounds: pid == 42 and bounds == (100, 100, 300, 200)
+    assert x.target(12, suggestion=verify)[0] == row
+    with pytest.raises(ValueError):
+        x.target(12)
+    with pytest.raises(ValueError):
+        x.target(12, suggestion=lambda *_: False)
+    x._above = lambda _: [22, 23]
+    with pytest.raises(ValueError):
+        x.target(12, suggestion=verify)

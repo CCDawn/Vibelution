@@ -263,3 +263,60 @@ def test_browser_guidance_only_reaches_linux_agents_with_explicit_desktop_access
     assert "action=browser" not in context([name], role="personal_assistant")
     monkeypatch.setattr(sys, "platform", "win32")
     assert "action=browser" not in context([name])
+
+
+@pytest.mark.parametrize("title", ["site", "different"])
+def test_transient_document_gap_never_replays_click_or_follows_a_new_window(monkeypatch, title):
+    from core.web.services.desktop_browser import run_browser
+
+    monkeypatch.setattr("core.web.services.desktop_browser.time.sleep", lambda _: None)
+    before = dict(page(BUTTON), origin="site")
+    top = dict(page(dict(BUTTON, y=500), doc="two"), origin="site")
+    end = dict(page(dict(BUTTON, y=140), doc="two"), origin="site")
+
+    class Loading(Fake):
+        def windows(self):
+            return [{"window_id": 7, "pid": 43, "title": title}]
+
+        def snapshot(self, window):
+            value = super().snapshot(window)
+            if value is None:
+                raise ComputerBlocked("加载中", "Loading")
+            return value
+
+    fake = Loading(top, None, top, top, end, end)
+    _, verified = run_browser(
+        fake, {"pid": 43, "hwnd": 7, "title": "site"}, before,
+        [GO, SCROLL], lambda: None, {},
+    )
+    assert verified == (title == "site")
+    expected = [("click", "btn")]
+    if verified:
+        expected.append(("scroll", "down"))
+    assert fake.calls == expected
+
+
+def test_slow_landing_backs_off_and_requires_two_matching_reads(monkeypatch):
+    from core.web.services import desktop_browser
+
+    now = 0.0
+    sleeps = []
+
+    def sleep(seconds):
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    monkeypatch.setattr(desktop_browser, "time", type("Clock", (), {"monotonic": lambda: now, "sleep": sleep}))
+    before = dict(page(BUTTON), origin="site")
+    top = dict(page(dict(BUTTON, y=500), doc="two"), origin="site")
+    end = dict(page(dict(BUTTON, y=140), doc="two"), origin="site")
+
+    class Slow(Fake):
+        def snapshot(self, window):
+            return before if now < 8 else super().snapshot(window)
+
+    fake = Slow(top, top, end, end)
+    assert run(fake, before, GO, SCROLL)[1]
+    assert max(sleeps) <= 0.5 and len(sleeps) < 30
+    assert fake.calls == [("click", "btn"), ("scroll", "down")]
