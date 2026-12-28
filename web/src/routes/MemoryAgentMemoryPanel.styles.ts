@@ -57,7 +57,7 @@ const styles = {
   emptyIntro:
     "grid min-w-0 gap-1.5 [&>h3]:m-0 [&>h3]:min-w-0 [&>h3]:[overflow-wrap:anywhere] [&>h3]:text-vui-md [&>h3]:font-semibold [&>h3]:text-vui-fg-primary",
   emptyLead:
-    "m-0 min-w-0 text-sm font-medium leading-relaxed text-[var(--fg-secondary)] [overflow-wrap:anywhere]",
+    "m-0 min-w-0 text-vui-xs font-medium leading-relaxed text-[var(--fg-secondary)] [overflow-wrap:anywhere]",
   emptyHint:
     "m-0 min-w-0 text-vui-xs leading-relaxed text-[var(--fg-tertiary)] [overflow-wrap:anywhere]",
   emptyActions: "flex min-w-0 flex-wrap items-center gap-2",

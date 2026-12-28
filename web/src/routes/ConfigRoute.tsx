@@ -2143,7 +2143,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
         bodyClassName={modelConnectionOnly
           ? "!gap-0 !content-stretch overflow-x-hidden max-[720px]:auto-rows-max max-[720px]:!content-start"
           : "!gap-0 !overflow-hidden !content-stretch"}
-        title={modelConnectionOnly ? modelConnectionTitle : isSectionVisible("models") ? MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].title : showingSettingsIndex ? (currentLanguage === "zh" ? "功能分类" : "Categories") : activePage?.title ?? copy.pageTitle}
+        title={modelConnectionOnly ? modelConnectionTitle : isSectionVisible("models") ? MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].title : showingSettingsIndex ? copy.categoriesTitle : activePage?.title ?? copy.pageTitle}
         meta={showingSettingsIndex || isSectionVisible("models") ? undefined : configSettingsPageDescription(activePage, currentLanguage)}
         actions={
           <div className={styles.configStatusActions}>

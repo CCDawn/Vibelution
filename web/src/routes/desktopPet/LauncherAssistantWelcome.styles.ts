@@ -7,7 +7,7 @@ const styles={
   setupEyebrow:"[@media(max-height:560px)]:hidden",
   heading:"mb-3 mt-3 [font-size:1.5rem] font-semibold leading-snug tracking-wide text-vui-fg-primary max-[700px]:text-vui-title max-[700px]:[line-height:var(--tw-leading,var(--vui-line-slot-xl))]",
   description:"m-0 max-w-full text-vui-micro-13 leading-relaxed text-vui-fg-tertiary",
-  setupHeading:"[@media(max-height:560px)]:!mb-1 [@media(max-height:560px)]:!mt-0 [@media(max-height:560px)]:!text-[1.125rem] [@media(max-height:560px)]:!leading-snug",
+  setupHeading:"[@media(max-height:560px)]:!mb-1 [@media(max-height:560px)]:!mt-0 [@media(max-height:560px)]:!text-vui-lg [@media(max-height:560px)]:!leading-snug",
   setupDescription:"[@media(max-height:560px)]:!leading-snug",
   starters:"mt-8 grid w-full max-w-[520px] grid-cols-2 gap-3 max-[700px]:mt-6 max-[700px]:gap-2",
   starter:"!grid !h-auto !min-h-[98px] !w-full !grid-cols-[22px_minmax(0,1fr)_16px] !items-center !gap-x-2 !gap-y-2 !whitespace-normal !rounded-xl !border-vui-border-subtle !bg-vui-surface-raised !p-4 !text-left !text-vui-micro-13 max-[700px]:!grid-cols-[20px_minmax(0,1fr)] max-[700px]:!p-3 max-[700px]:[&>svg:last-of-type]:hidden",
