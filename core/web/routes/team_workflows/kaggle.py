@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Literal
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -17,6 +17,7 @@ from core.web.services.team_service import TeamNotFoundError
 from core.web.services.team_workflow.kaggle import (
     campaigns,
     control,
+    inline_browser,
     server_browser,
     submissions,
 )
@@ -249,3 +250,8 @@ async def kaggle_server_replay(request: Request):
 def kaggle_server_watch(request: Request, payload: server_browser.WatchRequest):
     with _server_browser_operator(request):
         return server_browser.watch_download(payload)
+
+
+@router.websocket("/kaggle/server-browser/view")
+async def kaggle_interactive_window(socket: WebSocket):
+    await inline_browser.serve(socket)

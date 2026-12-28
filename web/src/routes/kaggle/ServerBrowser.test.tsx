@@ -89,3 +89,38 @@ describe("Server browser", () => {
     expect(host.textContent).not.toContain("下载并回放");
   });
 });
+
+describe("Embedded Kaggle window", () => {
+  it("shows a single primary entry and mounts only after a click",async () => {
+    const {connectKaggleWindow}=await import("../../api/kaggleWindow");
+    const connect=vi.mocked(connectKaggleWindow);
+    const send=vi.fn();
+    vi.stubGlobal("WebSocket",{OPEN:1});
+    const stream={send,readyState:WebSocket.OPEN} as unknown as WebSocket;
+    connect.mockResolvedValueOnce(stream);
+    expect(host.querySelector("details")?.open).toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+    const previous=document.title;
+    await click("打开 Kaggle");
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(connect.mock.calls[0][0]).toBe("https://www.kaggle.com/competitions/santa-2026");
+    const dialog=document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector("input")).toBeNull();
+    const canvas=dialog.querySelector("canvas")!;
+    vi.spyOn(canvas.parentElement!, "getBoundingClientRect").mockReturnValue(new DOMRect(0,48,innerWidth,innerHeight-48));
+    const notify=async (mode:number)=>act(async ()=>{
+      await stream.onmessage?.call(stream,new MessageEvent("message",{data:Uint8Array.of(mode).buffer}));
+    });
+    await notify(76);
+    expect(send.mock.calls[0][0][0]).toBe(71);
+    await notify(78);
+    canvas.dispatchEvent(new KeyboardEvent("keydown",{key:"x",bubbles:true}));
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async ()=>dialog.querySelector("button")!.click());
+    expect(connect.mock.calls[0][2].aborted).toBe(true);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.title).toBe(previous);
+  });
+});
+
+vi.mock("../../api/kaggleWindow",()=>({connectKaggleWindow:vi.fn()}));

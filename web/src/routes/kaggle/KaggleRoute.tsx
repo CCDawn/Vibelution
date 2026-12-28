@@ -225,6 +225,7 @@ export function KaggleRoute() {
   return <VDenseOpsPage ariaLabel="Kaggle" eyebrow="Kaggle" title={zh ? "自主科研" : "Autonomous research"}
       meta={project?.name ?? (zh ? "选择科研团队" : "Select a research team")} bodyClassName={styles.body}>
     <div className={styles.content}>
+      <ServerBrowser zh={zh} competitionUrl={url || campaign.data?.snapshot.url || ""}/>
       <VPanel ariaLabel={zh ? "比赛入口" : "Competition"} className={styles.panel}>
         <div className={styles.entry}>
           <VStringSelect ariaLabel={zh ? "团队" : "Team"} value={teamId} isDisabled={open.isPending}
@@ -237,7 +238,6 @@ export function KaggleRoute() {
         {teams.data && !project && !projects.isLoading && <p className={styles.note}>{zh ? "请先在团队中选择科研项目。" : "Select a research project in Teams first."}</p>}
         {(open.isPending || campaign.isFetching) && <p role="status">{zh ? "正在读取比赛资料…" : "Reading competition…"}</p>}
       </VPanel>
-      <ServerBrowser zh={zh} competitionUrl={url || campaign.data?.snapshot.url || ""}/>
       {campaign.data && (campaign.data.snapshot.slug === "playground-series-s6e12"
         ? <SubmissionPanel key={campaign.data.snapshotId} item={campaign.data} zh={zh} />
         : <CampaignPanel key={campaign.data.snapshotId} item={campaign.data} zh={zh} />)}

@@ -1,78 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Monitor, RefreshCw } from "lucide-react";
 import {
   downloadServerSanta, replayBrowserSanta, serverBrowserAction, watchSantaZip, type BrowserMode,
   type SantaReplay, type ServerBrowserAction, type ServerBrowserReport,
 } from "../../api/kaggle";
 import { VButton, VInput, VMetricChip, VPanel, VStatusChip, VStringSelect } from "../../components/vui";
+import { KaggleWindow } from "./KaggleWindow";
 import styles from "./ServerBrowser.styles";
 
 const santa = "https://www.kaggle.com/competitions/santa-2026";
-
-type TabController = { forwardWheel?: (element: HTMLElement | null) => Promise<void> };
-
-function TabPreview({ zh }: { zh: boolean }) {
-  const video = useRef<HTMLVideoElement>(null);
-  const stream = useRef<MediaStream | null>(null);
-  const generation = useRef(0);
-  const controller = useRef<TabController | null>(null);
-  const [wheel, setWheel] = useState<"off" | "on" | "denied">("off");
-  const [phase, setPhase] = useState<"idle" | "choosing" | "sharing" | "error">("idle");
-  function stop() {
-    generation.current++;
-    stream.current?.getTracks().forEach(track => track.stop());
-    stream.current = null;
-    controller.current = null;
-    if (video.current) video.current.srcObject = null;
-  }
-  useEffect(() => () => stop(), []);
-  async function start() {
-    stop();
-    const id = generation.current;
-    setPhase("choosing");
-    try {
-      setWheel("off");
-      const Controller = (window as Window & {CaptureController?: new () => TabController}).CaptureController;
-      const control = Controller ? new Controller() : undefined;
-      const selected = await navigator.mediaDevices.getDisplayMedia({
-        video: { displaySurface: "browser" }, audio: false, selfBrowserSurface: "exclude",
-        monitorTypeSurfaces: "exclude", surfaceSwitching: "exclude", controller: control,
-      } as DisplayMediaStreamOptions);
-      const [track] = selected.getVideoTracks();
-      if (generation.current !== id || !video.current || track?.getSettings().displaySurface !== "browser") {
-        selected.getTracks().forEach(t => t.stop());
-        if (generation.current === id) setPhase("error");
-        return;
-      }
-      controller.current = control ?? null;
-      stream.current = selected;
-      track.onended = () => { if (generation.current === id) { stop(); setPhase("idle"); } };
-      video.current.srcObject = selected;
-      setPhase("sharing");
-    } catch { if (generation.current === id) setPhase("error"); }
-  }
-  return <>
-    <div className={styles.row}>
-      <VButton variant="secondary" isDisabled={phase === "choosing"} onPress={() => {
-        if (phase === "sharing") { stop(); setPhase("idle"); } else void start();
-      }}>{phase === "sharing" ? (zh ? "停止预览" : "Stop preview") : (zh ? "选择标签页预览" : "Preview a tab")}</VButton>
-      {phase === "sharing" && controller.current?.forwardWheel &&
-        <VButton variant="secondary" onPress={async () => {
-          const current = controller.current;
-          if (!current?.forwardWheel || !video.current) return;
-          try {
-            await current.forwardWheel(wheel === "on" ? null : video.current);
-            if (current === controller.current) setWheel(wheel === "on" ? "off" : "on");
-          } catch { if (current === controller.current) setWheel("denied"); }
-        }}>{wheel === "on" ? (zh ? "停止同步滚动" : "Stop scrolling") : (zh ? "同步滚动" : "Forward scroll")}</VButton>}
-      {phase === "sharing" && wheel === "denied" && <span role="status">{zh ? "未授权滚动" : "Scroll permission unavailable"}</span>}
-      <span className={styles.muted}>{zh ? "请只选择比赛标签。画面仅在本页显示，不上传。登录时请停止预览。" :
-        "Select the competition tab only. Local preview only. Stop before signing in."}</span>
-    </div>
-    {phase === "error" && <p role="status">{zh ? "未共享标签页。仍可在原窗口操作。" : "No tab shared. Use the original window."}</p>}
-    <video ref={video} className={styles.video} hidden={phase !== "sharing"} autoPlay muted playsInline />
-  </>;
-}
 
 export function ServerBrowser({zh, competitionUrl}: {zh:boolean; competitionUrl:string}) {
   const url = competitionUrl.trim() || santa;
@@ -81,6 +17,8 @@ export function ServerBrowser({zh, competitionUrl}: {zh:boolean; competitionUrl:
 }
 
 function BrowserTask({zh,url,mode,setMode}: {zh:boolean;url:string;mode:BrowserMode;setMode:(m:BrowserMode)=>void}) {
+  const [open,setOpen] = useState(false);
+  const close = useCallback(()=>setOpen(false),[]);
   const [state,setState] = useState<ServerBrowserReport>();
   const [account,setAccount] = useState("");
   const [file,setFile] = useState<File>();
@@ -103,7 +41,7 @@ function BrowserTask({zh,url,mode,setMode}: {zh:boolean;url:string;mode:BrowserM
   }
   const [manual,setManual] = useState(false);
   const text = (cn:string,en:string) => zh ? cn : en;
-  const title = text("服务器浏览器","Server browser");
+  const title = text("Kaggle 内置浏览器","Kaggle browser");
   const isSanta = /^https:\/\/(?:www\.)?kaggle\.com\/(?:competitions|c)\/santa-2026(?:\/|$)/.test(url);
   // A single, explicit read-only grant. Polling never performs a web click.
   function awaitEntry() {
@@ -200,12 +138,22 @@ function BrowserTask({zh,url,mode,setMode}: {zh:boolean;url:string;mode:BrowserM
     match: text("账号匹配","Account matched"), mismatch: text("账号不匹配","Mismatch"), unknown:text("不可用","Unavailable"),
   })[state.api];
   return <VPanel ariaLabel={title} className={styles.box}>
-    <div className={styles.row}>
-      <Monitor size={16} aria-hidden="true"/><h2 className={styles.heading}>{title}</h2>
-      <VStatusChip tone="neutral">{text("仅下载与回放","Download and replay only")}</VStatusChip>
-      {manual && <VStatusChip tone="warning">{text("人工接管中","Manual control")}</VStatusChip>}
+    <div className={styles.launch}>
+      <div className={styles.intro}>
+        <div className={styles.row}><Monitor size={16} aria-hidden="true"/><h2 className={styles.heading}>{title}</h2></div>
+        <span className={styles.muted}>{text("在这里登录 Kaggle，沿用服务器上的浏览器资料。","Sign in here using the existing server browser.")}</span>
+      </div>
+      <VButton isDisabled={busy || waitFor==="api"} onPress={()=>setOpen(true)}>{text("打开 Kaggle","Open Kaggle")}</VButton>
     </div>
+    {open && <KaggleWindow url={url} zh={zh} close={close} watching={waitFor==="zip"}
+      toggleWatch={isSanta ? (waitFor==="zip" ? stopWaiting : awaitZip) : undefined} replayed={result?.rows}/>}
+    {waitFor==="zip" && !open && <div role="status">{text("正在等待服务器下载 Santa 2026 数据。","Waiting for Santa data.")}
+      <VButton variant="secondary" onPress={stopWaiting}>{text("取消","Cancel")}</VButton></div>}
+    <details>
+      <summary className={styles.advanced}>{text("更多选项 · 数据回放与 API","More options · Replay and API")}</summary>
+      <div className={styles.settings}>
     <div className={styles.row}>
+      {manual && <VStatusChip tone="warning">{text("人工接管中","Manual control")}</VStatusChip>}
       <VStringSelect ariaLabel={text("服务器浏览器资料","Server browser profile")} value={mode}
         isDisabled={busy || waiting} onValueChange={value=>setMode(value as BrowserMode)}
         options={[
@@ -230,7 +178,6 @@ function BrowserTask({zh,url,mode,setMode}: {zh:boolean;url:string;mode:BrowserM
       <span>{page}</span><VMetricChip label="API" value={api ?? "—"}/>
       {state.entered !== null && <VMetricChip label={text("API 报名状态","API entry")} value={state.entered ? text("已报名","Entered") : text("未报名","Not entered")}/>}
     </div>}
-    {!manual && <TabPreview zh={zh}/>}
     <div className={styles.section}>
       <div className={styles.row}>
         <VInput autoComplete="off" aria-label={text("预期 Kaggle 用户名","Expected Kaggle username")} placeholder={text("预期 Kaggle 用户名","Expected Kaggle username")}
@@ -262,6 +209,8 @@ function BrowserTask({zh,url,mode,setMode}: {zh:boolean;url:string;mode:BrowserM
       <VButton variant="secondary" isDisabled={busy || waiting || !file} onPress={()=>void run("archive")}>{text("回放 ZIP 样例","Replay ZIP sample")}</VButton>
       </div>
     </div>}
+      </div>
+    </details>
     {busy && <p role="status">{text("正在处理，请勿重复操作。","Working…")}</p>}
     {error && <p role="alert">{error}</p>}
     {result && <div className={styles.section} role="status">
