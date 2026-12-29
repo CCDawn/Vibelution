@@ -39,6 +39,7 @@ def arguments():
         "init port root",
         "flows team",
         "team-config team",
+        "handoff team cycle receipt",
         "member-receipt team agent session turn",
         "assign key agent",
         "team-run key team flow revision",
@@ -116,6 +117,10 @@ def operate(a, store, api):
         return store.put(
             "audit", digest(receipt), dict(receipt, at=now(), action=a.decision)
         )
+    if cmd == "handoff":
+        from .notice import handoff
+
+        return handoff(a, store, api)
     if cmd == "member-receipt":
         return api.member_receipt(a.team, a.agent, a.session, a.turn)
     if cmd == "team-config":

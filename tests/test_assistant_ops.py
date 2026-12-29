@@ -599,3 +599,66 @@ def test_member_receipt_requires_same_member_and_turn_and_excludes_text(remote, 
     with pytest.raises(ValueError, match="not_team_member"):
         operate(cmd, store, api)
     assert not store.rows("task") and all(method == "GET" for method, _ in calls)
+
+
+def test_receipt_relay_checks_route_and_sends_only_digest(
+    remote, store, tmp_path, monkeypatch
+):
+    import json
+
+    from scripts.assistant_ops import notice
+
+    api, routes, calls = remote
+    routes["teams"]["teams"] = [{"teamId": "lab", "members": [], "status": "active"}]
+    out = []
+    manager = "00000000-1111-2222-3333-444444444444"
+    reviewer = "22222222-3333-4444-5555-666666666666"
+    settings = tmp_path / "links" / "lab.json"
+    settings.parent.mkdir()
+    settings.write_text(
+        json.dumps({"root": str(tmp_path), "manager": manager, "reviewer": reviewer})
+    )
+    settings.chmod(0o600)
+    proof = tmp_path / "test-1" / "coordination" / "result.json"
+    proof.parent.mkdir(parents=True)
+    proof.write_text("never include raw receipt")
+    cmd = Namespace(
+        cmd="handoff", home=tmp_path, team="lab", cycle="test-1", receipt="result.json"
+    )
+    monkeypatch.setattr(
+        notice, "queue_local", lambda dest, text: out.append((dest, text))
+    )
+    monkeypatch.setenv("CODEX_THREAD_ID", manager)
+    row = operate(cmd, store, api)
+    assert row["state"] == "queued" and row["destination"] == "reviewer"
+    assert operate(cmd, store, api) == row and len(out) == 1
+    assert out[0][0] == reviewer and row["sha256"] in out[0][1]
+    assert "never include" not in str(out) + str(store.rows("handoff"))
+    monkeypatch.setenv("CODEX_THREAD_ID", reviewer)
+    assert (
+        operate(cmd, store, api)["destination"] == "manager" and out[-1][0] == manager
+    )
+    monkeypatch.setenv("CODEX_THREAD_ID", "unknown")
+    with pytest.raises(ValueError, match="not_a_participant"):
+        operate(cmd, store, api)
+    monkeypatch.setenv("CODEX_THREAD_ID", manager)
+    proof.write_text("second version")
+
+    def uncertain(*args):
+        raise OSError("no ack")
+
+    monkeypatch.setattr(notice, "queue_local", uncertain)
+    with pytest.raises(OSError):
+        operate(cmd, store, api)
+    assert operate(cmd, store, api)["state"] == "uncertain"
+    cmd.receipt = "../other.json"
+    with pytest.raises(ValueError):
+        operate(cmd, store, api)
+    cmd.receipt = "other.json"
+    (proof.parent / cmd.receipt).symlink_to(settings)
+    with pytest.raises(ValueError, match="unsafe_receipt"):
+        operate(cmd, store, api)
+    settings.chmod(0o644)
+    with pytest.raises(ValueError, match="private_link_required"):
+        operate(cmd, store, api)
+    assert all(method == "GET" for method, _ in calls)
