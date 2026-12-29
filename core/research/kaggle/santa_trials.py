@@ -83,8 +83,8 @@ def directions(history):
 
     if synthesizing(history):
         return {
-            "method": "分支型。每条严格按 xx?xx?? 组成，两边分别计算一次再合并。? 各自换成一个运算符。优先三至四条。避开历史规则。",
-            "engineer": "链式。可用 xx?x?x? 或 xxx??x? 或 xxxx???，每个 ? 独立换成一个运算符。根节点须有一侧是 x。优先三至四条。避开历史规则。",
+            "method": "分支型。依次填左右子式和合并操作，格式 (x①x)③(x②x)。",
+            "engineer": "链式。依次填三个操作，格式 ((x①x)②x)③x。也可提交完整链式后缀表达式改变结合顺序。",
         }
     methods = ["splice", "scale", "radix"]
     if history and history[-1]["plan"].get("strategy") == "synthesize":

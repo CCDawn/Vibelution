@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+from core.research.autonomy.exploration import infix
+
 from .santa_synthesis import compile_rules
 from .squares_council import _FENCE, _MARKUP, _THINK, _unique_object
 
@@ -48,13 +50,38 @@ _RECIPE = (
 
 
 _SYNTHESIS = (
-    "前两次实测均无收益时切换到规则生成，后续在此方向迭代。"
-    "从已有解中剪掉至少四条私有指令，尝试用三步表达式重建一个值。"
-    "每个 x 独立匹配剪枝后任一仍可用整数，可以重复。规则用后缀表示，x 入栈，"
-    "运算符弹出右、左两数，结果入栈。每条规则必须恰好四个小写 x 和三个运算符，"
-    "只允许 + - * /，无空格。请自行设计运算符、组合顺序，预测适用场景。"
-    "每轮至少一条新规则，交换加法或乘法的子树视为同一规则，已测规则会被剔除。"
+    "只做一次快速判断，思考预算 400 tokens。不要推演程序、枚举或尝试求解。"
+    "本地程序负责所有计算与语法检查。任务是用三步运算替换至少四步，"
+    "每个 x 可独立匹配任意可用正整数，允许重复。"
 )
+
+
+def _expand(role, rule):
+    # Expand a compact proposal before validation, storage or deduplication.
+    if not isinstance(rule, str) or len(rule) != 3:
+        return rule
+    if not all(op in "+-*/" for op in rule):
+        raise ValueError("Santa 运算符无效")
+    a, b, c = rule
+    return f"xx{a}xx{b}{c}" if role == "method" else f"xx{a}x{b}x{c}"
+
+
+def _brief(facts, role):
+    # Keep relevant counterexamples. Old parameter grids cannot tell the
+    # authors which rule structures have already been tried.
+    arm = {"method": "A", "engineer": "B"}.get(role)
+    facts["history"] = [
+        {key: row[key] for key in ("arm", "gain", "unique") if key in row}
+        | {"tried": [r.replace("x", "") for r in row["plan"]["rules"]]}
+        for row in facts["history"]
+        if row["plan"].get("strategy") == "synthesize"
+        and (not arm or row.get("arm") == arm)
+    ]
+    if "plans" in facts:
+        facts["plans"] = {
+            arm: [infix(tree) for tree in compile_rules(plan["rules"])]
+            for arm, plan in facts["plans"].items()
+        }
 
 
 def prompt(role: str, context: dict) -> str:
@@ -66,20 +93,22 @@ def prompt(role: str, context: dict) -> str:
     fields = ("round", "profile", "repair", *_FIELDS[role])
     facts = {key: context[key] for key in fields if key in context}
     facts["history"] = history[-_HISTORY_LIMIT:]
+    profile = facts.get("profile")
+    synthesis = isinstance(profile, dict) and profile.get("synthesis") is True
     try:
+        if synthesis:
+            _brief(facts, role)
         data = json.dumps(
             facts, ensure_ascii=False, allow_nan=False, separators=(",", ":")
         )
         data = data.replace("<", r"\u003c").replace(">", r"\u003e")
         if len(data.encode("utf-8")) > _MAX_CONTEXT_BYTES:
             raise ValueError("Santa 聚合上下文过长")
-    except (TypeError, ValueError, RecursionError) as exc:
+    except (TypeError, ValueError, RecursionError, KeyError, AttributeError) as exc:
         raise ValueError("Santa 上下文须为有界的有限 JSON 数据") from exc
-    profile = facts.get("profile")
-    synthesis = isinstance(profile, dict) and profile.get("synthesis") is True
     instruction = _INSTRUCTIONS[role]
     if role in _PROPOSERS and synthesis:
-        instruction = "独立生成新规则，严格按照 direction 的形状。"
+        instruction = "依据 direction 独立设计两条新规则。每条按①②③依次写三个运算符（+-*/），避开 tried 中的旧组合。"
         shape = '仅填 strategy（固定为 "synthesize"）、rules（1 至 4 个不同规则字符串的数组）和 note。'
     elif role in _PROPOSERS:
         shape = _RECIPE
@@ -87,7 +116,7 @@ def prompt(role: str, context: dict) -> str:
         field, _ = _CHOICES[role]
         shape = f"仅填写 {field} 和 note。"
     return (
-        f"{_RULES}\n{_SYNTHESIS if synthesis else ''}{instruction}{shape}"
+        f"{_SYNTHESIS if synthesis else ''}{_RULES}\n{instruction}{shape}"
         f"note 用中文单行写明理由，优先 40 字内，不超过 {_MAX_NOTE} 字。\n输入数据\n{data}"
     )
 
@@ -110,6 +139,8 @@ def parse(role: str, text: str) -> dict:
     if role in _PROPOSERS and answer.get("strategy") == "synthesize":
         if set(answer) != {"strategy", "rules", "note"}:
             raise ValueError("Santa 规则字段无效")
+        if isinstance(answer["rules"], list):
+            answer["rules"] = [_expand(role, item) for item in answer["rules"]]
         compile_rules(answer["rules"])
     elif role in _PROPOSERS:
         if answer.keys() - {"strategy"} != {

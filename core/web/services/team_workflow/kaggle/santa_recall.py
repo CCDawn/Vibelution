@@ -94,19 +94,25 @@ def recall(run, puzzles, initial, baseline):
                 folders.append((folder.stat().st_mtime_ns, folder))
             except OSError:
                 continue
-    for _, folder in sorted(folders)[-4:]:
+    # Short failed runs must not displace a proven incumbent. Bound the
+    # metadata scan and replay at most four verified experiments as before.
+    verified = []
+    for _, folder in sorted(folders, reverse=True)[:12]:
         run.check()
         try:
             prior = _prior(run, folder, puzzles)
         except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError):
             continue
         if prior:
-            prior_rows, score, candidate = prior
-            rows.extend(prior_rows)
-            if score < best:
-                initial = santa.merge(puzzles, [initial, candidate])
-                best = santa.evaluate(puzzles, initial).score
-                source = folder.name
+            verified.append((folder.name, prior))
+            if len(verified) == 4:
+                break
+    for run_id, (prior_rows, score, candidate) in reversed(verified):
+        rows.extend(prior_rows)
+        if score < best:
+            initial = santa.merge(puzzles, [initial, candidate])
+            best = santa.evaluate(puzzles, initial).score
+            source = run_id
     run.record.update(recall=experience.window(rows), resumedFrom=source)
     return initial
 

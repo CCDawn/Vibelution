@@ -26,6 +26,14 @@ def compile_tree(text, *, leaves, operators, size, commutative=()):
     return stack[0]
 
 
+def infix(tree):
+    """Show a validated program for review without requiring mental stack execution."""
+    if len(tree) == 1:
+        return tree[0]
+    op, left, right = tree
+    return f"({infix(left)}{op}{infix(right)})"
+
+
 def novel_rules(rules, trees, used, accepts):
     """Keep original proposals for review, filtering by canonical structure."""
     return [

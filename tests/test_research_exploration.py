@@ -182,3 +182,70 @@ def test_general_team_prefers_unmeasured_after_plateau_and_preserves_old_prompts
     calls.clear()
     rounds._propose(state, current)
     assert calls == [["fresh", "second"], ["first"]]
+
+
+def test_compact_rule_equivalence_and_review():
+    import itertools
+
+    for ops in itertools.product("+-*/", repeat=3):
+        a, b, c = ops
+        obj = {"strategy": "synthesize", "rules": ["".join(ops)], "note": "推测"}
+        for role, expected in [
+            ("method", f"xx{a}xx{b}{c}"),
+            ("engineer", f"xx{a}x{b}x{c}"),
+        ]:
+            plan = santa_protocol.parse(role, json.dumps(obj))
+            assert plan["rules"] == [expected]
+            assert santa_protocol.parse(role, json.dumps(plan)) == plan
+    for rules in (["*x+"], ["**+", "xx*xx*+"], ["+++", "xx+xx++"]):
+        with pytest.raises(ValueError):
+            santa_protocol.parse("method", json.dumps({**obj, "rules": rules}))
+
+    plan = {"strategy": "synthesize", "rules": ["xx*xx*-"]}
+    state = {
+        "profile": {"synthesis": True},
+        "plans": {"A": plan},
+        "history": [
+            {"arm": "B", "plan": {"strategy": "scale"}, "gain": 0},
+            {"arm": "A", "plan": plan, "gain": 4},
+        ],
+    }
+
+    def facts(role):
+        return json.loads(santa_protocol.prompt(role, state).splitlines()[-1])
+
+    assert facts("critic")["plans"] == {"A": ["((x*x)-(x*x))"]}
+    assert facts("engineer")["history"] == []
+    assert facts("method")["history"] == [{"arm": "A", "gain": 4, "tried": ["**-"]}]
+    assert "plans" not in facts("method")
+    assert state["plans"]["A"] == plan and len(state["history"]) == 2
+
+
+def test_recall_across_failed_batches(tmp_path, monkeypatch):
+    import os
+
+    from core.web.services.team_workflow.kaggle import santa_recall
+
+    for i in range(9):
+        folder = tmp_path / f"{i:032x}"
+        folder.mkdir()
+        os.utime(folder, (i, i))
+    reads = []
+
+    def prior(run, folder, puzzles):
+        i = int(folder.name, 16)
+        reads.append(i)
+        if i < 5:
+            return [{"gain": i}], 10 - i, bytes([10 - i])
+        return None
+
+    monkeypatch.setattr(santa_recall, "_prior", prior)
+    monkeypatch.setattr(santa, "merge", lambda p, items: min(items))
+    monkeypatch.setattr(santa, "evaluate", lambda p, x: SimpleNamespace(score=x[0]))
+    run = SimpleNamespace(
+        home=tmp_path, folder=tmp_path / "now", check=lambda: None, record={}
+    )
+    assert santa_recall.recall(run, b"", bytes([20]), 20) == bytes([6])
+    assert reads == list(range(8, 0, -1))
+    assert run.record["resumedFrom"] == f"{4:032x}"
+    assert run.record["recall"] == [{"gain": i} for i in range(1, 5)]
