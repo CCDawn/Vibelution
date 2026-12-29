@@ -462,3 +462,83 @@ def test_replacement_only_closes_original_after_review(remote, store):
     assert store.patrol(api)["errors"]
     assert store.get("watch", "task/old")["issue"] == "failed"
     assert "resolvedBy" not in store.get("task", "old")
+
+
+def test_team_config_uses_only_selected_team_and_configured_model(remote, store):
+    api, routes, calls = remote
+    routes["teams"] = {
+        "teams": [
+            {
+                "teamId": "r",
+                "purpose": "研究范围",
+                "members": [{"agentId": "a", "role": "复核"}, {"agentId": "missing"}],
+            },
+            {"teamId": "unrelated", "purpose": "unrelated-private"},
+        ]
+    }
+    routes["agents"][0].update(
+        roleKey="review",
+        configHash="actual",
+        agentCode="A01",
+        llmBindings={"dialogue": {"modelId": "model-x"}},
+        metadata={
+            "llmModelParameters": {
+                "model-x": {"reasoningEffort": "high", "other": "model-private"},
+                "other": {"reasoningEffort": "low"},
+            }
+        },
+        memoryPolicy={"enabled": False, "privateMemoryRoot": "path-private"},
+        contextCompressionEffectivePolicy={"effectiveTokenLimit": 100},
+        taskProfile={"mission": "证据审核", "constraints": "instructions-private"},
+    )
+    routes["agents"].append({"agentId": "other", "displayName": "unrelated-private"})
+    routes["teams/r/workflows"] = {
+        "flows": [
+            {
+                "id": "wf",
+                "revision": 9,
+                "steps": [
+                    {"id": "input", "kind": "input", "owner": "user"},
+                    {
+                        "id": "step",
+                        "kind": "agent",
+                        "owner": "a",
+                        "instruction": "step-private",
+                        "expectedAgentConfigHash": "old",
+                    },
+                    {"id": "extra", "kind": "agent", "owner": "other"},
+                    {"id": "new", "kind": "agent", "owner": "a"},
+                ],
+            }
+        ]
+    }
+    calls.clear()
+    x = operate(Namespace(cmd="team-config", team="r"), store, api)
+    assert x["team"]["purpose"] == "研究范围"
+    a, absent = x["members"]
+    assert (a["role"], a["roleKey"], a["mission"]) == ("复核", "review", "证据审核")
+    assert (a["model"], a["reasoningEffort"]) == ("model-x", "high")
+    assert (
+        a["memoryEnabled"] is False and a["compression"]["effectiveTokenLimit"] == 100
+    )
+    assert absent["missing"] is True
+    assert [s.get("binding") for s in x["flows"][0]["steps"]] == [
+        None,
+        "changed",
+        "not_in_team",
+        "unbound",
+    ]
+    assert "private" not in str(x)
+    assert calls == [("GET", "teams"), ("GET", "agents"), ("GET", "teams/r/workflows")]
+    step = routes["teams/r/workflows"]["flows"][0]["steps"][1]
+    for agent, binding in (("a", "matched"), ("missing", "unavailable")):
+        step.update(owner=agent, expectedAgentConfigHash="actual")
+        assert api.team_config("r")["flows"][0]["steps"][1]["binding"] == binding
+
+
+def test_team_config_unknown_team_stops_before_reading_members(remote):
+    api, _, calls = remote
+    calls.clear()
+    with pytest.raises(ValueError, match="unknown_team"):
+        api.team_config("other")
+    assert calls == [("GET", "teams")]

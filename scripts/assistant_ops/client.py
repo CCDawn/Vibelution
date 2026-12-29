@@ -100,6 +100,78 @@ class Platform:
             for t in self.get("teams")["teams"]
         ]
 
+    def team_config(self, team):
+        """Compare declared roles with current settings, without reading sessions."""
+        team = ident(team)
+        target = next(
+            (t for t in self.get("teams")["teams"] if t["teamId"] == team), None
+        )
+        check(target is not None, "unknown_team")
+        members = target["members"]
+        ids = {m["agentId"] for m in members}
+        agents = {a["agentId"]: a for a in self.get("agents") if a["agentId"] in ids}
+
+        def profile(member):
+            row = pick(member, "agentId role")
+            agent = agents.get(member["agentId"])
+            if agent is None:
+                return dict(row, missing=True)
+            meta = agent.get("metadata") or {}
+            model = ((agent.get("llmBindings") or {}).get("dialogue") or {}).get(
+                "modelId"
+            )
+            params = (meta.get("llmModelParameters") or {}).get(model) or {}
+            return dict(
+                row,
+                **pick(
+                    agent,
+                    "agentCode displayName roleKey primaryMode status permissionPreset configRevision",
+                ),
+                model=model,
+                reasoningEffort=params.get("reasoningEffort"),
+                mission=(agent.get("taskProfile") or {}).get("mission"),
+                memoryEnabled=(agent.get("memoryPolicy") or {}).get("enabled"),
+                compression=pick(
+                    agent.get("contextCompressionEffectivePolicy") or {},
+                    "enabled effectiveTokenLimit compressionTriggerTokenLimit",
+                ),
+                delegation=pick(
+                    meta.get("delegationPolicy") or {},
+                    "allowSubagents maxConcurrent maxDepth",
+                ),
+            )
+
+        def step_view(step):
+            row = pick(step, "id label kind owner")
+            if step.get("kind") != "agent":
+                return row
+            owner = step.get("owner")
+            expected = step.get("expectedAgentConfigHash")
+            actual = agents.get(owner, {}).get("configHash")
+            if owner not in ids:
+                state = "not_in_team"
+            elif owner not in agents or (expected and not actual):
+                state = "unavailable"
+            elif not expected:
+                state = "unbound"
+            else:
+                state = "matched" if actual == expected else "changed"
+            return dict(row, binding=state)
+
+        flows = self.get(f"teams/{team}/workflows")["flows"]
+        return {
+            "version": self.health["runningVersion"],
+            "team": pick(target, "teamId name status purpose"),
+            "members": [profile(m) for m in members],
+            "flows": [
+                dict(
+                    pick(f, "id name revision description"),
+                    steps=[step_view(s) for s in f["steps"]],
+                )
+                for f in flows
+            ],
+        }
+
     def sessions(self):
         rows, cursor = {}, ""
         for _ in range(100):
