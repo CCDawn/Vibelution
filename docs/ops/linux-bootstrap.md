@@ -68,6 +68,48 @@ environment separately. Check for incompatible AnyIO and Starlette versions
 even if both import. After switching, verify readiness and the served release.
 Launcher start and restart run the probe automatically.
 
+## Keep the loopback listener across Linux upgrades
+
+For a systemd user service that starts `scripts/web_workbench.py` directly,
+the user manager can own the listening socket while the backend restarts.
+Use the **same basename** for the two units. For example, with a verified
+`vibelution-workbench.service` running on `--host 127.0.0.1 --port 18642`,
+create `~/.config/systemd/user/vibelution-workbench.socket`:
+
+```ini
+[Unit]
+StopWhenUnneeded=yes
+
+[Socket]
+ListenStream=127.0.0.1:18642
+Accept=no
+```
+
+Add `vibelution-workbench.service.d/listener.conf` alongside the service:
+
+```ini
+[Unit]
+Requires=vibelution-workbench.socket
+```
+
+Use the actual port in both places. A matching socket unit is ordered before
+the service automatically. Do not enable the socket separately, use a shell
+that discards inherited descriptors, or combine activation with `--reload`.
+For first adoption, preflight the compatible build and check for active
+work, then stop the old service **before** starting the socket. Switching
+from a process-owned listener requires this one maintenance interval.
+Run `systemctl --user daemon-reload` and start the service. Check health,
+the served version and the listener on the configured address.
+
+On subsequent upgrades, preflight and check for active work as usual.
+Restart **only the service** with `systemctl --user restart vibelution-workbench.service`.
+The kernel queues new connections on the same listener while the old worker
+drains. This does not replay writes, migrate open streams, or extend client
+timeouts. To take the workbench offline explicitly, stop both the socket
+and service together. Before reverting to a build without socket support,
+stop both units, remove the listener requirement and socket unit, reload the
+manager and start the original service after preflight.
+
 ## First Start And Evidence
 
 From the deployed source root, start the headless launcher with the project

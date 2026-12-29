@@ -102,6 +102,32 @@ def test_warm_disk_map_byte_identical_to_direct_full_build(map_project):
     assert map_path.read_text(encoding="utf-8") == on_disk_baseline  # 同样输入产出同样地图
 
 
+def test_server_shutdown_stops_only_the_optional_scan(map_project, monkeypatch):
+    _project, map_path = map_project
+    stopped = threading.Event()
+    scanned = []
+    scan = cmb._scan_file
+
+    def stop_after_first_file(path):
+        value = scan(path)
+        scanned.append(path)
+        stopped.set()
+        return value
+
+    monkeypatch.setattr("core.web.server_shutdown.server_shutdown_requested", stopped.is_set)
+    monkeypatch.setattr(cmb, "_scan_file", stop_after_first_file)
+    result = lifecycle._codebase_map_warmup_worker()
+    assert result == {"warmed": False, "skipped": "shutdown"}
+    assert len(scanned) == 1
+    assert not map_path.exists()
+    assert not map_path.with_suffix(".meta").exists()
+
+    # A real request must still build a complete map even with the stop flag set.
+    content = cmb.get_codebase_map(current_goal="", state_memory="")
+    assert "alpha.py" in content and "beta.py" in content
+    assert map_path.is_file()
+
+
 def test_warm_is_idempotent_per_process(map_project, monkeypatch):
     calls = {"count": 0}
     real_get = cmb.get_codebase_map

@@ -10,9 +10,11 @@ import json
 import logging
 import os
 import re
+import socket
 import sys
 import threading
 import webbrowser
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -242,8 +244,42 @@ def bootstrap_runtime_scene_for_workbench() -> bool:
     return _startup_runtime_scene_reference is not None
 
 
+# First descriptor in the systemd socket activation protocol.
+_SD_LISTEN_FDS_START = 3
+
+
+@contextmanager
+def _systemd_listener(host: str, port: int) -> Iterator[socket.socket | None]:
+    """Adopt only the configured loopback listener, never a parent's activation."""
+    if sys.platform != "linux" or os.environ.get("LISTEN_PID") != str(os.getpid()):
+        yield None
+        return
+    if os.environ.get("LISTEN_FDS") != "1":
+        raise RuntimeError("Workbench socket activation requires exactly one listener")
+    with socket.socket(fileno=_SD_LISTEN_FDS_START) as listener:
+        listener.set_inheritable(False)
+        if (
+            host != "127.0.0.1"
+            or listener.family != socket.AF_INET
+            or listener.type != socket.SOCK_STREAM
+            or listener.getsockname() != (host, port)
+            or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        ):
+            raise RuntimeError("Expected a TCP listener matching the loopback host and port")
+        for name in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"):
+            os.environ.pop(name, None)
+        yield listener
+
+
 def main() -> None:
     args = parse_args()
+    with _systemd_listener(args.host, args.port) as listener:
+        if listener is not None and args.reload:
+            raise RuntimeError("Socket activation cannot be combined with --reload")
+        _run_workbench(args, listener)
+
+
+def _run_workbench(args: argparse.Namespace, listener: socket.socket | None) -> None:
     # A reused Launcher shell may have been opened by an end-to-end test.
     # This is a new product server, so inherited test markers must not cause
     # its native session-directory startup to be skipped. In-process unit
@@ -266,7 +302,10 @@ def main() -> None:
         else:
             server = create_workbench_server("core.web.app:app", host=args.host, port=args.port)
             with own_server(server), workbench_gc_budget():
-                server.run()
+                if listener is None:
+                    server.run()
+                else:
+                    server.run(sockets=[listener])
     finally:
         if previous_retention_flag is None:
             os.environ.pop(DEFER_RUNTIME_SCENE_RETENTION_ENV, None)

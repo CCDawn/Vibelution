@@ -819,8 +819,9 @@ async def _warm_knowledge_after_routes_ready(app: FastAPI | None, startup_jobs: 
 
 def _codebase_map_warmup_worker(gate_timings: dict[str, Any] | None = None) -> Any:
     from core.prompt_manager.codebase_map_builder import warm_codebase_map_cache
+    from .server_shutdown import server_shutdown_requested
 
-    return warm_codebase_map_cache()
+    return warm_codebase_map_cache(should_stop=server_shutdown_requested)
 
 
 async def _run_codebase_map_warmup_after_routes_ready(

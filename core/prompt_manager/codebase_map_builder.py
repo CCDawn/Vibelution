@@ -18,16 +18,17 @@ import hashlib
 import threading
 import time
 from collections import OrderedDict, defaultdict
+from contextvars import ContextVar
 from pathlib import Path
 from datetime import datetime
-from typing import Optional, List, Dict, Tuple
+from typing import Callable, Optional, List, Dict, Tuple
 
 from core.logging import debug as _debug_logger
 from core.prompt_manager.codebase_file_index import (
     file_version,
     load_python_snapshot,
     save_python_snapshot,
-    scan_python_file as _scan_file,
+    scan_python_file,
 )
 
 _SCAN_DIRS = ["tools", "core", "tests", "config"]
@@ -48,6 +49,21 @@ _TASK_VIEW_CACHE_LIMIT = 32
 _task_focused_view_cache: OrderedDict[tuple, str] = OrderedDict()
 _task_focused_view_cache_lock = threading.RLock()
 _map_build_lock = threading.RLock()
+
+# Only the optional prewarm owns a stop signal. A foreground reader sharing
+# the build lock must never inherit cancellation or receive a partial map.
+_warmup_stop: ContextVar[Callable[[], bool] | None] = ContextVar("codebase_map_warmup_stop", default=None)
+
+
+class _WarmupStopped(Exception):
+    pass
+
+
+def _scan_file(path: Path) -> dict | None:
+    should_stop = _warmup_stop.get()
+    if should_stop is not None and should_stop():
+        raise _WarmupStopped
+    return scan_python_file(path)
 
 
 def _record_change(filepath: str, action: str = "modified"):
@@ -733,12 +749,13 @@ _warmup_done = False
 _warmup_state_lock = threading.Lock()
 
 
-def warm_codebase_map_cache() -> Dict[str, object]:
+def warm_codebase_map_cache(*, should_stop: Callable[[], bool] | None = None) -> Dict[str, object]:
     """提前执行一次真实地图构建路径，把冷成本付在后台 worker 里。
 
     与正式构建共用同一条代码路径与 _map_build_lock（并发到达自动合并成同一
     次构建），因此地图内容语义不变：同样输入产出同样结果。约束：
 
+    - 停服时在文件之间退出，正式构建不接收预热停止信号；
     - 每进程只预热一次；重复调用返回 ``skipped=already_warmed``；
     - 预热以空 goal/state_memory 执行（不触碰 PromptManager 单例，避免在
       后台线程提前创建会话态）；首个正式轮次若 goal 不同，任务视图会基于
@@ -756,7 +773,10 @@ def warm_codebase_map_cache() -> Dict[str, object]:
             return {"warmed": False, "skipped": "already_warmed"}
         _warmup_done = True
     started = time.perf_counter()
+    token = _warmup_stop.set(should_stop)
     try:
+        if should_stop is not None and should_stop():
+            raise _WarmupStopped
         content = get_codebase_map(current_goal="", state_memory="")
         return {
             "warmed": True,
@@ -764,11 +784,15 @@ def warm_codebase_map_cache() -> Dict[str, object]:
             "contentChars": len(content),
             "contentSha1": hashlib.sha1(content.encode("utf-8", errors="ignore")).hexdigest(),
         }
+    except _WarmupStopped:
+        return {"warmed": False, "skipped": "shutdown"}
     except Exception as exc:  # noqa: BLE001 - 预热是尽力而为，绝不外抛
         _debug_logger.warning(
             f"[CodebaseMap] 启动预热失败（正式构建照常冷跑）: {type(exc).__name__}: {exc}"
         )
         return {"warmed": False, "skipped": "error", "errorType": type(exc).__name__}
+    finally:
+        _warmup_stop.reset(token)
 
 
 def reset_warmup_state_for_tests() -> None:

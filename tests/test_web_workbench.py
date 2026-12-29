@@ -367,6 +367,58 @@ def test_entrypoint_removes_inherited_test_markers_before_product_startup(monkey
     workbench_entrypoint.main()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd socket activation")
+def test_entrypoint_serves_the_inherited_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    with socket.socket() as owner:
+        owner.bind(("127.0.0.1", 0))
+        owner.listen()
+        host, port = owner.getsockname()
+        args = argparse.Namespace(host=host, port=port, reload=False, open_browser=False)
+        monkeypatch.setattr(workbench_entrypoint, "parse_args", lambda: args)
+        monkeypatch.setattr(workbench_entrypoint, "bootstrap_runtime_scene_for_workbench", lambda: False)
+        monkeypatch.setattr(workbench_entrypoint, "enable_user_env_fallback_for_workbench", lambda: None)
+        monkeypatch.setenv("LISTEN_PID", str(os.getpid()))
+        monkeypatch.setenv("LISTEN_FDS", "1")
+        monkeypatch.setenv("LISTEN_FDNAMES", "workbench")
+        monkeypatch.setattr(workbench_entrypoint, "_SD_LISTEN_FDS_START", owner.dup().detach())
+        observed = []
+
+        def serve(self, sockets=None):
+            (listener,) = sockets
+            assert not listener.get_inheritable()
+            assert "LISTEN_FDS" not in os.environ
+            observed.append(listener)
+
+        monkeypatch.setattr(workbench_entrypoint.WorkbenchServer, "run", serve)
+        workbench_entrypoint.main()
+        assert observed[0].fileno() == -1
+        assert owner.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="systemd socket activation")
+def test_activation_requires_one_matching_listening_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LISTEN_PID", str(os.getpid() + 1))
+    monkeypatch.setenv("LISTEN_FDS", "1")
+    listener = workbench_entrypoint._systemd_listener
+    with listener("127.0.0.1", 3456) as inherited:
+        assert inherited is None
+    monkeypatch.setenv("LISTEN_PID", str(os.getpid()))
+    monkeypatch.setenv("LISTEN_FDS", "2")
+    with pytest.raises(RuntimeError, match="exactly one"), listener("127.0.0.1", 3456):
+        pytest.fail("multiple descriptors accepted")
+    with socket.socket() as owner:
+        owner.bind(("127.0.0.1", 0))
+        host, port = owner.getsockname()
+        for address, target in ((host, port), (host, port + 1), ("127.0.0.2", port)):
+            if target != port:
+                owner.listen()
+            monkeypatch.setenv("LISTEN_PID", str(os.getpid()))
+            monkeypatch.setenv("LISTEN_FDS", "1")
+            monkeypatch.setattr(workbench_entrypoint, "_SD_LISTEN_FDS_START", owner.dup().detach())
+            with pytest.raises(RuntimeError, match="listener"), listener(address, target):
+                pytest.fail("unexpected listener accepted")
+
+
 def test_schedule_shutdown_runs_lifespan_finally_and_unregisters_server(tmp_path: Path) -> None:
     owner, port, log_path = _spawn_fixture_server(tmp_path, mode="clean")
     try:
