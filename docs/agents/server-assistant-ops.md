@@ -28,4 +28,4 @@ description: 在 msa2 的 Codex 个人助理会话管理 Vibelution 正式工作
 
 从已审查版本将 scripts/assistant_ops 的 Python 文件复制到独立目录，使用项目虚拟环境，在该目录的父目录运行 `python -B -m assistant_ops init 端口 正式工作台绝对路径`。同一用户独占的状态目录默认为 ~/.local/state/msa2-assistant，测试需先指定独立的 `--home`。账本保存任务标识、摘要哈希、状态、人工判断、短笔记和事件，原始提交、审批参数和模型答复留在原系统。
 
-部署时将本页安装到 ~/.codex/skills/msa2-assistant/SKILL.md。用户级 msa2-assistant-patrol.timer 每五分钟运行一次本地巡检。停用时停止并禁用该计时器，另行暂停本会话的通知任务。停用保留账本，不影响工作台。
+部署时将本页安装到 ~/.codex/skills/msa2-assistant/SKILL.md。用户级 msa2-assistant-patrol.timer 每五分钟运行一次本地巡检。巡检结束后通过本机 Codex queue 将新事件按来源合并，向指定个人助理会话投递固定类别与数量。没有新事件时不调用模型。queued 仅证明入队，不能推断用户已读。投递失败保留原事件，下轮重试。接到自动巡检通知时只转述状态，不执行其他操作。停用时停止并禁用该计时器。停用保留账本，不影响工作台。

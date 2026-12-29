@@ -336,3 +336,41 @@ def test_legacy_approval_sweep_keeps_active_and_pending_sessions(
     item["status"] = "running"
     store.patrol(api)
     assert ("GET", path) in calls
+
+
+def test_local_queue_collapses_by_source_and_excludes_platform_text(store):
+    from scripts.assistant_ops.notice import enqueue
+
+    thread = "00000000-1111-2222-3333-444444444444"
+    messages = []
+
+    def send(target, body):
+        assert target == thread
+        messages.append(body)
+
+    store.mark("session/private-user-note", "failed")
+    store.mark("session/private-user-note", "needs_continue")
+    store.mark("platform", "unexpected-private-provider-detail")
+    assert enqueue(store, thread, send) == 3
+    assert enqueue(store, thread, send) == 0
+    assert len(messages) == 1
+    assert "private" not in messages[0]
+    assert "失败" not in messages[0]
+    assert "需要继续 1 项" in messages[0]
+    assert "巡检异常" in messages[0]
+    assert all(not e["acknowledged"] for e in store.rows("event"))
+
+
+def test_local_queue_keeps_unsent_events_on_failure(store):
+    from scripts.assistant_ops.notice import enqueue
+
+    store.mark("task/test", "waiting")
+
+    def fail(*args):
+        raise OSError("offline")
+
+    with pytest.raises(ValueError):
+        enqueue(store, "not-a-thread", fail)
+    with pytest.raises(OSError):
+        enqueue(store, "00000000-1111-2222-3333-444444444444", fail)
+    assert not store.rows("event")[0].get("queued")
