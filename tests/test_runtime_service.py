@@ -357,6 +357,44 @@ def test_local_backend_exit_requires_an_owned_uvicorn_server(monkeypatch):
         runtime_service._schedule_local_backend_exit()
 
 
+@pytest.mark.parametrize("storage", ["index_path", "runs_dir"])
+def test_empty_collection_summary_defers_workflow_until_storage_appears(
+    monkeypatch, tmp_path, storage,
+):
+    from core.web import services
+
+    store_module = runtime_service.work_run_store
+    monkeypatch.setattr(store_module, "WORK_RUNS_DIR", tmp_path)
+    store = store_module.WorkRunStore(root=tmp_path)
+    calls = []
+    active = {"runId": "collection", "status": "running"}
+    expected = {"active": active, "latest": active, "activeItems": [active]}
+
+    def load_summary():
+        calls.append("load")
+        return expected
+
+    monkeypatch.setattr(
+        services, "team_workflow_orchestration_service",
+        SimpleNamespace(load_source_collection_work_run_summary=load_summary),
+        raising=False,
+    )
+    assert runtime_service._safe_load_source_collection_work_run_summary() == {
+        "active": None, "latest": None, "activeItems": [],
+    }
+    assert calls == []
+    # A new collection can appear between polls. Also preserve the owner's
+    # fallback scan when snapshots exist without an index.
+    path = getattr(store, storage)("source_collection_run")
+    if storage == "index_path":
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+    else:
+        path.mkdir(parents=True)
+    assert runtime_service._safe_load_source_collection_work_run_summary() == expected
+    assert calls == ["load"]
+
+
 def test_work_run_summary_includes_source_collection_active_item(monkeypatch):
     source_active = {
         "runId": "dprun-source-live",
