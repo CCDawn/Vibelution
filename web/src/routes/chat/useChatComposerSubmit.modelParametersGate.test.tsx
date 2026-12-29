@@ -7,7 +7,7 @@ import { removeStoredSessionDraft } from "./chatDraftPersistence";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { queryKeys } from "../../api/queryKeys";
-import { updateSessionQueuedTurn } from "../../api/chat";
+import { prepareSessionSubmit, updateSessionQueuedTurn } from "../../api/chat";
 import type { ConversationMessage, SessionDetail } from "../../api/types";
 import type { ChatEditTarget } from "../chatComposerState";
 import { useChatComposerSubmitActions, type ChatComposerTurnMutations, type UseChatComposerSubmitActionsResult } from "./useChatComposerSubmit";
@@ -16,6 +16,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 vi.mock("../../api/chat", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../api/chat")>(),
+  prepareSessionSubmit: vi.fn(),
   updateSessionQueuedTurn: vi.fn().mockResolvedValue([]),
 }));
 
@@ -132,6 +133,24 @@ describe("useChatComposerSubmit Agent model parameter save gate", () => {
     host = undefined;
     queryClient = undefined;
     vi.clearAllMocks();
+  });
+
+  it("warms the transport once for a new draft without submitting any content", async () => {
+    queryClient = new QueryClient();
+    host = document.createElement("div");
+    root = createRoot(host);
+    const mutations = makeMutations();
+    const actionsRef: { current: UseChatComposerSubmitActionsResult | null } = { current: null };
+    await act(async () => root?.render(
+      <QueryClientProvider client={queryClient!}>
+        <Harness queryClient={queryClient!} mutations={mutations} savePendingRef={{ current: false }} actionsRef={actionsRef} />
+      </QueryClientProvider>,
+    ));
+    await act(async () => {
+      for (const value of ["", "一", "一条", "一条消息", ""]) actionsRef.current?.handleComposerChange(value);
+    });
+    expect(prepareSessionSubmit).toHaveBeenCalledExactlyOnceWith();
+    expect(mutations.submitTurnMutation.mutate).not.toHaveBeenCalled();
   });
 
   it.each(["retry", "regenerate"])("%s repeats the original request instead of an inserted guidance note", async (action) => {

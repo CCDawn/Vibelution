@@ -23,6 +23,7 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock("../../api/chat", () => ({
   editResubmitSessionMessage: apiMocks.editResubmitSessionMessage,
+  prepareSessionSubmit: vi.fn(),
   querySessions: vi.fn(),
   regenerateSessionMessage: vi.fn(),
   stopSessionTurn: vi.fn(),

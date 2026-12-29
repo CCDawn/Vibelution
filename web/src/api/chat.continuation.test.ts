@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import continuationRequestSource from "../../../tests/fixtures/session_continuation_request.json?raw";
-import { stopSessionTurn, submitSessionGuidance, submitSessionMessage, type SessionContinuationExpectation } from "./chat";
-import { seedControlTokenForTests } from "./client";
+import { prepareSessionSubmit, stopSessionTurn, submitSessionGuidance, submitSessionMessage, type SessionContinuationExpectation } from "./chat";
+import { resetControlTokenForTests, seedControlTokenForTests } from "./client";
 
 const continuationRequest = JSON.parse(continuationRequestSource) as {
   content: string;
@@ -22,7 +22,24 @@ function mockAcceptedTransport() {
   return { fetchMock, receipt };
 }
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { resetControlTokenForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("prepares only the control read and shares it with the real message submission", async () => {
+  const request = vi.fn()
+    .mockResolvedValueOnce(Response.json({ controlToken: "test-only" }))
+    .mockResolvedValueOnce(Response.json({ accepted: true }, { status: 202 }));
+  vi.stubGlobal("fetch", request);
+  prepareSessionSubmit();
+  expect(request).toHaveBeenCalledOnce();
+  expect(request.mock.calls[0][0]).toBe("/api/control-token");
+  expect(request.mock.calls[0][1].body).toBeUndefined();
+  await submitSessionMessage("s", {
+    content: "hi", contentUtf8Base64: "aGk=", clientSubmissionId: "id", attachmentIds: [], references: [],
+  });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[1][0]).toBe("/api/sessions/s/messages");
+  expect(request.mock.calls[1][1].method).toBe("POST");
+});
 
 describe("native continuation submit transport", () => {
   it("serializes the shared continuation fixture through the existing message POST", async () => {

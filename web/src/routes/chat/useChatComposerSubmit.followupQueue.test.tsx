@@ -32,7 +32,7 @@ import type { ComposerQueueItem } from "../../components/conversation/composerFo
 import { sessionReferenceId, type ComposerImageAttachment } from "./chatComposerSubmitModel";
 import { sessionDetailStructuralSharing } from "./chatSessionQuerySeams";
 import { clearSessionDetailPaintCacheForTests, resolveStickySessionDetailPaint } from "./chatSessionPaintCache";
-import { readLiveComposerDraft } from "./composerLiveDraft";
+import { readLiveComposerDraft, resetLiveComposerDraftsForTests } from "./composerLiveDraft";
 import { fetchSessionDetailWindow } from "./chatSessionDetailHelpers";
 
 vi.mock("./chatSubmitTelemetry", () => ({
@@ -46,6 +46,7 @@ vi.mock("../../api/chat", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/chat")>();
   return {
     ...actual,
+    prepareSessionSubmit: vi.fn(),
     listSessionQueuedTurns: vi.fn(async () => []),
     removeSessionQueuedTurn: vi.fn(async () => []),
     updateSessionQueuedTurn: vi.fn(async () => []),
@@ -423,6 +424,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
   let root: Root | null = null;
   let container: HTMLDivElement | null = null;
   afterEach(async () => {
+    resetLiveComposerDraftsForTests();
     if (root) {
       await act(async () => {
         root?.unmount();
