@@ -197,8 +197,14 @@ def _candidate(
 
 
 def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
-    """Improve a complete scored submission, retaining the sample on ties."""
-    from . import santa_relink, santa_rewrite, santa_shared, santa_synthesis
+    """Produce one fully replayable arm. Joint trials also expose legal ties."""
+    from . import (
+        santa_joint,
+        santa_relink,
+        santa_rewrite,
+        santa_shared,
+        santa_synthesis,
+    )
 
     trees = ()
     if plan.get("strategy") == "synthesize":
@@ -223,7 +229,15 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
             )
 
     strategy = plan.get("strategy", "radix")
-    if strategy not in ("radix", "splice", "scale", "synthesize", "pool", "relink"):
+    if strategy not in (
+        "radix",
+        "splice",
+        "scale",
+        "synthesize",
+        "pool",
+        "relink",
+        *santa_joint.FAMILIES,
+    ):
         raise ValueError("unknown search strategy")
     bases = tuple(radices)
     parsed = santa._puzzles(puzzles, practice=False)
@@ -233,12 +247,24 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
             parsed, sample, santa._SCORED_IDS
         )
     }
+    # Deterministic work across the full set, independent of machine load.
+    long_count = sum(santa_joint.eligible(n) for _, n in baseline.values())
+    trials = min(1200, 400_000 // max(1, long_count))
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(santa._PROGRAM_HEADER)
     for puzzle_id in santa._SCORED_IDS:
         puzzle = parsed[puzzle_id]
         cell, length = baseline[puzzle_id]
+        if strategy in santa_joint.FAMILIES:
+            # Expose equal-length alternatives to the paired trial. The merge
+            # always keeps the incumbent on ties. Never publish an invalid row.
+            if santa_joint.eligible(length):
+                alt = santa_joint.candidate(puzzle, cell, plan, trials=trials)
+                if alt and santa._replay(puzzle_id, puzzle, alt) <= length:
+                    cell = alt
+            writer.writerow((puzzle_id, cell))
+            continue
         if strategy in ("splice", "synthesize"):
             candidate = santa_rewrite.splice(
                 puzzle, cell, bases, order, reuse, trees=trees

@@ -77,10 +77,15 @@ def synthesizing(history):
     return not generated if stalled(history) else generated
 
 
-def directions(history, *, long_programs=False, public=False):
+def directions(history, *, long_programs=False, public=False, joint=False):
     """Blind briefs share measurements but no other author's live proposal."""
     from core.research.autonomy import experience, quality
 
+    if joint:
+        return {
+            "method": "优先 joint。重排多个目标的依赖关系，选择扰动宽度以减少跨目标重复。",
+            "engineer": "优先 bridge。用新的共享中间值连接不同目标的计算路径，尝试联合替换。",
+        }
     if synthesizing(history):
         return {
             "method": "分支型。依次填左右子式和合并操作，格式 (x①x)③(x②x)。",

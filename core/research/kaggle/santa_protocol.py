@@ -129,11 +129,26 @@ def prompt(role: str, context: dict) -> str:
     if role in _PROPOSERS and synthesis:
         instruction = "依据 direction 独立设计两条新规则。每条按①②③依次写三个运算符（+-*/），避开 tried 中的旧组合。"
         shape = '仅填 strategy（固定为 "synthesize"）、rules（1 至 4 个不同规则字符串的数组）和 note。'
+    elif (
+        role in _PROPOSERS and isinstance(profile, dict) and profile.get("jointSearch")
+    ):
+        instruction = (
+            "按 direction 独立设计长程序联合重写策略，结合历史改变未测试的参数组合。"
+        )
+        shape = (
+            "仅填写 strategy（joint 或 bridge）、radices（1 至 6 个互异的 2–32 整数，表示联合扰动宽度）、"
+            'order（"asc" 或 "desc"，目标遍历顺序）、reuse（布尔值，是否优先保护共享节点）和 note。'
+        )
     elif role in _PROPOSERS:
         shape = _RECIPE
     else:
         field, _ = _CHOICES[role]
         shape = f"仅填写 {field} 和 note。"
+    if isinstance(profile, dict) and profile.get("jointSearch"):
+        instruction += (
+            "本轮仅测试129至320步的程序。joint 在原有值中重连全图，bridge 还探索新中间值。"
+            "radices 控制同时扰动的节点数，bridge 也优先尝试这些值。validRewrites 包含同长度合法改写，仅 shorter 算得分改善。"
+        )
     if role in ("critic", "reviewer") and synthesis:
         instruction += "四个 x 是独立变量 a,b,c,d，允许取值重复，x-x 不能假定为零；仅匹配中间结果合法的实例。"
     if role == "critic" and synthesis:
@@ -183,6 +198,8 @@ def parse(role: str, text: str) -> dict:
             "note",
         } or answer.get("strategy", "radix") not in (
             "relink",
+            "joint",
+            "bridge",
             "splice",
             "scale",
             "radix",

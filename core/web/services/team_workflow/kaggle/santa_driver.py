@@ -8,7 +8,13 @@ from contextvars import copy_context
 
 from core.infrastructure.canonical_json import sha256_hex
 from core.research.autonomy import experience, exploration, quality
-from core.research.kaggle import santa, santa_synthesis, santa_trials, santa_worker
+from core.research.kaggle import (
+    santa,
+    santa_joint,
+    santa_synthesis,
+    santa_trials,
+    santa_worker,
+)
 from core.research.kaggle.channels import digest
 
 from . import santa_native, santa_recall, santa_validation
@@ -109,6 +115,7 @@ def _directions(history, profile):
         history,
         long_programs=profile.get("worstSteps", 0) > 128,
         public="publicSteps" in profile,
+        joint=santa_joint.active(history, profile),
     )
 
 
@@ -148,9 +155,18 @@ def _propose(run, common):
                         break
                 reason = "未提供本方向的全新结构。请对照给定形状和历史避开等价规则。"
             else:
-                if method != "synthesize" and not any(
-                    experience.redundant((method, features), santa_trials.signature(p))
-                    for p in known
+                allowed = bool(common["profile"].get("jointSearch")) == (
+                    proposal.get("strategy") in santa_joint.FAMILIES
+                )
+                if (
+                    allowed
+                    and method != "synthesize"
+                    and not any(
+                        experience.redundant(
+                            (method, features), santa_trials.signature(p)
+                        )
+                        for p in known
+                    )
                 ):
                     break
                 reason = "仅使用指定的方法。避开历史等价方案及高度重合的基数。"
@@ -172,9 +188,10 @@ def _store(run, name, data):
 def _label(plan):
     if plan.get("strategy") == "synthesize":
         return "生成规则 · " + "、".join(plan["rules"])
-    return (
-        f"{plan.get('strategy', 'radix')} · {','.join(map(str, plan['radices']))} · {plan['order']} · "
-        + ("复用" if plan["reuse"] else "独立")
+    name = plan.get("strategy", "radix")
+    name = {"joint": "联合重连", "bridge": "新值桥接"}.get(name, name)
+    return f"{name} · {','.join(map(str, plan['radices']))} · {plan['order']} · " + (
+        "复用" if plan["reuse"] else "独立"
     )
 
 
@@ -208,6 +225,9 @@ def _evaluate(run, puzzles, current, plans, verdict):
         puzzles, current, dict(sorted(candidates.items()))
     )
     stats["stepsSaved"] = stats["before"] - stats["best"]
+    for key, raw in candidates.items():
+        if plans[key].get("strategy") in santa_joint.FAMILIES:
+            stats.setdefault("rebuild", {})[key] = santa_joint.coverage(current, raw)
     facts = quality.facts(
         candidates,
         santa.evaluate(puzzles, current).lengths,
@@ -228,7 +248,13 @@ def _evaluate(run, puzzles, current, plans, verdict):
     run.record["timing"].append(clocks)
     view.best = stats["best"]
     labels = [
-        f"{key} · {_label(plan)}" + (" · 未准入" if key not in candidates else "")
+        f"{key} · {_label(plan)}"
+        + (" · 未准入" if key not in candidates else "")
+        + (
+            f" · 合法改写 {stats['rebuild'][key]['validRewrites']} · 缩短 {stats['rebuild'][key]['shorter']}"
+            if key in stats.get("rebuild", {})
+            else ""
+        )
         for key, plan in plans.items()
     ]
     view.rounds.append(Round(round=n, plans=labels, verdict=verdict, **stats))
@@ -246,6 +272,10 @@ def execute(run, puzzles, initial):
     profile["source"] = view.source
     if run.record.get("publicReference"):
         profile["publicSteps"] = view.publicSteps
+        if santa_joint.available():
+            profile["jointRows"] = sum(
+                santa_joint.eligible(n) for n in reference.lengths
+            )
     run.record.update(artifacts={}, profile=profile, timing=[])
     _store(run, "puzzles.csv", puzzles)
     _store(run, "best-0.csv", initial)
@@ -270,7 +300,9 @@ def execute(run, puzzles, initial):
                 "remaining": view.roundLimit - n,
             },
         }
-        if santa_trials.synthesizing(common["history"]):
+        if santa_joint.active(common["history"], profile):
+            common["profile"]["jointSearch"] = True
+        elif santa_trials.synthesizing(common["history"]):
             common["profile"]["synthesis"] = True
         plans = _propose(run, common)
         view.phase = "review"

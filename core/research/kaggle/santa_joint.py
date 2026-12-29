@@ -1,0 +1,154 @@
+"""Reconstruct a whole multi-output DAG. Only the bundled source is compiled."""
+
+from __future__ import annotations
+
+import ctypes as ct
+import functools
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from scripts.windowless_subprocess import no_window_subprocess_kwargs
+
+from . import santa, santa_rewrite
+from .santa_solver import _Program
+
+FAMILIES = ("joint", "bridge")
+
+
+def available():
+    return (
+        sys.platform == "linux"
+        and Path("/usr/bin/g++").is_file()
+        and Path(__file__).with_suffix(".cpp").is_file()
+    )
+
+
+def active(history, profile):
+    """After four unproductive trials let the existing planner change direction."""
+    return bool(profile.get("jointRows")) and not (
+        len(history) >= 4
+        and all(
+            row["plan"].get("strategy") in FAMILIES and not row["gain"]
+            for row in history[-4:]
+        )
+    )
+
+
+def eligible(length):
+    return 128 < length <= 320
+
+
+def coverage(before, after):
+    """Both arms have already passed full replay. Never count a fallback as a rewrite."""
+
+    def rows(raw):
+        return {
+            key: cell
+            for key, (cell,) in santa._rows(
+                raw, santa._PROGRAM_HEADER, santa._SCORED_IDS, "submission"
+            )
+        }
+
+    prior = rows(before)
+    changed = shorter = 0
+    for key, cell in rows(after).items():
+        if cell == prior[key]:
+            continue
+        length = len(json.loads(prior[key]))
+        new = len(json.loads(cell))
+        if not eligible(length) or new > length:
+            raise ValueError("联合重写超出范围")
+        changed += 1
+        shorter += new < length
+    return {"validRewrites": changed, "shorter": shorter}
+
+
+@functools.cache
+def _native():
+    if not available():
+        raise ValueError("长程序联合重写需要 Linux 工作进程和本机编译器")
+    with tempfile.TemporaryDirectory(prefix="santa-joint-") as directory:
+        target = Path(directory) / "joint.so"
+        subprocess.run(
+            [
+                "/usr/bin/g++",
+                "-std=c++17",
+                "-O3",
+                "-fPIC",
+                "-shared",
+                str(Path(__file__).with_suffix(".cpp")),
+                "-o",
+                str(target),
+            ],
+            check=True,
+            env={"PATH": "/usr/bin:/bin"},
+            timeout=25,
+            **no_window_subprocess_kwargs(),
+        )
+        rebuild = ct.CDLL(str(target)).rebuild
+        ptr = ct.POINTER(ct.c_int64)
+        rebuild.argtypes = [
+            ptr,
+            ct.c_int,
+            ct.c_int,
+            ct.c_int64,
+            ct.POINTER(ct.c_int),
+            ct.c_int,
+            ct.c_int,
+            ct.c_int,
+            ptr,
+        ]
+        rebuild.restype = ct.c_int
+        return rebuild
+
+
+def _allocate(puzzle, graph, goals):
+    for steps in (santa_rewrite._reachable(graph, goals, set(puzzle.starting)), graph):
+        program = _Program(puzzle.starting)
+        if program.emit(steps, set(goals)):
+            return json.dumps(program.instructions, separators=(",", ":"))
+    return None
+
+
+def candidate(puzzle, cell, plan, *, trials=128):
+    """Input has passed replay. Shared values are interned before constructing edges."""
+    starts = list(dict.fromkeys(puzzle.starting))
+    descending = plan["order"] == "desc"
+    goals = sorted(puzzle.targets, reverse=descending)
+    graph = santa_rewrite._values(puzzle, cell)
+    if not starts or not 1 <= len(graph) <= 320:
+        return None
+    live = santa_rewrite._reachable(graph, goals, set(starts))
+    if len(live) < len(graph):
+        return _allocate(puzzle, live, goals)
+    index = {n: i for i, n in enumerate(starts)}
+    rows = [field for value in starts for field in (value, 0, 0, 0, 0)]
+    for n, (op, a, b) in live.items():
+        rows.extend((n, int(n in puzzle.targets), index[a], index[b], ord(op)))
+        index[n] = len(index)
+    widths = sorted(plan["radices"])
+    flags = int(plan["reuse"]) | (2 if plan["strategy"] == "bridge" else 0)
+    result = (ct.c_int64 * (4 * len(live)))()
+    count = _native()(
+        (ct.c_int64 * len(rows))(*rows),
+        len(index),
+        len(starts),
+        puzzle.limit,
+        (ct.c_int * len(widths))(*widths),
+        len(widths),
+        flags,
+        trials,
+        result,
+    )
+    if not 0 <= count <= len(live):
+        raise ValueError("联合重构结果超出范围")
+    if not count:
+        return None
+    variant = {}
+    for i in range(count):
+        value, op, a, b = result[4 * i : 4 * i + 4]
+        variant[value] = (chr(op), a, b)
+    return _allocate(puzzle, variant, goals)
