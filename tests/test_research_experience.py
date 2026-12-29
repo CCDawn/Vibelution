@@ -139,3 +139,37 @@ def test_prior_is_scoped_replayed_and_reconstructible(tmp_path):
     assert recall() == initial and not run.record["recall"]
     path.write_bytes(b"bad")
     assert recall() == initial and not run.record["recall"]
+
+
+@pytest.mark.serial
+def test_structured_decision_does_not_recall_chat_images(tmp_path, monkeypatch):
+    from core.web.services import agent_directory_service, session_service
+    from core.web.services.team_workflow.generic.native import _research_metadata
+    from tests.helpers.web_chat_state import (
+        _bind_seeded_session_agent,
+        _seed_chat_state,
+    )
+
+    _seed_chat_state(tmp_path, task_status="done")
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    _bind_seeded_session_agent(
+        tmp_path,
+        agent_directory_service.ensure_agent_for_session(
+            "session-live", display_name="评审"
+        ),
+    )
+    scheduled = []
+    monkeypatch.setattr(session_service, "_schedule_session_turn", scheduled.append)
+    text = "对照上一轮结果，评审全图联合重构。"
+    assert session_service._has_recent_image_attachment_reference(text)
+    session_service.submit_session_message(
+        "session-live",
+        text,
+        message_source="generic_team_workflow",
+        message_metadata=_research_metadata({"compactResearch": True}),
+        lightweight_response=True,
+    )
+    assert len(scheduled) == 1
+    assert scheduled[0]["user_message"] == text
+    assert not scheduled[0].get("attachments")

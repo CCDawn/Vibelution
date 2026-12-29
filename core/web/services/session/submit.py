@@ -1860,7 +1860,15 @@ def submit_session_message(
             message,
             client_submission_fingerprint_base,
         )
-    recent_image_reference_routing_enabled = normalized_message_source not in {
+    # A pinned research decision is text only. Its evidence can mention a
+    # previous round and a graph without referring to a chat attachment.
+    from .worker import _is_research_decision
+
+    research_decision = _is_research_decision({
+        "user_message_source": normalized_message_source,
+        "message_metadata": message_metadata if isinstance(message_metadata, Mapping) else {},
+    })
+    recent_image_reference_routing_enabled = not research_decision and normalized_message_source not in {
         "supervised_evolution",
         "self_observation",
     }
