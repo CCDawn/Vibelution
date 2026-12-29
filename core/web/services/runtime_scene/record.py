@@ -8,6 +8,7 @@ Late-bound facade keeps monkeypatches stable.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Any
+from typing import Any, TextIO
 
 from core.logging import debug as _debug_logger
 from core.logging.trace_context import current_trace_fields, merge_current_trace_fields
@@ -171,11 +172,41 @@ def _append_scene_event(scene_dir: Path, component: str, payload: dict[str, Any]
             s._append_scene_jsonl(scene_dir, s.LIFECYCLE_PATH, sequenced_payload)
 
 
-def _append_scene_jsonl(scene_dir: Path, relative_path: str, payload: dict[str, Any]) -> None:
-    s = _service()
-    target = s._resolve_scene_child(scene_dir, relative_path)
+def _open_scene_append(scene_dir: Path, relative_path: str) -> TextIO:
+    """Open a common log without walking the entire scene path twice per row."""
+    # On POSIX the kernel can confine a single name to an open directory.
+    # Never follow a child symlink here. Missing directories, links and deeper
+    # paths use the existing containment check, including valid in-scene links.
+    parts = relative_path.split("/")
+    if (
+        os.name == "posix"
+        and os.open in os.supports_dir_fd
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+        and len(parts) <= 2
+        and all(part not in {"", ".", ".."} for part in parts)
+    ):
+        parent_fd = None
+        try:
+            if len(parts) == 2:
+                parent_fd = os.open(scene_dir / parts[0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            leaf = parts[-1] if parent_fd is not None else scene_dir / parts[0]
+            fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o666, dir_fd=parent_fd)
+        except OSError as exc:
+            if exc.errno not in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES}:
+                raise
+        else:
+            return os.fdopen(fd, "a", encoding="utf-8")
+        finally:
+            if parent_fd is not None:
+                os.close(parent_fd)
+    target = _service()._resolve_scene_child(scene_dir, relative_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a", encoding="utf-8") as handle:
+    return target.open("a", encoding="utf-8")
+
+
+def _append_scene_jsonl(scene_dir: Path, relative_path: str, payload: dict[str, Any]) -> None:
+    with _open_scene_append(scene_dir, relative_path) as handle:
         handle.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
         handle.write("\n")
 
@@ -2352,7 +2383,8 @@ def _safe_optional_relative_path(value: object) -> str:
 
 
 def _same_path(left: str | Path, right: str | Path) -> bool:
-    s = _service()
+    if str(left) == str(right):
+        return True
     try:
         return Path(left).resolve() == Path(right).resolve()
     except OSError:

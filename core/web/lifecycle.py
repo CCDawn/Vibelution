@@ -471,6 +471,7 @@ async def _run_runtime_scene_retention_after_routes_ready(
 # Aligns with wait_for_web_routes / WaitForWebRoutesMiddleware (route_bootstrap).
 _ROUTES_READY_WAIT_TIMEOUT_SECONDS = 120.0
 _DEFAULT_STARTUP_PREWARM_STAGGER_SECONDS = 12.0
+_PRIMARY_SDK_GRACE_SECONDS = 1.0
 
 
 def _startup_cache_prewarm_gate_enabled() -> bool:
@@ -737,10 +738,28 @@ async def _run_llm_warmup_after_routes_ready(
     if should_skip_directory_runtime_for_pytest():
         return {"skipped": "pytest"}
 
-    gate, imports = await asyncio.gather(
-        _await_startup_prewarm_gate(app),
-        asyncio.shield(local_imports) if local_imports is not None else _preload_chat_imports(app, startup_jobs),
-    )
+    async def preload_sdk() -> dict[str, Any] | None:
+        from core.llm.warmup import preload_primary_provider_sdk
+
+        # This optional import must not extend first-message readiness or the
+        # restart marker's dependency on the local transport and Agent imports.
+        imports = (
+            await asyncio.shield(local_imports) if local_imports is not None
+            else await _preload_chat_imports(app, startup_jobs)
+        )
+        if imports is None:
+            return None
+        # Leave the prewarm lane free for static tools and let immediate
+        # submits get ahead of the CPU-heavy import. Foreground calls never
+        # wait on this timer and can still load the SDK on demand.
+        await asyncio.sleep(min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds()))
+        if startup_jobs is None:
+            sdk = await asyncio.to_thread(preload_primary_provider_sdk)
+        else:
+            sdk = await startup_jobs.run_prewarm("primary-sdk-import", preload_primary_provider_sdk)
+        return {**imports, **sdk}
+
+    gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload_sdk())
     timings = {**gate, "imports": imports}
     if startup_jobs is None:
         return await asyncio.to_thread(_llm_startup_warmup_worker, timings)
