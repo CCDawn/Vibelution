@@ -58,7 +58,11 @@ function nativeReceipt(row: LifecycleRequestRecord): Record<string, unknown> | n
       || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) return null;
     for (const ancestor of ancestors) {
       const current = lstatSync(ancestor.path);
-      if (!same(ancestor.info, current) || current.isSymbolicLink() || realpathSync.native(ancestor.path) !== ancestor.physical) return null;
+      // POSIX directory link counts change as unrelated children appear or
+      // disappear. Pin directory identity and physical path. Only the receipt
+      // file itself must keep its single link throughout the read.
+      if (!current.isDirectory() || current.isSymbolicLink() || ancestor.info.dev !== current.dev
+        || ancestor.info.ino !== current.ino || realpathSync.native(ancestor.path) !== ancestor.physical) return null;
     }
     const text = raw.toString("utf8");
     if (!Buffer.from(text, "utf8").equals(raw)) return null;

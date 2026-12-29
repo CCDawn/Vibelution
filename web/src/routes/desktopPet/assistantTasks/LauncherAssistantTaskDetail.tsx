@@ -1,5 +1,9 @@
 import {useState} from "react";
-import {VButton,VChip,VDialog} from "../../../components/vui";
+import {useQuery} from "@tanstack/react-query";
+import {previewTeamSnapshot} from "../../../api/launcherProjectTasks";
+import {useLauncherTasks} from "./LauncherTaskContext";
+import {readLauncherAssistantTaskSource} from "../launcherAssistantTaskReads";
+import {copyTextToClipboard,VButton,VChip,VDialog} from "../../../components/vui";
 import type {AssistantTask} from "./assistantTeamRunTasks";
 import type {AssistantDispatchTask} from "./assistantDispatchTasks";
 import {taskCleanupTargets} from "./assistantTaskCleanup";
@@ -8,8 +12,34 @@ import {formatRelativeTime} from "../../chatShellFormat";
 import {COPY} from "./assistantTaskCopy";
 import {taskDisplayTitle} from "./assistantTaskMetadata";
 import styles from "./LauncherAssistantTaskDetail.styles";
-type Props={task:AssistantTask;lang:"zh"|"en";actionsEnabled:boolean;cleanupBusy:boolean;onClose:()=>void;onReview:(task:AssistantTask)=>void;onApproval:(task:AssistantDispatchTask)=>void;onDelete:(task:AssistantTask)=>void;onCloseAutoFocus:(event:Event)=>void};
+function SnapshotPreview({identity,projectId,requestId,runId,zh}:{
+ identity:string;projectId:string;requestId:string;runId:string;zh:boolean;
+}){
+ const [copied,setCopied]=useState<boolean>();
+ const preview=useQuery({
+  queryKey:["launcher-assistant","snapshot",identity,projectId,requestId,runId,zh],
+  queryFn:({signal})=>readLauncherAssistantTaskSource(identity,signal,
+   ()=>previewTeamSnapshot({projectId,requestId,runId},identity,zh)),
+  enabled:false,retry:false,gcTime:0,
+ });
+ return <section className={styles.section}>
+  <VButton variant="secondary" isPending={preview.isFetching}
+   onPress={()=>{setCopied(undefined);void preview.refetch();}}>
+   {zh?"预览脱敏快照":"Preview safe snapshot"}
+  </VButton>
+  {preview.isError && <p role="status">{zh?"暂时无法核对原团队运行，请稍后重试。":"Cannot verify this run. Try again later."}</p>}
+  {preview.isSuccess && !preview.isFetching && <>
+   <p className={styles.summary}>{preview.data}</p>
+   <VButton variant="secondary" onPress={async()=>setCopied(await copyTextToClipboard(preview.data))}>
+    {zh?"复制以上快照":"Copy this snapshot"}
+   </VButton>
+   {copied!==undefined && <span role="status">{copied?(zh?"已复制":"Copied"):(zh?"请检查剪贴板权限":"Check clipboard access")}</span>}
+  </>}
+ </section>;
+}
+type Props={task:AssistantTask;lang:"zh"|"en";actionsEnabled:boolean;cleanupBusy:boolean;onClose:()=>void;onReview:(task:AssistantTask,plan?:boolean)=>void;onApproval:(task:AssistantDispatchTask)=>void;onDelete:(task:AssistantTask)=>void;onCloseAutoFocus:(event:Event)=>void};
 export function LauncherAssistantTaskDetail({task,lang,actionsEnabled,cleanupBusy,onClose,onReview,onApproval,onDelete,onCloseAutoFocus}:Props){
+ const model=useLauncherTasks();
  const [references,setReferences]=useState(false);const copy=COPY[lang];
  const pending=task.kind==="dispatch"&&task.cleanupPending===true;
  const failureLabel=task.state==="failed"?dispatchFailureCodeLabel(task.errorCode,lang):"";
@@ -33,6 +63,12 @@ export function LauncherAssistantTaskDetail({task,lang,actionsEnabled,cleanupBus
   <div className={styles.detail}>
   <div className={styles.section}>
   <div className={styles.meta}><span>{copy.owner}：{taskCardOwner(task,lang)}</span><VChip tone={pending?"warning":COPY[lang].states[task.state].tone}>{taskCardState(task,lang)}</VChip></div>
+  {task.sourceAvailable && task.receiptBound && !pending && !task.conflictingObservations &&
+   (task.state==="stopped" || task.state==="failed" || task.state==="awaiting_verification") &&
+    <VButton variant="secondary" onPress={()=>onReview(task,true)} isDisabled={!actionsEnabled}>
+      {task.state==="awaiting_verification"?(lang==="zh"?"请助理核对验收证据":"Check acceptance evidence"):
+       (lang==="zh"?"请助理评估恢复或重试":"Assess recovery or retry")}
+    </VButton>}
   {titleMissing?<p className={styles.context}>{lang==="zh"?"原任务未提供可读名称，可在关联对话中核对。":"The original task has no readable name. Check its linked conversation."}</p>:null}
   <p className={styles.context}>{copy.project}：{task.projectName||copy.notProvided} · {copy.updated}：{time(task.updatedAt)}</p>
   {task.kind==="team_run"&&!task.currentAgentName?<p className={styles.context}>{lang==="zh"?"来源尚未提供当前负责的 Agent。":"The source has not reported a current responsible Agent."}</p>:null}
@@ -58,6 +94,10 @@ export function LauncherAssistantTaskDetail({task,lang,actionsEnabled,cleanupBus
   <section className={styles.section}><h2 className={styles.heading}>{task.state==="failed"?(lang==="zh"?"失败原因":"Failure reason"):task.state==="awaiting_verification"?(lang==="zh"?"执行结果":"Execution result"):copy.summary}</h2>{failureLabel?<p className={styles.context}>{failureLabel}</p>:null}<p className={styles.summary}>{summary}</p></section>
   {task.state==="failed"&&task.resultSummary?<section className={styles.section}><h2 className={styles.heading}>{copy.summary}</h2><p className={styles.summary}>{task.resultSummary}</p></section>:null}
   {task.state==="awaiting_verification"?<p className={styles.context}>{copy.executionEnded}</p>:null}
+  {actionsEnabled && model?.identity && model.projectIndexSupported && task.kind==="team_run" &&
+   task.originAction==="team_run" && task.sourceAvailable && task.receiptBound && !task.conflictingObservations &&
+   task.projectId && task.runId && <SnapshotPreview key={task.runId} identity={model.identity}
+    projectId={task.projectId} runId={task.runId} requestId={task.requestId} zh={lang==="zh"}/>}
   <VButton variant="ghost" density="compact" className="justify-self-start" aria-expanded={references} onClick={()=>setReferences(value=>!value)}>{references?(lang==="zh"?"收起引用信息":"Hide references"):(lang==="zh"?"引用信息":"References")}</VButton>
   {references?<div className={styles.section}>{task.kind==="team_run"&&task.lastKnown?<p className={styles.context}>{copy.lastVerified}</p>:null}<dl className={styles.references}>
    {ref(copy.created+"：",time(task.createdAt))}{ref(copy.projectId,task.projectId)}

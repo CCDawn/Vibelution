@@ -1821,6 +1821,8 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                 except Exception:
                     runtime_maintenance_status = {"state": "unavailable"}
             return {**result, **({"teamRunsVersion": 1} if supported else {}),
+                    **({"projectTasksVersion": 1} if callable(getattr(getattr(dispatch, "management", None),
+                                                                     "active_tasks", None)) else {}),
                     **({"followupQueueVersion": 1} if queue_supported else {}),
                     **({"nativeSubmissionReceiptVersion": 1} if receipt_supported else {}),
                     **({"patrol": patrol_status} if patrol_status is not None else {}),
@@ -1884,6 +1886,42 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
         return setter(payload.maxCallsPerTurn, payload.revision)
 
     from .team_task_cards import TeamTaskCardsError, TeamTaskCardsPage, read_team_task_cards
+    from .project_task_cards import ProjectIndexPage, TeamSnapshot, read_project_index, read_team_snapshot
+
+    def project_task_owner():
+        identity = getattr(native, "assistant", None)
+        if not isinstance(identity, dict):
+            identity = getattr(app.state, "assistant", {}).get("assistant")
+        return {key: identity[key] for key in ("agentId", "directSessionId")}
+
+    @app.get("/api/assistant/team-snapshot", response_model=TeamSnapshot)
+    async def team_snapshot(request: Request, response: Response, projectId: str, requestId: str, runId: str):
+        if len(request.query_params.multi_items()) != 3:
+            raise HTTPException(422, detail="team_snapshot_invalid")
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            owner = project_task_owner()
+            snapshot = await read_team_snapshot(dispatch, owner, projectId, requestId, runId)
+            if project_task_owner() != owner:
+                raise ValueError("owner_changed")
+            return snapshot
+        except Exception:
+            raise HTTPException(503, detail="team_snapshot_unavailable") from None
+
+    @app.get("/api/assistant/project-tasks", response_model=ProjectIndexPage)
+    async def project_tasks(request: Request, response: Response, offset: int = Query(0, ge=0, le=10000)):
+        if set(request.query_params) - {"offset"} or len(request.query_params.getlist("offset")) > 1:
+            raise HTTPException(422, detail="project_tasks_invalid")
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            owner = project_task_owner()
+            page = await read_project_index(dispatch, owner, offset)
+            if project_task_owner() != owner:
+                raise ValueError("owner_changed")
+            return page
+        except Exception:
+            raise HTTPException(503, detail="project_tasks_unavailable") from None
+
 
     @app.get("/api/assistant/team-runs", response_model=TeamTaskCardsPage)
     async def team_runs(request: Request, response: Response):

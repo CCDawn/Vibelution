@@ -159,8 +159,11 @@ def _run_golden(env, mode):
     return hits, misses
 
 
-def test_bm25_golden_set_baseline_ratchet(eval_env):
+def test_bm25_golden_set_baseline_ratchet(eval_env, record_property):
     hits, misses = _run_golden(eval_env, "bm25")
+    for group, count in hits.items():
+        record_property("bm25_top5_" + group, count)
+        record_property("bm25_top5_" + group + "_total", sum(row[0] == group for row in GOLDEN_QUERIES))
 
     # 2026-10-11 基线：BM25 精确术语查询 5/5 全命中（目标条目均为 rank 1）。
     assert hits["exact"] >= BM25_EXACT_FLOOR, misses
@@ -193,7 +196,7 @@ def _semantic_probe():
     return True, cache, "ready"
 
 
-def test_hybrid_golden_set_semantic_layer(eval_env, monkeypatch):
+def test_hybrid_golden_set_semantic_layer(eval_env, monkeypatch, record_property):
     available, cache, reason = _semantic_probe()
     if not available:
         pytest.skip(f"语义层不可用，跳过 hybrid 评测：{reason}")
@@ -205,6 +208,9 @@ def test_hybrid_golden_set_semantic_layer(eval_env, monkeypatch):
     assert built["indexedItemCount"] == len(EVAL_ITEMS)
 
     hits, misses = _run_golden(eval_env, "hybrid")
+    for group, count in hits.items():
+        record_property("hybrid_top5_" + group, count)
+        record_property("hybrid_top5_" + group + "_total", sum(row[0] == group for row in GOLDEN_QUERIES))
     # 模型就绪时 exact/dated 仍必须全命中：hybrid=RRF(向量, BM25)，BM25 侧目标条目
     # 本来就是 rank 1，RRF 融合后不会掉出 top-5。
     assert hits["exact"] >= BM25_EXACT_FLOOR, misses

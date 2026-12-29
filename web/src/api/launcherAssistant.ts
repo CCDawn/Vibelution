@@ -125,6 +125,7 @@ export type LauncherAssistantStatus = {
   followupQueueVersion?: 1;
   submissionReceiptVersion?: 1;
   teamRunsVersion?: 1;
+  projectTasksVersion?: 1;
   assistantAvatarVersion?: 1;
   assistantAvatarRevision?: string | null;
   operatorAssetsVersion?: 1;
@@ -197,6 +198,8 @@ export type LauncherDispatchApprovalPreview = {
 export type LauncherAssistantRequest =
   | { operation: "previewTaskCleanup" | "executeTaskCleanup"; agentId: string; directSessionId: string; targets: LauncherTaskCleanupTarget[]; fingerprint?: string }
   | { operation: "teamRuns"; cursor?: string }
+  | { operation: "projectTasks"; offset: number }
+  | { operation: "teamSnapshot"; projectId: string; requestId: string; runId: string }
   | { operation: "setModel"; modelId: string }
   | { operation: "dawnControl"; text: string }
   | { operation: "budgetParameters" }
@@ -505,6 +508,7 @@ export async function getLauncherAssistantStatus(): Promise<LauncherAssistantSta
     || ![result.assistant.agentId, result.assistant.directSessionId, result.assistant.displayName].every(value => typeof value === "string" && value.trim())) {
     throw new Error("个人助理身份不可用。");
   }
+  if (result.projectTasksVersion !== undefined && result.projectTasksVersion !== 1) throw new Error("个人助理项目索引版本不可用。");
   if (result.teamRunsVersion !== undefined && result.teamRunsVersion !== 1) throw new Error("个人助理团队运行版本不可用。");
   if (Object.prototype.hasOwnProperty.call(result, "operatorAssetsVersion") && result.operatorAssetsVersion !== 1) {
     throw new Error("个人助理图片资源版本不可用。");

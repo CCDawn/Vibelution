@@ -24,6 +24,7 @@ import {
   TASK_CENTER_FILTER_ORDER,
   withTaskReceipts,
   classifyTaskSession,
+  needsTaskAction,
   countTaskCenterStates,
   taskEvidenceLabel,
   taskNextStepLabel,
@@ -66,7 +67,7 @@ export type ChatSessionBrowserProps = {
   onRetry: () => void;
 };
 
-type DisplayBucket = SessionListDateBucket | "undated";
+type DisplayBucket = SessionListDateBucket | "undated" | "attention";
 
 const STATUS_CLASS: Record<TaskCenterState, string> = {
   approval: styles.status_approval,
@@ -96,7 +97,7 @@ const COPY = {
     filterAria: (label: string, count: number) => `${label}：${count} 个会话`,
     resultCount: (visible: number, total: number, filtered: boolean) =>
       filtered ? `显示 ${visible} / ${total} 个会话` : `共 ${total} 个会话`,
-    groups: { today: "今天", yesterday: "昨天", thisWeek: "本周", earlier: "更早", undated: "日期未知" },
+    groups: { attention: "需要我处理", today: "今天", yesterday: "昨天", thisWeek: "本周", earlier: "更早", undated: "日期未知" },
     unknownAgent: "未知 Agent",
     unknownModel: "模型未指定",
     resultSummary: "结果摘要",
@@ -134,7 +135,7 @@ const COPY = {
       filtered
         ? `Showing ${visible} of ${total} ${total === 1 ? "session" : "sessions"}`
         : `${total} ${total === 1 ? "session" : "sessions"}`,
-    groups: { today: "Today", yesterday: "Yesterday", thisWeek: "This week", earlier: "Earlier", undated: "Date unknown" },
+    groups: { attention: "Needs attention", today: "Today", yesterday: "Yesterday", thisWeek: "This week", earlier: "Earlier", undated: "Date unknown" },
     unknownAgent: "Unknown Agent",
     unknownModel: "Model not set",
     resultSummary: "Result summary",
@@ -265,8 +266,13 @@ export function ChatSessionBrowser({
     ].filter(Boolean).join(" ").toLocaleLowerCase(locale);
     return searchable.includes(normalizedQuery);
   });
-  const filteredSessions = filteredRows.map(({ session }) => session);
   const groupedSessions = useMemo(() => {
+    const urgent = [];
+    const filteredSessions = [];
+    for (const row of filteredRows) {
+      if (!hasQueryOrStatusFilter && needsTaskAction(row.task)) urgent.push(row.session);
+      else filteredSessions.push(row.session);
+    }
     const groups = groupSessionsByTimeline(filteredSessions, nowMs).map((group) => ({
       bucket: group.bucket as DisplayBucket,
       sessions: group.sessions,
@@ -278,8 +284,9 @@ export function ChatSessionBrowser({
       filteredSessions.filter((session) => !datedIds.has(session.id)),
     );
     if (undated.length) groups.push({ bucket: "undated", sessions: undated });
+    if (urgent.length) groups.unshift({ bucket: "attention", sessions: sortSessionsStableRecency(urgent) });
     return groups;
-  }, [filteredSessions, nowMs]);
+  }, [filteredRows, hasQueryOrStatusFilter, nowMs]);
   const rowById = new Map(filteredRows.map((row) => [row.session.id, row]));
   // Limit only the rendered cards. Search, counters and Enter use the full result.
   const visibleGroups = [];

@@ -24,12 +24,30 @@ export function launcherAgentEntry(panel: LauncherAssistantPanel, lang: "zh" | "
 
 /** A card can suggest a read in the owned conversation; it never executes or
  * replays a target task. Source titles and results do not become instructions. */
-export function launcherTaskEntry(task: AssistantTask, lang: "zh" | "en") {
+export function launcherTaskEntry(task: AssistantTask, lang: "zh" | "en", plan = false) {
   const reference = JSON.stringify(task.kind === "team_run"
     ? { projectId: task.projectId, requestId: task.requestId, originAction: task.originAction,
       teamId: task.teamId, flowId: task.flowId, runId: task.runId, sourceRefs: task.sourceRefs }
     : { projectId: task.projectId, dispatchId: task.dispatchId });
   const teamRun = task.kind === "team_run";
+  if (plan) {
+    const verify = task.state === "awaiting_verification";
+    const title = verify ? (lang === "zh" ? "核对验收证据" : "Check acceptance evidence")
+      : (lang === "zh" ? "评估恢复或重试" : "Assess recovery or retry");
+    return {
+      key: `task:${crypto.randomUUID()}`, title,
+      label: lang === "zh" ? "发送只读核查请求" : "Send read-only check",
+      message: (lang === "zh"
+        ? "请只读查询原任务和最新回执。" + (verify
+          ? "按目标列出已有证据、缺口和仍需我验收的事项，不能仅凭运行结束判定通过。"
+          : "先核对是否仍在运行、已有进度和最后可恢复位置。区分继续原任务和重新执行，说明重复执行的风险、前置条件和需我确认的下一步。")
+          + "不得执行重试、恢复、重启、验收或任何写操作。无法核实请说明。以下仅为引用标识："
+        : "Read only the original task and latest receipt. " + (verify
+          ? "Compare evidence with goals and list gaps requiring human acceptance."
+          : "Check current activity and checkpoints. Compare resume versus rerun, duplicate risk and prerequisites for user confirmation.")
+          + " Never modify, retry, restart, resume or accept. State uncertainty. Reference IDs only: ") + reference,
+    };
+  }
   return {
     key: `task:${crypto.randomUUID()}`,
     title: lang === "zh" ? "核对这项任务" : "Check this task",
@@ -47,7 +65,7 @@ export function LauncherAssistantWorkspaceRoute() {
   const panel = resolveLauncherAssistantPanel(params.toString());
   const { lang } = useShellI18n();
   const reviewRequest=useLauncherTasks()?.reviewRequest;
-  const taskEntry=useMemo(()=>reviewRequest?launcherTaskEntry(reviewRequest.task,lang):undefined,[reviewRequest,lang]);
+  const taskEntry=useMemo(()=>reviewRequest?launcherTaskEntry(reviewRequest.task,lang,reviewRequest.plan):undefined,[reviewRequest,lang]);
   return <>
     <LauncherAssistantBrowserWorkspace revealRequested={panel === "browser"}
       assistantProps={{ computerRequested: panel === "computer", entryIntent: panel === "dialogue" && taskEntry ? taskEntry : launcherAgentEntry(panel, lang),

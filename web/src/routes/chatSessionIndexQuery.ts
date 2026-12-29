@@ -287,7 +287,8 @@ export function useSessionIndexQuery({
     enabled,
     queryFn: async ({ pageParam, signal }) => {
       const payload = await querySessions({
-        limit: SESSION_INDEX_PAGE_SIZE,
+        // Keep first paint small. The cursor is a server offset, independent of page size.
+        limit: pageParam ? 100 : SESSION_INDEX_PAGE_SIZE,
         cursor: String(pageParam || ""),
         q: normalizedQueryText,
         sort: normalizedSort || undefined,

@@ -10,6 +10,20 @@ import { mainLineCommandResultPath } from "../src/lifecycle/mainLine/commandEvid
 import { waitForMainLineIntentPersistence } from "../src/lifecycle/mainLine/commandQueue.js";
 import { runWorkbenchLifecycle, type RunWorkbenchLifecycleInput } from "../src/process/workbenchLifecycle.js";
 
+// Change a sibling directory after ancestor discovery, before the receipt read.
+const sibling = vi.hoisted(() => ({ create: "" }));
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, lstatSync(path: string, ...args: []) {
+    if (sibling.create && /[\\/]results[\\/].+\.json$/.test(path)) {
+      const directory = sibling.create;
+      sibling.create = "";
+      fs.mkdirSync(directory);
+    }
+    return fs.lstatSync(path, ...args);
+  } };
+});
+
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10 }); });
 function setup(realNative = false, overrides: Partial<AssistantProjectLifecycleOptions> = {}) {
@@ -130,6 +144,19 @@ describe("assistant durable lifecycle request recovery", () => {
     expect(JSON.stringify(first)).not.toContain(f.root);
     expect(JSON.stringify(first)).not.toContain("SECRET");
     expect(JSON.stringify(first)).not.toContain("cmd_");
+  });
+
+  it("reads the same receipt while a sibling directory is created under the project", async () => {
+    const f = setup();
+    const first = await f.make().dispatch(f.request);
+    expect(first.state).toBe("completed");
+    sibling.create = join(f.root, "unrelated-folder");
+    try {
+      const recovered = await f.make().receipt(f.request);
+      expect(sibling.create).toBe("");
+      expect(recovered).toEqual(first);
+      expect(f.execute).toHaveBeenCalledTimes(1);
+    } finally { sibling.create = ""; }
   });
 
   it("never replays a reservation left unbound by a crash", async () => {

@@ -1068,3 +1068,20 @@ until functional/data handoff and real-model acceptance permit retirement.
 ## Goal-driven team assembly
 
 `team_run` accepts an optional versioned blueprint with per-member models, missions and fixed capability presets. A separate explicit `teams:run:blueprint` scope is required; original template calls keep their request fingerprints. Creation checkpoints and execution Session configuration pins reuse native owners. Original `team_status`, `team_result` and patrol deliver the result. See [automation contract](../../docs/ops/assistant-team-automation.md) for recovery, permissions and execution limits.
+
+### Cross-project task center
+
+The private host advertises `projectTasksVersion: 1` for project activity reads.
+`GET /api/assistant/project-tasks?offset=0` reads up to twelve registered
+projects and six native index entries per project. Existing `tasks:read` grants
+and registration bindings are checked before and after the read. The response
+distinguishes denied, unavailable and ready sources. An empty index cannot
+establish that a project is idle. Never use these counts to authorize restart.
+
+`GET /api/assistant/team-snapshot?projectId=…&requestId=…&runId=…` is a separate,
+explicit preview of a registered `team_run` association. It re-reads the verified
+receipt and returns the time, total, truncation flag and latest role status
+within the bounded attempts. Numbers are local aliases for this snapshot.
+Only a role awaiting input in a waiting run may carry a session reference.
+No transcript, target text or result body is loaded. Neither endpoint grants
+access, writes history, accepts a result, or starts a task.

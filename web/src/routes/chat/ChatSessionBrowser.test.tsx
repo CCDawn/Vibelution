@@ -118,6 +118,7 @@ function visibleRowIds(host: HTMLElement) {
 }
 
 afterEach(() => {
+  sessionStorage.removeItem("vibelution.briefing.v1");
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
@@ -139,6 +140,7 @@ describe("ChatSessionBrowser task center", () => {
     await preview.update(data);
     expect(button("12 小时").getAttribute("aria-pressed")).toBe("true");
     expect(button("仅待处理").getAttribute("aria-pressed")).toBe("true");
+    expect(JSON.parse(sessionStorage.getItem("vibelution.briefing.v1")!)).toMatchObject({actionOnly:true});
     expect(preview.host.textContent).toContain("没有待处理事项");
     await preview.unmount();
   });

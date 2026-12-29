@@ -53,6 +53,8 @@ beforeEach(() => {
   previewReply = async request => preview(request); executeReply = async request => outcome(request);
   invoke = vi.fn(async (request: { operation: string; cursor?: string } & Partial<CleanupRequest>) => {
     if (request.operation === "status") return status;
+    if (request.operation === "projectTasks") return { assistant: status.assistant, offset: 0, totalProjects: 1,
+      observedAt: new Date().toISOString(), projects: [{projectId:"project-1",projectName:"",state:"not_authorized",index:null}] };
     if (request.operation === "dispatches") return { dispatches: await dispatchReply() };
     if (request.operation === "teamRuns") return teamReply(request.cursor);
     if (request.operation === "previewTaskCleanup") return previewReply(request as CleanupRequest);
@@ -309,4 +311,21 @@ describe("cleanup focus recovery", () => {
     await settle(32);
     expect(focus).not.toHaveBeenCalled();
   });
+});
+
+it("loads project activity only on demand and never executes when inspecting a task", async () => {
+  status.projectTasksVersion = 1;
+  await render();
+  expect(requests("projectTasks")).toHaveLength(0);
+  await click("跨项目任务中心");
+  await settle();
+  const center = document.querySelector("[data-project-task-center]")!;
+  expect(requests("projectTasks")).toHaveLength(1);
+  expect(center.textContent).toContain("缺少任务读取授权");
+  expect(center.textContent).toContain("待验收 2");
+  await act(async () => center.querySelector<HTMLButtonElement>("button[role=tab][aria-selected=true]")?.click());
+  await click("完成");
+  await settle();
+  expect(document.querySelector("[data-project-task-center]")).toBeNull();
+  expect(executed()).toEqual([]);
 });

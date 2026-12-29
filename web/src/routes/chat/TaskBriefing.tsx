@@ -50,8 +50,20 @@ function BriefingSection({ group, format, lang, onOpen }: Pick<Props, "lang" | "
 
 export function TaskBriefing({ rows, lang, onOpen, warning, loading }: Props) {
   const zh = lang === "zh";
-  const [hours, setHours] = useState(24);
-  const [actionOnly, setActionOnly] = useState(false);
+  const [initial] = useState(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("vibelution.briefing.v1") || "null");
+      if (saved && BRIEFING_PERIODS.includes(saved.hours) && typeof saved.actionOnly === "boolean")
+        return { hours: Number(saved.hours), actionOnly: Boolean(saved.actionOnly) };
+    } catch { /* Storage is optional in a restricted browser. */ }
+    return { hours: 24, actionOnly: false };
+  });
+  const [hours, setHours] = useState(initial.hours);
+  const [actionOnly, setActionOnly] = useState(initial.actionOnly);
+  useEffect(() => {
+    try { sessionStorage.setItem("vibelution.briefing.v1", JSON.stringify({hours, actionOnly})); }
+    catch { /* Do not persist any session content. */ }
+  }, [hours, actionOnly]);
   const [feedback, setFeedback] = useState("");
   const [, refresh] = useState(0);
   useEffect(() => {
@@ -89,6 +101,7 @@ export function TaskBriefing({ rows, lang, onOpen, warning, loading }: Props) {
             {zh ? "仅待处理" : "Action needed only"}
           </VButton>
           <VButton variant="secondary" icon={<Copy size={14} aria-hidden="true" />}
+            tooltip={zh?"含任务标题和结果摘要，分享前请核对":"Includes titles and summaries. Review before sharing."}
             isDisabled={!report.visible.length} onPress={copy}>
             {zh ? "复制简报" : "Copy briefing"}
           </VButton>

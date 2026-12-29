@@ -1,3 +1,4 @@
+import { useLauncherTasks } from "../routes/desktopPet/assistantTasks/LauncherTaskContext";
 import { updateConsentKey, updateImpact } from "./launcherUpdateImpact";
 import { useNowTick } from "./useNowTick";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,6 +13,7 @@ import { refreshUpdateFreshness, UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_
 
 export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "en"; onDefer?: () => void; onBack?: () => void }) {
   const zh = lang === "zh";
+  const taskCenter = useLauncherTasks();
   const canRestart = hasLauncherIpcBridge();
   const [confirming, setConfirming] = useState(false);
   const updateLock = useRef(false);
@@ -168,7 +170,7 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     }
   }
   const hint = !canRestart
-    ? (zh ? "请从系统托盘打开启动器，选择「设置 → 版本更新」检查并更新桌面应用。" : "Open Launcher from the system tray and choose Settings → Updates to check and update the desktop app.")
+    ? (zh ? "Windows 桌面端请从系统托盘打开启动器，选择「设置 → 版本更新」检查并更新桌面应用。" : "On Windows, open Launcher from the system tray and choose Settings → Updates to check and update the desktop app.")
     : unknown && isLauncherIdentityMissing(freshness)
       ? (zh ? "缺少桌面构建信息，无法判断是否有更新。请在完成桌面构建后重新检测。" : "Desktop build details are missing. Check again after building the desktop app.")
     : unknown
@@ -218,6 +220,13 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
           : "Check Task Center after restart. Only resumable tasks can continue from a saved checkpoint."}</p>
       </details> : null}
     </section> : null}
+    {!busy && !checking && taskCenter?.showCenter && <div className={styles.metadata}>
+      <p>{zh?"重启后先核对原任务的最新进度，避免重复启动。":"Check original task progress after restart before retrying."}</p>
+      <VButton variant="secondary" isDisabled={!taskCenter.enabled} onPress={()=>{
+        taskCenter.showCenter?.();
+        void taskCenter.refresh();
+      }}>{zh?"核对任务进度":"Check task progress"}</VButton>
+    </div>}
     <div className={styles.pageActions} data-update-section="actions">
       {showRestart && !busy && onDefer ? <VButton variant={caution ? "primary" : "secondary"} isDisabled={validating} onPress={onDefer}>
         {zh ? "暂不更新" : "Not now"}

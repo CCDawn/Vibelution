@@ -80,6 +80,8 @@ export type AssistantHostRequest =
   | AssistantQueuedTurnRequest
   | { operation: "previewTaskCleanup" | "executeTaskCleanup"; agentId: string; directSessionId: string; targets: unknown[]; fingerprint?: string }
   | { operation: "teamRuns"; cursor?: string }
+  | { operation: "projectTasks"; offset: number }
+  | { operation: "teamSnapshot"; projectId: string; requestId: string; runId: string }
   | { operation: "setModel"; modelId: string }
   | { operation: "dawnControl"; text: string }
   | { operation: "budgetParameters" }
@@ -116,7 +118,7 @@ export type AssistantHostRequest =
 
 /** Read-only requests still drain with migration, but cannot submit new work. */
 const LIFECYCLE_READ_OPERATIONS: ReadonlySet<AssistantHostRequest["operation"]> = new Set([
-  "status", "detail", "dispatches", "teamRuns", "config", "approvals", "curation",
+  "status", "detail", "dispatches", "teamRuns", "projectTasks", "teamSnapshot", "config", "approvals", "curation",
   "operatorAsset", "assistantAvatar", "computerState", "readAttachment", "budgetParameters", "usageSummary"
 ]);
 
@@ -1170,7 +1172,7 @@ export class AssistantHost {
       // acknowledgePatrolDelivery is a patrol-ledger-only write: it never
       // reaches the native Session, so the banner exit stays live while a
       // migration fence holds ordinary writers.
-      const safeWhileWaiting = ["status", "detail", "dispatches", "teamRuns", "config", "approvals", "curation", "operatorAsset", "assistantAvatar", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "acknowledgePatrolDelivery", "stop", "computerState"]
+      const safeWhileWaiting = ["status", "detail", "dispatches", "teamRuns", "projectTasks", "teamSnapshot", "config", "approvals", "curation", "operatorAsset", "assistantAvatar", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "acknowledgePatrolDelivery", "stop", "computerState"]
         .includes(captured.operation);
       // Confirmation only settles an existing native waiter; it remains a
       // counted writer in the host barrier even after admission is sealed.
@@ -1293,6 +1295,29 @@ export class AssistantHost {
         return await this.rpc(generation, `/api/assistant/task-cleanup/${execute ? "execute" : "preview"}`, "POST",
           { agentId: payload.agentId, directSessionId: payload.directSessionId, targets: payload.targets,
             ...(execute ? { fingerprint: payload.fingerprint } : {}) }, 60_000);
+      }
+      case "teamSnapshot": {
+        const { projectId, requestId, runId } = payload;
+        if (!ownKeys(payload, ["operation", "projectId", "requestId", "runId"])
+          || ![projectId, requestId, runId].every(id => typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/.test(id)))
+          throw new HostError("ASSISTANT_REQUEST_INVALID");
+        if (this.projectsSuspended) throw new HostError("ASSISTANT_PROJECTS_SUSPENDED");
+        const query = new URLSearchParams({ projectId, requestId, runId });
+        const result = await this.rpc(generation, "/api/assistant/team-snapshot?" + query, "GET", undefined, READ_MS);
+        if (identity(result) !== generation.sessionId
+          || (result as { assistant: { agentId: string } }).assistant.agentId !== generation.agentId)
+          throw new HostError("ASSISTANT_IDENTITY_INVALID");
+        return result;
+      }
+      case "projectTasks": {
+        if (!ownKeys(payload, ["operation", "offset"]) || !Number.isSafeInteger(payload.offset)
+          || payload.offset < 0 || payload.offset > 10000) throw new HostError("ASSISTANT_REQUEST_INVALID");
+        if (this.projectsSuspended) throw new HostError("ASSISTANT_PROJECTS_SUSPENDED");
+        const result = await this.rpc(generation, `/api/assistant/project-tasks?offset=${payload.offset}`, "GET", undefined, READ_MS);
+        if (identity(result) !== generation.sessionId
+          || (result as { assistant: { agentId: string } }).assistant.agentId !== generation.agentId)
+          throw new HostError("ASSISTANT_IDENTITY_INVALID");
+        return result;
       }
       case "teamRuns": {
         if (!ownKeys(payload, ["operation", "cursor"])

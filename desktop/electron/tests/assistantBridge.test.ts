@@ -9,7 +9,7 @@ import type { AssistantHostRequest } from "../src/assistant/assistantHost.js";
  * member missing from this list, so a new host verb cannot land silently.
  */
 const HOST_REQUEST_OPERATIONS: readonly AssistantHostRequest["operation"][] = [
-  "previewTaskCleanup", "executeTaskCleanup", "teamRuns", "setModel", "setManagementPermissionPreset", "dawnControl", "budgetParameters", "setBudgetParameters", "usageSummary",
+  "previewTaskCleanup", "executeTaskCleanup", "teamRuns", "projectTasks", "teamSnapshot", "setModel", "setManagementPermissionPreset", "dawnControl", "budgetParameters", "setBudgetParameters", "usageSummary",
   "detail", "submissionReceipt", "status", "dispatches", "config", "approvals", "assistantAvatar", "readConversationReports",
   "resolveApproval", "previewDispatchApproval", "declineDispatchApproval", "decideDispatchApproval",
   "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance",

@@ -8,6 +8,7 @@ import { taskCleanupTargets, taskGroup, taskTime, useAssistantTaskCleanup, type 
 import { LauncherTaskCleanupDialog } from "./LauncherTaskCleanupDialog";
 import { LauncherAssistantTaskDetail } from "./LauncherAssistantTaskDetail";
 import { launcherAssistantBridgeUnavailable, launcherAssistantHostRequirement } from "../launcherAssistantModel";
+import { ProjectTaskDialog } from "./LauncherTaskCenter";
 import { LauncherTaskContext, usePublishLauncherTaskNotices, type TaskReviewRequest } from "./LauncherTaskContext";
 import { LauncherAssistantTaskSidebar } from "./LauncherAssistantTaskSidebar";
 import { readLauncherAssistantTaskSource } from "../launcherAssistantTaskReads";
@@ -22,6 +23,7 @@ type TaskFocus = { identity: string; id: string | null; prior: HTMLElement | nul
 /** One Launcher owner for identity-scoped reads, selection and guarded cleanup.
  * Desktop/mobile navigation share this provider; native stores remain authoritative. */
 export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversation,children,routePath,lang="zh"}:Props){
+ const [center,setCenter]=useState("");
  const [selection,setSelection]=useState<{id:string;identity:string}|null>(null);
  const [reviewRequest,setReviewRequest]=useState<TaskReviewRequest|null>(null);
  const returnFocus=useRef<TaskFocus|null>(null);
@@ -95,7 +97,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
   activeView.current.canAct = reading;
   const canReadSource = () => document.visibilityState !== "hidden" && activeView.current.mounted
     && activeView.current.canAct && activeView.current.identity === identity;
-  useEffect(()=>{if(!identityConfirmed){setSelection(null);setReviewRequest(null);}},[identityConfirmed,identity]);
+  useEffect(()=>{if(!identityConfirmed){setCenter("");setSelection(null);setReviewRequest(null);}},[identityConfirmed,identity]);
   const teamSupported = identityConfirmed && status.data?.teamRunsVersion === 1;
   const teamEnabled = reading && teamSupported;
   const dispatches = useQuery({
@@ -191,8 +193,12 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
       await Promise.allSettled([dispatches.refetch(), ...(result.data.teamRunsVersion === 1 ? [teamRuns.refetch()] : [])]);
     }
   };
-  const more = async (group: "attention"|"active"|"ended") => {
+  const more = async (group: "attention"|"active"|"ended"|"all") => {
     if(!activeView.current.mounted || !activeView.current.canAct || activeView.current.identity!==identity)return;
+    if(group==="all"){
+      if(teamEnabled && teamRuns.hasNextPage && !teamRuns.isFetching) await teamRuns.fetchNextPage();
+      return;
+    }
     const loaded=tasks.filter(task=>taskGroup(task)===group).length;
     if (loaded<=shown && teamRuns.hasNextPage && teamEnabled) await teamRuns.fetchNextPage();
     if (activeView.current.mounted && activeView.current.canAct && activeView.current.identity === identity)
@@ -257,9 +263,9 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
   returnFocus.current={identity,id:task.id,prior:trigger??null};setSelection({id:task.id,identity});
  };
  const closeTask=()=>setSelection(null);
- const review=(task:AssistantTask)=>{
+ const review=(task:AssistantTask,plan=false)=>{
   if(!activeView.current.canAct || activeView.current.identity!==identity)return;
-  setReviewRequest({task,nonce:crypto.randomUUID(),identity});closeTask();onReview?.(task);onOpenConversation?.();
+  setReviewRequest({task,plan,nonce:crypto.randomUUID(),identity});closeTask();onReview?.(task);onOpenConversation?.();
  };
  const approve=(task:AssistantDispatchTask)=>{
   if(!activeView.current.canAct || activeView.current.identity!==identity)return;
@@ -285,7 +291,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
    (anchor.id?[...rowTargets,anchor.prior,...categories,...navigation]:[anchor.prior,...categories,...navigation]).find(visible)?.focus();
   });
  };
- const context={identity,tasks,loading,unavailable,refreshing,teamUnavailable:teamSupported&&teamRuns.isError,
+ const context={showCenter:()=>{if(canReadSource())setCenter(identity);},projectIndexSupported:status.data?.projectTasksVersion===1,identity,tasks,loading,unavailable,refreshing,teamUnavailable:teamSupported&&teamRuns.isError,
   partial:teamPartial,historyIncomplete,legacyUnrecoverable,invalid:feed.invalidRecords,enabled:reading,shown,hasNextPage:teamEnabled&&Boolean(teamRuns.hasNextPage)&&!teamRuns.isError,
   loadingMore:teamRuns.isFetchingNextPage,selectedId:selected?.id??null,cleanableCount:cleanable.length,
   cleanupBusy:cleanup.busy,canCleanCompleted:cleanable.length>0||(teamEnabled&&Boolean(teamRuns.hasNextPage)),
@@ -328,6 +334,7 @@ usePublishLauncherTaskNotices({...context,
  },lang);
  return <LauncherTaskContext.Provider value={missingDesktop ? null : context}>
   {children??<LauncherAssistantTaskSidebar lang={lang}/>}
+  {reading && center===identity && <ProjectTaskDialog key={identity} model={context} lang={lang} close={()=>setCenter("")}/>}
   {selected?<LauncherAssistantTaskDetail key={JSON.stringify([identity,selected.id])} task={selected} lang={lang}
    actionsEnabled={reading} cleanupBusy={cleanup.busy} onClose={closeTask} onReview={review} onApproval={approve} onDelete={remove}
    onCloseAutoFocus={event=>restoreFocus(event,returnFocus.current)}/>:null}

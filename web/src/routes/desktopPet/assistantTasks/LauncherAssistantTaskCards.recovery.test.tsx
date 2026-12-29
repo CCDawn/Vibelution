@@ -528,3 +528,18 @@ expect(vi.mocked(postBrowserTelemetry).mock.calls
     expectReadOnly();
   });
 });
+
+it("announces a new completion once, without treating old receipts as changes", async () => {
+  rows[0].receipt = {taskId:"native-0", status:"running", shouldPoll:true};
+  await render();
+  expect(notices).toEqual([]);
+  rows = terminalDispatches();
+  await refresh();
+  expect(notices).toHaveLength(1);
+  expect(notices[0].description).toContain("1 项待验收");
+  await refresh();
+  expect(notices).toHaveLength(1);
+  await act(async()=>{notices[0].actions![0].run();});
+  expect(document.querySelector("[data-project-task-center]")).toBeTruthy();
+  expectReadOnly();
+});
