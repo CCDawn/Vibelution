@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -151,6 +152,35 @@ def test_ordinary_runtime_event_is_append_only_and_keeps_incremental_sequence(tm
         if line.strip()
     ]
     assert [row["seq"] for row in rows[-2:]] == [42, 43]
+
+
+@pytest.mark.skipif(
+    os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"),
+    reason="requires directory-relative opens with no-follow",
+)
+def test_scene_append_fast_path_rechecks_children_after_replacement(tmp_path, monkeypatch):
+    scene = tmp_path / "scene"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    append = runtime_scene_service._append_scene_jsonl
+    append(scene, "events/chat.jsonl", {"seq": 1})
+    with monkeypatch.context() as fast:
+        fast.setattr(runtime_scene_service, "_resolve_scene_child", lambda *_: pytest.fail("full path walk"))
+        append(scene, "events/chat.jsonl", {"seq": 2})
+        append(scene, "timeline.jsonl", {"seq": 3})
+    assert (scene / "events/chat.jsonl").read_text().splitlines() == ['{"seq":1}', '{"seq":2}']
+    assert json.loads((scene / "timeline.jsonl").read_text()) == {"seq": 3}
+    (scene / "events").rename(scene / "archive")
+    (scene / "events").symlink_to(outside, target_is_directory=True)
+    (scene / "timeline.jsonl").unlink()
+    (scene / "timeline.jsonl").symlink_to(outside / "target")
+    for path in ("events/chat.jsonl", "timeline.jsonl", "../outside/target"):
+        with pytest.raises(ValueError, match="inside the selected scene"):
+            append(scene, path, {"seq": 4})
+    assert not list(outside.iterdir())
+    (scene / "alias").symlink_to(scene / "archive", target_is_directory=True)
+    append(scene, "alias/chat.jsonl", {"seq": 5})
+    assert (scene / "archive/chat.jsonl").read_text().endswith('{"seq":5}\n')
 
 
 def test_scene_append_resolves_sequence_key_once_and_checks_both_signatures(tmp_path, monkeypatch) -> None:

@@ -120,7 +120,7 @@ def test_local_imports_serialize_agent_after_transport_without_advancing_probes(
     imports = {"openai": {"ok": True, "ms": 1}}
     loaded = threading.Event()
     release_transport = threading.Event()
-    agent_ready = threading.Event()
+    sdk_ready = threading.Event()
 
     def preload():
         events.append("transport")
@@ -130,12 +130,17 @@ def test_local_imports_serialize_agent_after_transport_without_advancing_probes(
 
     def preload_agent():
         events.append("agent")
-        agent_ready.set()
         return {"agent": {"ok": True, "ms": 2}}
+
+    def preload_sdk():
+        events.append("sdk")
+        sdk_ready.set()
+        return {"litellm.completion": {"ok": True, "ms": 3}}
 
     monkeypatch.setattr(warmup, "prepare_chat_preload", lambda: True)
     monkeypatch.setattr(warmup, "preload_chat_dependencies", preload)
     monkeypatch.setattr(warmup, "preload_agent_dependencies", preload_agent)
+    monkeypatch.setattr(warmup, "preload_primary_provider_sdk", preload_sdk)
     monkeypatch.setattr(warmup, "run_llm_startup_warmup", lambda **kwargs: events.append(kwargs))
 
     async def run():
@@ -150,25 +155,62 @@ def test_local_imports_serialize_agent_after_transport_without_advancing_probes(
         await asyncio.sleep(0.06)
         assert events == ["transport"]
         release_transport.set()
-        assert await asyncio.to_thread(agent_ready.wait, 2)
-        assert events == ["transport", "agent"]
+        assert await asyncio.to_thread(sdk_ready.wait, 2)
+        assert events == ["transport", "agent", "sdk"]
         start = asyncio.get_running_loop().time()
         app.state.web_routes_ready_event.set()
         await task
         assert asyncio.get_running_loop().time() - start >= 0.055
 
     asyncio.run(run())
-    assert events[2]["preload"] == {**imports, "agent": {"ok": True, "ms": 2}}
-    assert events[2]["gate_timings"]["staggerMs"] == 60
+    assert events[3]["preload"] == {
+        **imports, "agent": {"ok": True, "ms": 2}, "litellm.completion": {"ok": True, "ms": 3},
+    }
+    assert events[3]["gate_timings"]["staggerMs"] == 60
 
 
 def test_early_imports_honor_both_switches(monkeypatch):
     monkeypatch.setattr(warmup, "prewarm_llm_imports", lambda: (_ for _ in ()).throw(AssertionError()))
     monkeypatch.setenv(warmup.LLM_STARTUP_WARMUP_ENV, "0")
     assert warmup.prepare_chat_preload() is False
+    assert warmup.preload_primary_provider_sdk() == {}
     monkeypatch.delenv(warmup.LLM_STARTUP_WARMUP_ENV)
     monkeypatch.setattr("config.get_config", lambda: _relay_config(**{"llm.startup_warmup": False}))
     assert warmup.prepare_chat_preload() is False
+    assert warmup.preload_primary_provider_sdk() == {}
+
+
+def test_primary_sdk_import_is_local_and_reused_by_deferred_worker(monkeypatch):
+    config = _relay_config()
+    calls = []
+
+    def load(targets):
+        calls.append(targets)
+        return {label: {"ok": True, "ms": 1} for label, *_ in targets}
+
+    monkeypatch.setattr("config.get_config", lambda: config)
+    monkeypatch.setattr(warmup, "prewarm_llm_imports", load)
+    monkeypatch.setattr(warmup, "_active_provider_profile_pairs", lambda config: [])
+    imports = warmup.preload_primary_provider_sdk()
+    assert calls == [warmup._LITELLM_IMPORTS]
+    summary = warmup.run_llm_startup_warmup(config=config, preload=imports)
+    assert calls == [warmup._LITELLM_IMPORTS]
+    assert summary["preloadTotalMs"] == len(warmup._LITELLM_IMPORTS)
+
+
+@pytest.mark.parametrize("route", ["deepseek", "anthropic", "subscription", "disabled"])
+def test_primary_sdk_import_skips_native_and_disabled_routes(monkeypatch, route):
+    config = _relay_config()
+    provider = config.llm.get_provider(role="primary")
+    if route == "disabled":
+        provider.enabled = False
+    elif route == "subscription":
+        provider.credential_ref = "oauth:chatgpt"
+    else:
+        provider.kind = route
+    monkeypatch.setattr("config.get_config", lambda: config)
+    monkeypatch.setattr(warmup, "_preload_litellm_dependencies", lambda: pytest.fail("unexpected preload"))
+    assert warmup.preload_primary_provider_sdk() == {}
 
 
 def test_llm_warmup_never_probes_under_pytest(monkeypatch):
@@ -508,6 +550,7 @@ def test_restart_reuses_local_imports_without_waiting_for_routes_or_probe(monkey
     monkeypatch.setattr("core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest", lambda: False)
     monkeypatch.setattr(warmup, "prepare_chat_preload", lambda: True)
     monkeypatch.setattr(warmup, "preload_agent_dependencies", lambda: {})
+    monkeypatch.setattr(warmup, "preload_primary_provider_sdk", lambda: {})
     entered = threading.Event()
     release = threading.Event()
     calls = []

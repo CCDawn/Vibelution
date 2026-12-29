@@ -119,6 +119,38 @@ def test_work_run_store_skips_identical_snapshot_write_and_event(tmp_path, monke
     assert store.load_latest_snapshot("chat_turn")["runId"] == "run_dedupe"
 
 
+def test_chat_refresh_only_syncs_changed_snapshot_and_repairs_stale_index(tmp_path, monkeypatch):
+    store = WorkRunStore(root=tmp_path / "work_runs")
+    writes = []
+    original = work_run_store._atomic_write_json
+
+    def capture(path, payload):
+        writes.append(path.name)
+        return original(path, payload)
+
+    monkeypatch.setattr(work_run_store, "_atomic_write_json", capture)
+    snapshot = {"runId": "turn", "runKind": "chat_turn", "status": "running"}
+
+    def persist(timestamp):
+        writes.clear()
+        store.persist_snapshot("chat_turn", dict(snapshot, updatedAt=timestamp), active_run_id="turn")
+        return writes
+
+    assert persist("1") == ["turn.json", "index.json"]
+    index = store.load_run_index("chat_turn")
+    assert persist("2") == ["turn.json"]
+    assert store.load_active_snapshot("chat_turn")["updatedAt"] == "2"
+    assert store.load_run_index("chat_turn") == index
+    original(store.index_path("chat_turn"), dict(index, activeRunId="stale"))
+    assert persist("3") == ["turn.json", "index.json"]
+    assert store.load_run_index("chat_turn")["activeRunId"] == "turn"
+    snapshot["phase"] = "working"
+    assert persist("4") == ["turn.json", "index.json"]
+    snapshot["status"] = "completed"
+    assert persist("5") == ["turn.json", "index.json"]
+    assert store.load_run_index("chat_turn")["activeRunIds"] == []
+
+
 def test_work_run_store_repairs_index_for_existing_identical_snapshot(tmp_path, monkeypatch):
     store = WorkRunStore(root=tmp_path / ".runtime" / "work_runs")
     writes = []

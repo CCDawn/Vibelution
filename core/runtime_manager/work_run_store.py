@@ -617,7 +617,23 @@ class WorkRunStore:
                 return payload
             self.ensure_kind_dirs(run_kind)
             _atomic_write_json(self.runs_dir(run_kind) / f"{run_id}.json", payload)
-            saved_index = self.save_run_index(run_kind, active_run_ids=next_active_run_ids, latest_run_id=run_id, emit_event=False)
+            # Heartbeats change the snapshot timestamp, not membership. A
+            # new run, lifecycle transition or stale index still writes both
+            # files under the same lock before returning to the caller.
+            if (
+                run_kind == "chat_turn"
+                and index_already_current
+                and previous_signature == current_signature
+                and current_index.get("latestRunId") == run_id
+                and current_index.get("activeRunIds") == next_active_run_ids
+                and current_index.get("activeRunId") == next_active_run_id
+                and current_index.get("recentRunIds") == current_recent_run_ids
+            ):
+                saved_index = current_index
+            else:
+                saved_index = self.save_run_index(
+                    run_kind, active_run_ids=next_active_run_ids, latest_run_id=run_id, emit_event=False,
+                )
         status = str(payload.get("status") or "").strip()
         activity = resolve_work_run_activity(payload)
         phase = activity["phase"]
