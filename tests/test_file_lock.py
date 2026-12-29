@@ -171,3 +171,36 @@ def test_cross_process_lock_passes_only_remaining_budget_to_os(tmp_path, monkeyp
         pass
 
     assert budgets == [pytest.approx(0.1)]
+
+
+@pytest.mark.skipif(file_lock.os.name != "posix", reason="POSIX directory-entry identity")
+def test_lock_aliases_are_reentrant_from_first_creation(tmp_path, monkeypatch):
+    target = tmp_path / "new" / "nested" / "state"
+    sidecar = file_lock.lock_path_for(target)
+    alias = tmp_path / "alias"
+    alias.symlink_to(target.parent, target_is_directory=True)
+    leaf = tmp_path / "leaf.lock"
+    leaf.symlink_to(sidecar)
+    with cross_process_file_lock(target, timeout=0):
+        with cross_process_file_lock(alias / target.name, timeout=0):
+            with cross_process_file_lock(target, lock_path=leaf, timeout=0):
+                assert sidecar.stat().st_size == 1
+        alias.unlink()
+        other = tmp_path / "other"
+        other.mkdir()
+        alias.symlink_to(other, target_is_directory=True)
+        with cross_process_file_lock(alias / target.name, timeout=0):
+            assert (other / sidecar.name).is_file()
+
+    with monkeypatch.context() as fast:
+        fast.setattr(Path, "resolve", lambda *_: pytest.fail("walked every parent of a plain lock path"))
+        with cross_process_file_lock(target):
+            with cross_process_file_lock(target, timeout=0):
+                pass
+
+
+def test_existing_only_lock_never_creates_missing_parents(tmp_path):
+    target = tmp_path / "missing" / "data"
+    with pytest.raises(FileNotFoundError), cross_process_file_lock(target, _existing_only=True):
+        pytest.fail("opened absent lock")
+    assert not target.parent.exists()

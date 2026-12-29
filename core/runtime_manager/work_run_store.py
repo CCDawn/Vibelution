@@ -507,17 +507,8 @@ class WorkRunStore:
             next_active_run_ids = _bounded_active_run_ids(raw_active_run_ids)
             next_active_run_id = next_active_run_ids[-1] if next_active_run_ids else ""
             self._validate_model_reference_transition(run_kind, _index_active_run_ids(payload), next_active_run_ids)
-            payload.update(
-                {
-                    "updatedAt": _now_iso(),
-                    "activeRunId": next_active_run_id,
-                    "activeRunIds": next_active_run_ids,
-                    "latestRunId": next_latest_run_id,
-                    "recentRunIds": next_recent_run_ids,
-                }
-            )
             self.ensure_kind_dirs(run_kind)
-            _atomic_write_json(self.index_path(run_kind), payload)
+            self._write_locked_index(run_kind, payload, next_active_run_ids, next_latest_run_id, next_recent_run_ids)
         if emit_event:
             _record_work_run_event(
                 "state",
@@ -535,6 +526,19 @@ class WorkRunStore:
                 outcome="succeeded",
             )
         return payload
+
+    def _write_locked_index(
+        self, run_kind: str, index: dict[str, Any], active_ids: list[str], latest_id: str, recent_ids: list[str],
+    ) -> None:
+        """Publish the validated index while the caller still owns its read/modify lock."""
+        index.update(
+            updatedAt=_now_iso(),
+            activeRunId=active_ids[-1] if active_ids else "",
+            activeRunIds=active_ids,
+            latestRunId=latest_id,
+            recentRunIds=recent_ids,
+        )
+        _atomic_write_json(self.index_path(run_kind), index)
 
     def persist_snapshot(self, run_kind: str, snapshot: dict[str, Any], *, active_run_id: str = "") -> dict[str, Any]:
         raw_run_kind = str(run_kind or "").strip()
@@ -630,6 +634,15 @@ class WorkRunStore:
                 and current_index.get("recentRunIds") == current_recent_run_ids
             ):
                 saved_index = current_index
+            elif run_kind == "chat_turn":
+                # No competing writer can change this index between the read
+                # and the snapshot replace. Reuse the locked copy and avoid
+                # repeating the load, directory creation and lock acquisition.
+                saved_index = current_index
+                self._write_locked_index(
+                    run_kind, saved_index, _bounded_active_run_ids(next_active_run_ids), run_id,
+                    _bounded_recent_run_ids(current_recent_run_ids, latest_run_id=run_id),
+                )
             else:
                 saved_index = self.save_run_index(
                     run_kind, active_run_ids=next_active_run_ids, latest_run_id=run_id, emit_event=False,

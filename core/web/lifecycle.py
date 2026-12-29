@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import os
 import sys
 import threading
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable
 
@@ -728,6 +729,36 @@ async def _preload_chat_imports(
     return {**transport, **agent}
 
 
+@contextmanager
+def _chat_import_budget():
+    """Limit Python pauses during local imports in the standalone workbench."""
+    previous = gc.get_threshold()
+    # The standalone CPython 3.12 worker sets (4096, 10, 10). Other hosts
+    # and explicit overrides keep their own policy. A full heap scan in
+    # the first submit window otherwise stalls all threads for 130–250 ms.
+    if (
+        sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12)
+        or not gc.isenabled() or previous != (4096, 10, 10)
+    ):
+        yield
+        return
+
+    batched = (10000, *previous[1:])
+    interval = sys.getswitchinterval()
+    # File writes release the GIL repeatedly. Let those writers regain it
+    # promptly while the concurrent import worker is CPU-bound.
+    gc.set_threshold(*batched)
+    try:
+        if interval == 0.005:
+            sys.setswitchinterval(0.00035)
+        yield
+    finally:
+        if interval == 0.005 and sys.getswitchinterval() == 0.00035:
+            sys.setswitchinterval(interval)
+        if gc.get_threshold() == batched:
+            gc.set_threshold(*previous)
+
+
 async def _run_llm_warmup_after_routes_ready(
     app: FastAPI | None, *, startup_jobs: StartupJobGroup | None = None,
     local_imports: asyncio.Task[Any] | None = None,
@@ -743,20 +774,21 @@ async def _run_llm_warmup_after_routes_ready(
 
         # This optional import must not extend first-message readiness or the
         # restart marker's dependency on the local transport and Agent imports.
-        imports = (
-            await asyncio.shield(local_imports) if local_imports is not None
-            else await _preload_chat_imports(app, startup_jobs)
-        )
-        if imports is None:
-            return None
-        # Leave the prewarm lane free for static tools and let immediate
-        # submits get ahead of the CPU-heavy import. Foreground calls never
-        # wait on this timer and can still load the SDK on demand.
-        await asyncio.sleep(min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds()))
-        if startup_jobs is None:
-            sdk = await asyncio.to_thread(preload_primary_provider_sdk)
-        else:
-            sdk = await startup_jobs.run_prewarm("primary-sdk-import", preload_primary_provider_sdk)
+        with _chat_import_budget():
+            imports = (
+                await asyncio.shield(local_imports) if local_imports is not None
+                else await _preload_chat_imports(app, startup_jobs)
+            )
+            if imports is None:
+                return None
+            # Leave the prewarm lane free for static tools and let immediate
+            # submits get ahead of the CPU-heavy import. Foreground calls never
+            # wait on this timer and can still load the SDK on demand.
+            await asyncio.sleep(min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds()))
+            if startup_jobs is None:
+                sdk = await asyncio.to_thread(preload_primary_provider_sdk)
+            else:
+                sdk = await startup_jobs.run_prewarm("primary-sdk-import", preload_primary_provider_sdk)
         return {**imports, **sdk}
 
     gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload_sdk())

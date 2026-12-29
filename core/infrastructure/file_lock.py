@@ -54,6 +54,15 @@ def lock_path_for(path: str | os.PathLike[str]) -> Path:
 
 def _path_key(path: Path) -> str:
     try:
+        if os.name == "posix":
+            # The sidecar may not exist until the first acquisition. Key by
+            # the directory entry so creation does not change reentrancy.
+            # stat follows parent aliases in one syscall. Only a link at
+            # the leaf needs a full walk. Never cache an inode across locks.
+            entry = path.resolve() if path.is_symlink() else path
+            parent = entry.parent.stat()
+            if parent.st_ino:
+                return f"dir:{parent.st_dev}:{parent.st_ino}/{entry.name}"
         raw = str(path.resolve())
     except OSError:
         raw = str(path)
@@ -78,6 +87,9 @@ def cross_process_file_lock(
     """
 
     sidecar = Path(lock_path) if lock_path is not None else lock_path_for(path)
+    # Establish the parent before deriving the process-local lock identity.
+    if not _existing_only and not sidecar.parent.is_dir():
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
     key = _path_key(sidecar)
     depth: dict[str, int] = getattr(_LOCK_DEPTH, "counts", {})
     if not hasattr(_LOCK_DEPTH, "counts"):
@@ -106,11 +118,11 @@ def cross_process_file_lock(
         else:
             acquired = entry.lock.acquire(timeout=max(0.0, deadline - time.monotonic()))
         if not acquired:
-            raise TimeoutError(f"Timed out waiting for file lock: {key}")
+            raise TimeoutError(f"Timed out waiting for file lock: {sidecar}")
         try:
             with _locked_sidecar(
                 sidecar,
-                key=key,
+                key=str(sidecar),
                 timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
                 poll_interval=poll_interval,
                 existing_only=_existing_only,
@@ -147,9 +159,11 @@ def locked_sidecar(
     """
 
     sidecar = Path(lock_path) if lock_path is not None else lock_path_for(path)
+    if not sidecar.parent.is_dir():
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
     with _locked_sidecar(
         sidecar,
-        key=_path_key(sidecar),
+        key=str(sidecar),
         timeout=timeout,
         poll_interval=poll_interval,
     ) as handle:
@@ -165,8 +179,6 @@ def _locked_sidecar(
     poll_interval: float,
     existing_only: bool = False,
 ) -> Iterator[BinaryIO]:
-    if not existing_only:
-        sidecar.parent.mkdir(parents=True, exist_ok=True)
     deadline: float | None = None
     if timeout is not None:
         deadline = time.monotonic() + max(0.0, float(timeout))

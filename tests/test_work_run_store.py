@@ -881,3 +881,27 @@ def test_work_run_store_two_process_instances_keep_every_active_id(tmp_path, mon
     assert set(store_a.load_active_run_ids(kind)) == expected_ids
     for run_id in sorted(expected_ids):
         assert store_a.load_snapshot(kind, run_id)["runId"] == run_id
+
+
+def test_chat_persist_reads_locked_index_once_and_preserves_neighbors(tmp_path, monkeypatch):
+    store = WorkRunStore(root=tmp_path / "work_runs")
+    store.persist_snapshot("chat_turn", _running_snapshot("first"), active_run_id="first")
+    original = store.load_run_index
+    reads = []
+
+    def load(self, kind):
+        reads.append(kind)
+        return original(kind)
+
+    monkeypatch.setattr(WorkRunStore, "load_run_index", load)
+    store.persist_snapshot("chat_turn", _running_snapshot("second"), active_run_id="second")
+    assert reads == ["chat_turn"]
+    assert original("chat_turn")["activeRunIds"] == ["first", "second"]
+    reads.clear()
+    store.persist_snapshot("chat_turn", _terminal_snapshot("second"))
+    assert reads == ["chat_turn"]
+    index = original("chat_turn")
+    assert index["latestRunId"] == "second"
+    assert index["recentRunIds"] == ["second", "first"]
+    assert index["activeRunId"] == "first"
+    assert index["activeRunIds"] == ["first"]

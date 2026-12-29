@@ -714,3 +714,41 @@ def test_knowledge_warmup_waits_for_routes_and_uses_background_worker(monkeypatc
 
     asyncio.run(exercise())
     assert len(calls) == 1 and calls[0] != threading.get_ident()
+
+
+@pytest.mark.skipif(
+    lifecycle.sys.implementation.name != "cpython" or lifecycle.sys.version_info[:2] != (3, 12),
+    reason="standalone CPython 3.12 workbench policy",
+)
+def test_chat_import_budget_restores_on_cancellation_and_respects_host_changes():
+    import gc
+    import sys
+
+    original = gc.get_threshold()
+    enabled = gc.isenabled()
+    interval = sys.getswitchinterval()
+    try:
+        gc.enable()
+        gc.set_threshold(4096, 10, 10)
+        sys.setswitchinterval(0.005)
+        with pytest.raises(asyncio.CancelledError), lifecycle._chat_import_budget():
+            assert gc.get_threshold()[0] > 4096
+            assert sys.getswitchinterval() < 0.005
+            raise asyncio.CancelledError
+        assert gc.get_threshold() == (4096, 10, 10)
+        assert sys.getswitchinterval() == 0.005
+
+        sys.setswitchinterval(0.002)
+        with lifecycle._chat_import_budget():
+            assert sys.getswitchinterval() == 0.002
+            gc.set_threshold(7654, 11, 12)
+            sys.setswitchinterval(0.003)
+        assert gc.get_threshold() == (7654, 11, 12)
+        assert sys.getswitchinterval() == 0.003
+        with lifecycle._chat_import_budget():
+            assert gc.get_threshold() == (7654, 11, 12)
+    finally:
+        gc.set_threshold(*original)
+        sys.setswitchinterval(interval)
+        if not enabled:
+            gc.disable()
