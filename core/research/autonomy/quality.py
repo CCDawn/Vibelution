@@ -61,3 +61,29 @@ def prefer_unseen(available, history, family):
     """Order only authorized candidates, preferring a mechanism absent from both misses."""
     tried = {family(row["candidate"]) for row in history[-2:]}
     return sorted(available, key=lambda name: family(name) in tried)
+
+
+def allocate_pair(available, observations):
+    """Keep a productive control. Challenge it with an unseen or useful family.
+
+    Only the latest measured independent contribution per family is comparable
+    to the incumbent. Untested or vetoed proposals must not count as losses.
+    """
+    latest = {
+        name: (gain, i)
+        for i, (name, gain) in enumerate(observations)
+        if name in available
+    }
+    unseen = [name for name in available if name not in latest]
+    productive = sorted(
+        (name for name in latest if latest[name][0] > 0),
+        key=latest.get,
+        reverse=True,
+    )
+    stale = sorted(
+        (name for name in latest if latest[name][0] <= 0),
+        key=lambda name: latest[name][1],
+    )
+    if not productive:
+        return (unseen + stale)[:2]
+    return (unseen + productive[1:] + stale)[:1] + productive[:1]

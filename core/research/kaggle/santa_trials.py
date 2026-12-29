@@ -77,7 +77,7 @@ def synthesizing(history):
     return not generated if stalled(history) else generated
 
 
-def directions(history):
+def directions(history, *, long_programs=False, public=False):
     """Blind briefs share measurements but no other author's live proposal."""
     from core.research.autonomy import experience, quality
 
@@ -87,7 +87,20 @@ def directions(history):
             "engineer": "链式。依次填三个操作，格式 ((x①x)②x)③x。也可提交完整链式后缀表达式改变结合顺序。",
         }
     methods = ["splice", "scale", "radix"]
-    if history and history[-1]["plan"].get("strategy") == "synthesize":
+    if public or long_programs:
+        offered = (
+            ["relink", "splice", "pool", "radix"]
+            if public
+            else ["pool", "radix", "splice", "scale"]
+        )
+        methods = quality.allocate_pair(
+            offered,
+            [
+                (row["plan"].get("strategy", "radix"), row.get("unique", row["gain"]))
+                for row in history
+            ],
+        )
+    elif history and history[-1]["plan"].get("strategy") == "synthesize":
         methods = ["radix", "splice", "scale"]
     elif history:
         # A small positive gain must not permanently starve the third family.

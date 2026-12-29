@@ -69,6 +69,7 @@ class Status(BaseModel):
     tokens: int = 0
     elapsedSeconds: int = 0
     importedReference: bool = False
+    publicSteps: int | None = None
     phase: str = "preparing"
     round: int = 0
     roundLimit: int = 3
@@ -277,6 +278,10 @@ class Run:
                     raise ValueError("合成题对照文件无效")
                 initial = path.read_bytes()
                 self.view.importedReference = True
+        else:
+            from .santa_recall import public_start
+
+            initial = public_start(self, puzzles, initial)
         return puzzles, initial
 
     def drive(self):
@@ -315,6 +320,7 @@ class Run:
 def _schedule(run):
     if os.getenv("VIBELUTION_RESEARCH_WORKER_MODE") == "systemd":
         from .santa_process import launch
+
         launch(run)
         return
     Thread(

@@ -181,9 +181,10 @@ describe("Santa I5 team experiment", () => {
     expect(host.textContent).toContain("120 题变短");
     await press("返回本批");
     expect(host.textContent).not.toContain("41,000");
-    research = { ...research, source: "dataset", importedReference: false };
+    research = { ...research, source: "dataset", importedReference: false, publicSteps: 35600 };
     await advance(15100);
     expect(host.textContent).not.toContain("查看历史对照");
+    expect(host.textContent).toContain("公开解 35,600 步");
     expect(host.textContent).not.toContain("41,000");
     expect(posts()).toEqual([]);
   });

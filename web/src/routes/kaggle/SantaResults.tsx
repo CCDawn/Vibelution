@@ -97,6 +97,9 @@ export function useSantaResults(state: SantaResearch | undefined, t: Text) {
   const points = rows.map(r => ({ label: r.name, short: r.short, values: [r.best, (base ?? r.best) - r.best] }));
   if (!historical && base != null) points.unshift({ label: t("对照", "Control"), short: t("对照", "Ref"), values: [base, 0] });
   const source = historical ? t("独立实验 · 同一套合成题", "Independent · Same synthetic puzzles")
+    : state?.source === "dataset" && state.publicSteps != null
+      ? t(`公开解 ${num(state.publicSteps)} 步 · 本批从核验后的逐题最优解起算，未提交。`,
+        `Public solution ${num(state.publicSteps)} steps · Batch starts from verified per-puzzle bests. No submission.`)
     : state?.source === "dataset" ? t("已核验的本地题集，分数与差距仅供参考。", "Verified local dataset. Scores and gaps are for reference only.")
     : t("1,000 道合成题，无法推算公榜排名。", "1,000 synthetic puzzles. Leaderboard rank cannot be inferred.");
   const trend: Trend = {

@@ -341,6 +341,10 @@ function SantaStatus({ teamId, project, text, format, controls, lang }: {
       {state.tokens != null && ` · ${format.format(state.tokens)} tokens`}
       {state.elapsedSeconds != null && ` · ${state.elapsedSeconds} s`}
     </p>
+    {state.source === "dataset" && state.publicSteps != null && state.best != null && <p className={styles.note}>
+      {text("公开解", "Public solution")} {format.format(state.publicSteps)}
+      {" · "}{text("相对公开解节省", "Saved vs public")} {format.format(state.publicSteps - state.best)}
+    </p>}
     {state.importedReference && state.baseline != null && state.best != null && <p className={styles.note}>
       {text("历史合成对照", "Prior synthetic run")} {format.format(state.baseline)} → {format.format(state.best)}
       {" · "}{text("累计节省", "Steps saved")} {format.format(state.baseline - state.best)}

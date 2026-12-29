@@ -17,6 +17,40 @@ def _file(path, limit):
     return path
 
 
+def public_start(run, puzzles, initial):
+    """An operator-provisioned data file, never code or a URL supplied by a model."""
+    key = digest(puzzles)
+    path = run.home / f"public-{key}.json"
+    santa_data._unlinked(path)
+    if not path.exists():
+        return initial
+    meta = study_store.read(_file(path, 16384))
+    if not isinstance(meta, dict) or any(
+        meta.get(k) != run.record[k]
+        for k in ("scope", "owner", "snapshotId", "sourceId", "evaluator")
+    ):
+        raise ValueError("公开对照与当前比赛不匹配")
+    if (
+        meta.get("puzzles") != key
+        or not re.fullmatch("[0-9a-f]{64}", meta.get("sha256", ""))
+        or not re.fullmatch(
+            r"[a-z0-9_-]+/[a-z0-9_-]+/versions/[0-9]+", meta.get("dataset", "")
+        )
+        or not meta.get("license")
+    ):
+        raise ValueError("公开对照缺少有效来源")
+    csv = _file(run.home / f"public-{meta['sha256']}.csv", 64 << 20).read_bytes()
+    if digest(csv) != meta["sha256"]:
+        raise ValueError("公开对照摘要不匹配")
+    evaluation = santa.evaluate(puzzles, csv)
+    if evaluation.score != meta.get("steps"):
+        raise ValueError("公开对照复算不一致")
+    result = santa.merge(puzzles, [csv, initial])
+    run.view.publicSteps = evaluation.score
+    run.record["publicReference"] = meta
+    return result
+
+
 def _prior(run, folder, puzzles):
     old = study_store.read(_file(folder / "run.json", 2 << 20))
     if not isinstance(old, dict) or any(
@@ -42,6 +76,13 @@ def _prior(run, folder, puzzles):
     history = old["history"]
     if not 1 <= len(history) <= run.view.roundLimit:
         return None
+    if old.get("publicReference") != run.record.get("publicReference"):
+        # Different controls: accept only fully replayed programs, not old decisions.
+        final = artifact(f"best-{len(history)}.csv")
+        score = santa.evaluate(puzzles, final).score
+        if score != view["best"]:
+            return None
+        return None, score, final
     rows = []
     sample = artifact("best-0.csv")
     for n, h in enumerate(history, 1):
@@ -108,11 +149,15 @@ def recall(run, puzzles, initial, baseline):
             if len(verified) == 4:
                 break
     for run_id, (prior_rows, score, candidate) in reversed(verified):
-        rows.extend(prior_rows)
-        if score < best:
-            initial = santa.merge(puzzles, [initial, candidate])
-            best = santa.evaluate(puzzles, initial).score
-            source = run_id
+        # A new public baseline changes the gains. Keep verified solutions,
+        # but never carry over claims about their marginal value.
+        if prior_rows is not None:
+            rows.extend(prior_rows)
+        if score < best or prior_rows is None:
+            merged = santa.merge(puzzles, [initial, candidate])
+            measured = santa.evaluate(puzzles, merged).score
+            if measured < best:
+                initial, best, source = merged, measured, run_id
     run.record.update(recall=experience.window(rows), resumedFrom=source)
     return initial
 

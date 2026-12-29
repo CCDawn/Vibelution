@@ -47,7 +47,9 @@ _RECIPE = (
     "另填 strategy 选择搜索方法。splice 对原程序做依赖剪枝和一两步等价替换，"
     "radices 优先指定末步常数，reuse 允许使用其他目标的独立中间值；"
     "scale 先构造目标公因数，再共享倍数；radix 按基数从头求解。"
-    "同样的升序和 given 等价。"
+    "relink 从两个目标反推共享中间值，radices 是优先支点，reuse 控制能否用支点外的中间值。"
+    "pool 用 radices 作为共享常量，按每步能缩小的目标幅度选择乘加或差值，"
+    "reuse 为真时也复用所有仍在寄存器的中间结果。升序和 given 等价。"
 )
 
 
@@ -179,7 +181,13 @@ def parse(role: str, text: str) -> dict:
             "order",
             "reuse",
             "note",
-        } or answer.get("strategy", "radix") not in ("splice", "scale", "radix"):
+        } or answer.get("strategy", "radix") not in (
+            "relink",
+            "splice",
+            "scale",
+            "radix",
+            "pool",
+        ):
             raise ValueError("Santa 配方字段无效")
         radices = answer["radices"]
         if (

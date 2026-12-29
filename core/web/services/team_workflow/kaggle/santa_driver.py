@@ -106,7 +106,11 @@ def _ask(run, contexts):
 
 def _propose(run, common):
     history = common["history"]
-    directions = santa_trials.directions(history)
+    directions = santa_trials.directions(
+        history,
+        long_programs=common["profile"].get("worstSteps", 0) > 128,
+        public="publicSteps" in common["profile"],
+    )
     contexts = {
         role: {**common, "direction": direction}
         for role, direction in directions.items()
@@ -237,6 +241,8 @@ def execute(run, puzzles, initial):
         reference = santa.evaluate(puzzles, initial)
     profile = santa_trials.profile(puzzles, reference)
     profile["source"] = view.source
+    if run.record.get("publicReference"):
+        profile["publicSteps"] = view.publicSteps
     run.record.update(artifacts={}, profile=profile, timing=[])
     _store(run, "puzzles.csv", puzzles)
     _store(run, "best-0.csv", initial)

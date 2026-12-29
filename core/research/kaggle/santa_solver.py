@@ -198,7 +198,7 @@ def _candidate(
 
 def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
     """Improve a complete scored submission, retaining the sample on ties."""
-    from . import santa_rewrite, santa_synthesis
+    from . import santa_relink, santa_rewrite, santa_shared, santa_synthesis
 
     trees = ()
     if plan.get("strategy") == "synthesize":
@@ -223,7 +223,7 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
             )
 
     strategy = plan.get("strategy", "radix")
-    if strategy not in ("radix", "splice", "scale", "synthesize"):
+    if strategy not in ("radix", "splice", "scale", "synthesize", "pool", "relink"):
         raise ValueError("unknown search strategy")
     bases = tuple(radices)
     parsed = santa._puzzles(puzzles, practice=False)
@@ -243,6 +243,12 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
             candidate = santa_rewrite.splice(
                 puzzle, cell, bases, order, reuse, trees=trees
             )
+        elif strategy == "relink":
+            candidate = santa_relink.candidate(
+                puzzle, cell, bases, order, reuse, length
+            )
+        elif strategy == "pool":
+            candidate = santa_shared.candidate(puzzle, bases, order, reuse, length)
         elif strategy == "scale":
             candidate = santa_rewrite.scale(puzzle, bases, order, reuse, length)
         else:
