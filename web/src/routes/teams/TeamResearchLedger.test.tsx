@@ -865,6 +865,15 @@ function mountHome(initialEntry: string) {
 }
 
 describe("TeamHomeSurface research tab", () => {
+  it("returns from a group discussion to the same team's task home", async () => {
+    await mountHome("/teams?teamId=team-alpha&teamConversation=group&room=room-alpha");
+    await selectTab(host!, "发起协作");
+    const route = host?.querySelector('[data-testid="location"]')?.textContent;
+    expect(route).toContain("team=team-alpha");
+    expect(route).toContain("teamWorkspace=tasks");
+    expect(route).not.toContain("room=");
+  });
+
   it("opens the same team's native workflow workspace", async () => {
     await mountHome("/teams?teamId=team-alpha&teamConversationTeamId=team-alpha&teamConversation=group&room=room-alpha");
     await selectTab(host!, "流程");
@@ -880,7 +889,7 @@ describe("TeamHomeSurface research tab", () => {
 
     const labels = Array.from(host!.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
       .map((tab) => tab.textContent?.trim());
-    expect(labels).toEqual(["讨论", "任务", "科研", "流程", "记录", "画布"]);
+    expect(labels).toEqual(["讨论", "任务", "科研", "发起协作", "流程", "记录", "画布"]);
     expect(getTeamResearchLedgerWorkflow).not.toHaveBeenCalled();
 
     await selectTab(host!, "科研");

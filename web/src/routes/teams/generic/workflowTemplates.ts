@@ -50,7 +50,7 @@ const EXAMPLE_FLOWS: Omit<Flow, "revision" | "updatedAt">[] = [
 ];
 
 
-export function createWorkflow(name: string, template: string, members: WorkflowMember[]): Flow {
+export function createWorkflow(name: string, template: string, members: WorkflowMember[], id?: string): Flow {
   const base = EXAMPLE_FLOWS.find(flow => flow.id === template);
   const ids = members.filter(member => member.available).map(member => member.id);
   const ownerMap: Record<string, string> = { analyst: ids[0] || "", assignee: ids.find(id => id !== ids[0]) || "", reviewer: ids[1] || ids[0] || "", writer: ids[2] || ids[0] || "" };
@@ -61,7 +61,7 @@ export function createWorkflow(name: string, template: string, members: Workflow
       { id: "deliver", label: "交付结果", kind: "output", owner: ids[0] || "", instruction: "" },
     ],
   };
-  flow.id = `flow-${crypto.randomUUID()}`;
+  flow.id = id ?? `flow-${crypto.randomUUID()}`;
   flow.name = name.trim();
   flow.steps = flow.steps.map(step => ({ ...step, owner: ownerMap[step.owner] ?? step.owner }));
   return flow;

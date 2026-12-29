@@ -10,7 +10,7 @@ export function shouldOfferGenericWorkspace(props: TeamsRouteProps, params: URLS
 
 export function workflowTeamParams(params: URLSearchParams, teamId: string): URLSearchParams {
   const next = new URLSearchParams(params);
-  for (const key of ["researchView", "workflowId", "workflowRunId", "workflowWorkspace", "teamView", "teamConversation", "teamConversationTeamId", "teamMember", "companion", "questionId", "runId", "challengeQuestion", "challengeRun", "room", "session", "agent"]) next.delete(key);
+  for (const key of ["taskView", "taskKind", "taskRun", "researchView", "workflowId", "workflowRunId", "workflowWorkspace", "teamView", "teamConversation", "teamConversationTeamId", "teamMember", "companion", "questionId", "runId", "challengeQuestion", "challengeRun", "room", "session", "agent"]) next.delete(key);
   next.set("team", teamId);
   next.delete("teamId");
   next.set("teamWorkspace", "flows");
@@ -30,5 +30,14 @@ export function workflowTeamDiscussionParams(params: URLSearchParams, teamId: st
 export function workflowTeamResearchParams(params: URLSearchParams, teamId: string, roomId?: string): URLSearchParams {
   const next = workflowTeamDiscussionParams(params, teamId, roomId);
   next.set("teamView", "research");
+  return next;
+}
+
+/** The task home has its own URL state. Do not inherit old conversation or run identities. */
+export function taskTeamParams(teamId: string, view = "start", kind = "document", runId = "") {
+  const next = new URLSearchParams({ team: teamId, teamWorkspace: "tasks" });
+  if (view !== "start") next.set("taskView", view);
+  if (kind !== "document") next.set("taskKind", kind);
+  if (runId) next.set("taskRun", runId);
   return next;
 }

@@ -1,4 +1,4 @@
-import { fetchJson, fetchJsonWithTimeout } from "./client";
+import { fetchJson, fetchJsonWithTimeout, isFetchJsonHttpError } from "./client";
 import type {
   TeamFlow,
   TeamFlowArtifact,
@@ -43,6 +43,10 @@ export function saveTeamFlow(teamId: string, flow: TeamFlow) {
   return writeWorkflow<TeamFlow>(`${teamPath(teamId)}/workflows/${encodeURIComponent(flow.id)}`, {
     method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ flow, expectedRevision: flow.revision }),
   });
+}
+
+export function isTeamFlowConflict(error: unknown): boolean {
+  return isFetchJsonHttpError(error) && error.status === 409;
 }
 
 export function listTeamFlowRuns(teamId: string, signal?: AbortSignal) {
