@@ -39,7 +39,7 @@ function RoundScores({ rounds, rows, t, format }: {
 }) {
   const maxScore = Math.max(0, ...rounds.flatMap(({ a, b, best }) => [a ?? 0, b ?? 0, best]));
   return <div className={styles.rounds} aria-label={t("各轮结果", "Round results")}>
-    {rounds.map(({ round, a, b, best, improved, overlap, plans }) => {
+    {rounds.map(({ round, a, b, best, improved, overlap, plans, stepsSaved, verdict, choice, decision }) => {
       const title = t(`第 ${round} 轮`, `Round ${round}`);
       const bars = [
         [t("路线 A", "Route A"), a, styles.laneA],
@@ -48,6 +48,12 @@ function RoundScores({ rounds, rows, t, format }: {
       ] as const;
       return <section key={round} className={styles.round} aria-label={title}>
         <h4 className={styles.title}>{title}</h4>
+        {stepsSaved != null && <div className={styles.row}>
+          <VMetricChip label={t("本轮节省", "Steps saved")} value={format(stepsSaved)}/>
+          {verdict && <VMetricChip label={t("准入", "Admitted")} value={verdict === "both" ? "A + B" : verdict === "none" ? t("无", "None") : verdict}/>}
+          {choice && <VMetricChip label={t("负责人决策", "Lead decision")} value={choice === "stop" ? t("结束", "Stop") : t("继续", "Continue")}/>}
+        </div>}
+        {decision && <p className={styles.hint}>{decision}</p>}
         <dl className={styles.bars}>
           {bars.map(([label, score, tone]) => <div key={label}>
             <div className={styles.barLabel}>
@@ -139,7 +145,7 @@ export function SantaResearchPanel({ item, zh, datasetVerified }: {
       </div>
     </div>
     {(query.isError || command.isError) && <p role="alert" className={styles.hint}>
-      {query.isError ? t("无法读取实验状态", "Could not read experiment status") : t("实验指令未确认，请检查团队的 DeepSeek Flash 绑定和题集状态。", "Check team Flash bindings and the dataset before retrying.")}
+      {query.isError ? t("无法读取实验状态", "Could not read experiment status") : t("实验指令未确认，请检查团队成员模型绑定和题集状态。", "Check team model bindings and the dataset before retrying.")}
     </p>}
     {!datasetVerified && !active && <p className={styles.hint}>{t("题集实验需要先核验 ZIP。", "Verify the ZIP to run a dataset experiment.")}</p>}
     {state && <div className={styles.body}>
@@ -147,7 +153,9 @@ export function SantaResearchPanel({ item, zh, datasetVerified }: {
         <VMetricChip label={t("轮次", "Round")} value={`${state.round} / ${state.roundLimit}`}/>
         <VMetricChip label={t("模型调用", "Model calls")} value={`${state.calls} / ${state.callLimit}`}/>
         {state.source && <VMetricChip label={t("题数", "Puzzles")} value={format(state.rows)}/>}
-        {state.model && <VMetricChip label={t("模型", "Model")} value={state.model === "deepseek_official/deepseek-flash" ? "DeepSeek Flash" : state.model}/>}
+        {state.runId && state.tokens != null && <VMetricChip label={t("已核实用量", "Verified usage")} value={format(state.tokens) + " tokens"}/>}
+        {state.runId && state.elapsedSeconds != null && <VMetricChip label={t("已用时", "Elapsed")} value={state.elapsedSeconds + " s"}/>}
+        {state.model && <VMetricChip label={t("模型", "Model")} value={state.model}/>}
       </div>
       <ol className={styles.phases} aria-label={t("实验阶段", "Experiment phases")}>
         {phases.map(([phase, cn, en]) => <li
@@ -172,7 +180,8 @@ export function SantaResearchPanel({ item, zh, datasetVerified }: {
       {state.source && <>
         <div className={styles.row}>
           <span className={styles.hint}>{t("总步数越低越好", "Lower total steps is better")}</span>
-          <VMetricChip label={t("基线", "Baseline")} value={format(state.baseline)}/>
+          <VMetricChip label={state.importedReference ? t("历史合成对照", "Prior synthetic run") : t("基线", "Baseline")} value={format(state.baseline)}/>
+          {state.baseline != null && state.best != null && <VMetricChip label={t("累计节省", "Total steps saved")} value={format(state.baseline - state.best)}/>}
           <VMetricChip label={t("最佳", "Best")} value={format(state.best)}/>
           {state.source === "dataset" && <>
             <VMetricChip label={t("历史公榜第 794 名", "Historical public rank 794")} value={format(state.bronze)}/>

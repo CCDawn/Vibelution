@@ -122,13 +122,14 @@ describe("Santa I5 team experiment", () => {
 
     research = {
       ...research, phase: "evaluate", calls: 4, best: 250,
+      model: "team/selected", importedReference: true, tokens: 230, elapsedSeconds: 15,
       agents: [
         { role: "method", status: "done", note: "方法已选" },
         { role: "engineer", status: "running", note: "正在复算" },
         { role: "critic", status: "done", note: "" },
         { role: "reviewer", status: "failed", note: "评审超时" },
       ],
-      rounds: [{ round: 1, a: 280, b: null, best: 250, improved: 50, overlap: 12, plans: ["分解", "组合"] }],
+      rounds: [{ round: 1, a: 280, b: null, best: 250, improved: 50, overlap: 12, plans: ["分解", "组合"], stepsSaved: 70, verdict: "A", choice: "continue", decision: "扩大搜索" }],
     };
     await advance(1550);
     expect(host.querySelector('[aria-current="step"]')?.textContent).toBe("复算");
@@ -143,6 +144,9 @@ describe("Santa I5 team experiment", () => {
     expect(round?.textContent).toContain("改进题 50");
     expect(round?.textContent).toContain("重叠改进题 12");
     expect(round?.textContent).toContain("分解 · 组合");
+    for (const value of ["team/selected", "历史合成对照", "230 tokens", "15 s", "累计节省", "扩大搜索", "本轮节省", "70"]) {
+      expect(host.textContent).toContain(value);
+    }
 
     await press("停止实验");
     expect(posts().at(-1)).toEqual([path, { ...scope, action: "stop", runId: "run-1" }]);

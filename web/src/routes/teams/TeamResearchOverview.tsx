@@ -318,7 +318,17 @@ function SantaStatus({ teamId, project, text, format }: {
           : text("数据来源未标明", "Data source unspecified")}</span>
       <Status status={state.status} text={text} />
     </div>
-    <p className={styles.note}>{text(`轮次 ${state.round}/${state.roundLimit}`, `Round ${state.round}/${state.roundLimit}`)}</p>
+    <p className={styles.note}>
+      {text(`轮次 ${state.round}/${state.roundLimit}`, `Round ${state.round}/${state.roundLimit}`)}
+      {state.model && ` · ${state.model}`}
+      {text(` · 调用 ${state.calls}/${state.callLimit}`, ` · Calls ${state.calls}/${state.callLimit}`)}
+      {state.tokens != null && ` · ${format.format(state.tokens)} tokens`}
+      {state.elapsedSeconds != null && ` · ${state.elapsedSeconds} s`}
+    </p>
+    {state.importedReference && state.baseline != null && state.best != null && <p className={styles.note}>
+      {text("历史合成对照", "Prior synthetic run")} {format.format(state.baseline)} → {format.format(state.best)}
+      {" · "}{text("累计节省", "Steps saved")} {format.format(state.baseline - state.best)}
+    </p>}
     <ul className={styles.members}>{state.agents.slice(0, RUN_LIMIT).map(({ role, status, note }) => {
       const label = santaRoleNames[role];
       return <li key={role} className={styles.item}>

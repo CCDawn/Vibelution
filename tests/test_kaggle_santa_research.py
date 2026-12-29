@@ -21,7 +21,9 @@ def project(request, monkeypatch):
     ).json()
     url = "/api/kaggle/campaigns/" + view["campaignId"] + "/santa-research"
     scope = {k: view[k] for k in ("teamId", "researchProjectId")}
-    monkeypatch.setattr(santa_native, "bindings", lambda _: {})
+    monkeypatch.setattr(
+        santa_native, "bindings", lambda _: {"method": {"modelId": "test/model"}}
+    )
     return (
         api,
         url,
@@ -77,7 +79,11 @@ def test_parallel_blind_review_and_replay(project, monkeypatch):
             "reviewer": {"verdict": "both"},
             "lead": {"choice": "stop"},
         }[role]
-        return {**answer, "note": "ok"}, {"usageKnown": True}, ""
+        return (
+            {**answer, "note": "ok"},
+            {"usageKnown": True, "inputTokens": 7, "outputTokens": 4},
+            "",
+        )
 
     monkeypatch.setattr(santa_native, "ask", ask)
     captured = []
@@ -95,6 +101,10 @@ def test_parallel_blind_review_and_replay(project, monkeypatch):
             break
         time.sleep(0.1)
     assert view["status"] == "completed", view
+    assert view["model"] == "test/model" and view["tokens"] == 55
+    assert view["rounds"][0]["stepsSaved"] == view["baseline"] - view["best"]
+    assert view["rounds"][0]["choice"] == "stop"
+    assert view["rounds"][0]["verdict"] == "both"
     assert len(seen) == view["calls"] == 5
     assert all("plans" not in c for _, c in seen[:2])
     assert all("critique" not in c for _, c in seen[:4])
@@ -174,7 +184,11 @@ def test_dataset_only_uses_current_authenticated_archive(
             "reviewer": {"verdict": "B"},
             "lead": {"choice": "stop"},
         }[role]
-        return {**a, "note": "ok"}, {"usageKnown": True}, ""
+        return (
+            {**a, "note": "ok"},
+            {"usageKnown": True, "inputTokens": 7, "outputTokens": 4},
+            "",
+        )
 
     monkeypatch.setattr(santa_native, "ask", fake)
     data_url = url.replace("santa-research", "santa-data")
@@ -201,3 +215,27 @@ def test_dataset_only_uses_current_authenticated_archive(
     assert result["rounds"][0]["a"] is None and result["rounds"][0]["b"] == 0
     monkeypatch.setattr(santa_study, "contract", lambda _: "a" * 64)
     assert api.post(url, json={**ds, "runId": result["runId"]}).status_code == 409
+
+
+def test_proxy_reference_is_private_and_replayed_before_dispatch(project, monkeypatch):
+    from core.research.kaggle.channels import digest
+
+    api, url, _scope, body = project
+    runs = []
+    monkeypatch.setattr(santa_research, "_schedule", runs.append)
+    api.post(url, json=body).raise_for_status()
+    run = runs[0]
+    puzzles, initial = run._inputs()
+    assert not run.view.importedReference
+    ref = run.home / f"proxy-{digest(puzzles)}.csv"
+    ref.write_bytes(b"invalid")
+    assert run._inputs() == (puzzles, b"invalid")
+    assert run.view.importedReference
+    with pytest.raises(ValueError):
+        from core.web.services.team_workflow.kaggle import santa_driver
+
+        santa_driver.execute(run, *run._inputs())
+    assert not run.record["calls"]
+    run.ds = object()
+    monkeypatch.setattr(santa_research, "_load_data", lambda *_: (puzzles, initial))
+    assert run._inputs() == (puzzles, initial)

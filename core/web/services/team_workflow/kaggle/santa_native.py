@@ -127,8 +127,6 @@ def ask(
     ):
         return _finish(attempt, "santa_binding_missing", usage_known=True)
     attempt.update({field: binding[field] for field in _BINDING_FIELDS})
-    if tuple(binding[field] for field in _BINDING_FIELDS[:3]) != native_run.SANTA_MODEL:
-        return _finish(attempt, "santa_requires_deepseek_flash", usage_known=True)
     if not isinstance(context, dict):
         return _finish(attempt, "santa_invalid_context", usage_known=True)
     evidence = {

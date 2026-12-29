@@ -14,11 +14,6 @@ from core.web.services.team_workflow.generic import native
 from . import results, trials
 
 PROVIDER = "native-session"
-SANTA_MODEL = (
-    "deepseek_official",
-    "deepseek_official/deepseek-flash",
-    "deepseek-flash",
-)
 _SUCCESS = {"ready", "completed", "done", "success", "succeeded"}
 
 
@@ -84,7 +79,7 @@ def bind(team_id, agent_id, role="lead", *, mode=None):
         "allowSubagents"
     ):
         raise NativeDecisionError("native_requires_text_only")
-    # Santa validates the effective per-agent effort. The runtime resolver
+    # Santa follows the member’s configured model and effort. The resolver
     # reads model parameters from Agent metadata, while the pin hashes config.
     route = sessions.resolve_agent_llm(
         agent if mode == "santa" else config,
@@ -96,13 +91,10 @@ def bind(team_id, agent_id, role="lead", *, mode=None):
     if route.config.llm.get_profile(profile_id="primary").fallback:
         raise NativeDecisionError("native_model_fallback_enabled")
     if mode == "santa":
-        if (route.provider_id, route.model_id, route.model) != SANTA_MODEL:
-            raise NativeDecisionError("santa_requires_deepseek_flash")
-        if (
-            route.reasoning_effort_requested != "low"
-            or not route.reasoning_effort_effective
-        ):
-            raise NativeDecisionError("santa_requires_low_reasoning")
+        # Do not silently inherit a profile default for an unbound team member.
+        requested = (config["llmBindings"].get("dialogue") or {}).get("modelId")
+        if not requested or route.model_id != requested:
+            raise NativeDecisionError("native_binding_changed")
     return {
         "agentId": agent_id,
         "configHash": digest(config),
