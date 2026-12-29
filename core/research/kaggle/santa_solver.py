@@ -198,25 +198,32 @@ def _candidate(
 
 def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
     """Improve a complete scored submission, retaining the sample on ties."""
-    radices = plan.get("radices")
-    order = plan.get("order")
-    reuse = plan.get("reuse")
-    if (
-        not isinstance(radices, (list, tuple))
-        or not 1 <= len(radices) <= 6
-        or any(type(base) is not int or not 2 <= base <= 32 for base in radices)
-        or len(set(radices)) != len(radices)
-        or order not in ("asc", "desc", "given")
-        or type(reuse) is not bool
-    ):
-        raise ValueError(
-            "expected 1..6 distinct radices in 2..32, a target order, and boolean reuse"
-        )
+    from . import santa_rewrite, santa_synthesis
 
-    from . import santa_rewrite
+    trees = ()
+    if plan.get("strategy") == "synthesize":
+        if set(plan) != {"strategy", "rules"}:
+            raise ValueError("unexpected synthesis controls")
+        trees = santa_synthesis.compile_rules(plan["rules"])
+        radices, order, reuse = (), "desc", True
+    else:
+        radices = plan.get("radices")
+        order = plan.get("order")
+        reuse = plan.get("reuse")
+        if (
+            not isinstance(radices, (list, tuple))
+            or not 1 <= len(radices) <= 6
+            or any(type(base) is not int or not 2 <= base <= 32 for base in radices)
+            or len(set(radices)) != len(radices)
+            or order not in ("asc", "desc", "given")
+            or type(reuse) is not bool
+        ):
+            raise ValueError(
+                "expected 1..6 distinct radices in 2..32, a target order, and boolean reuse"
+            )
 
     strategy = plan.get("strategy", "radix")
-    if strategy not in ("radix", "splice", "scale"):
+    if strategy not in ("radix", "splice", "scale", "synthesize"):
         raise ValueError("unknown search strategy")
     bases = tuple(radices)
     parsed = santa._puzzles(puzzles, practice=False)
@@ -232,8 +239,10 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
     for puzzle_id in santa._SCORED_IDS:
         puzzle = parsed[puzzle_id]
         cell, length = baseline[puzzle_id]
-        if strategy == "splice":
-            candidate = santa_rewrite.splice(puzzle, cell, bases, order, reuse)
+        if strategy in ("splice", "synthesize"):
+            candidate = santa_rewrite.splice(
+                puzzle, cell, bases, order, reuse, trees=trees
+            )
         elif strategy == "scale":
             candidate = santa_rewrite.scale(puzzle, bases, order, reuse, length)
         else:

@@ -2,7 +2,7 @@
 
 import json
 
-from core.research.autonomy import benchmarks, experience
+from core.research.autonomy import benchmarks, experience, exploration
 
 from ..generic import store
 from . import advice, formation, ledger
@@ -92,6 +92,14 @@ def _propose(state, current):
             "优先最大化主指标收益，明确哪类样本可能退化",
             "独立提出保守对照，优先选与基线机制接近的候选，检验逐样本退化的反例",
         )
+    if state.recall is not None and state.pivotEnabled and exploration.stalled(history):
+        fresh = [c for c in available if c not in seen]
+        if fresh:
+            # Preserve separate blind choices if just one unmeasured arm remains.
+            available = available[: max(len(fresh), len(proposals))]
+            focus = tuple(
+                "最近两项实测无收益，优先未测方向，其余作为对照。" + question for question in focus
+            )
     # Both requests depend only on prior rounds, even if one reply arrives much earlier.
     for i, proposer in enumerate(proposals):
         if proposer.candidate or proposer.error:

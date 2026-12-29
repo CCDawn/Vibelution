@@ -79,7 +79,10 @@ def start(team_id: str, mission: Mission, plan_hash: str, request_id: str):
                     if previous.status == "completed" and previous.plan == plan
                 )
             checkpoints.append(
-                Checkpoint(view=view, pins=pins, recall=recall), new=True
+                Checkpoint(
+                    view=view, pins=pins, recall=recall, pivotEnabled=plan.version == 2
+                ),
+                new=True,
             )
     runtime.wake()
     return view

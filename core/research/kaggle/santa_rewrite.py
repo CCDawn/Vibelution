@@ -49,8 +49,10 @@ def _shortcut(n, known, bases, limit):
     return None
 
 
-def splice(puzzle, cell, bases, order, reuse):
-    """Cut private ancestors, then try replacing the cut with one or two ops."""
+def splice(puzzle, cell, bases, order, reuse, *, trees=()):
+    """Try a shorter replacement using only values independent of the cut."""
+    from . import santa_synthesis
+
     if cell.count("[") > 129:
         return None
     start = set(puzzle.starting)
@@ -61,7 +63,7 @@ def splice(puzzle, cell, bases, order, reuse):
             continue
         # All ancestors with consumers outside this cut remain required.
         kept = _reachable(graph, goals, start | {n})
-        if len(graph) - len(kept) < 2:
+        if len(graph) - len(kept) < (4 if trees else 2):
             continue
         known = start.copy()
         for value, (_, a, b) in graph.items():
@@ -69,10 +71,17 @@ def splice(puzzle, cell, bases, order, reuse):
                 break
             if value in kept and a in known and b in known:
                 known.add(value)
-        alt = _direct(n, known)
-        if not alt and len(graph) - len(kept) >= 3:
-            alt = _shortcut(n, known, bases, puzzle.limit)
+        if trees:
+            alt = santa_synthesis.search(n, known, puzzle.limit, trees)
+        else:
+            alt = _direct(n, known)
+            if not alt and len(graph) - len(kept) >= 3:
+                alt = _shortcut(n, known, bases, puzzle.limit)
         if alt:
+            if trees:
+                # Do not redefine a live operand in terms of itself. A descendant
+                # of the cut, however, must be replaced by the independent edge.
+                alt = {v: edge for v, edge in alt.items() if v not in known}
             graph = _reachable({**kept, **alt}, goals, start)
     program = _Program(puzzle.starting)
     if program.emit(graph, set(goals)):

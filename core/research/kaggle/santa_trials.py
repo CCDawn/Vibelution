@@ -13,9 +13,9 @@ from . import santa
 PROXY_VERSION = "synthetic-20261228-v1"
 
 
-def proxy() -> tuple[bytes, bytes]:
+def proxy(*, seed=20261228) -> tuple[bytes, bytes]:
     """Deterministic, non-competition puzzles with a simple binary reference."""
-    rng = random.Random(20261228)
+    rng = random.Random(seed)
     inputs, outputs = io.StringIO(), io.StringIO()
     data, ref = csv.writer(inputs), csv.writer(outputs)
     data.writerow(["id", "starting_values", "targets", "value_limit", "registers"])
@@ -24,11 +24,11 @@ def proxy() -> tuple[bytes, bytes]:
         key = f"scored_{i:04d}"
         width = rng.randrange(18, 50)
         count = 2 + i % 4
-        seed = rng.randrange(1 << (width - 1), 1 << width)
+        anchor = rng.randrange(1 << (width - 1), 1 << width)
         if i % 3 == 0:
-            targets = {seed + rng.randrange(1, 8192) for _ in range(count)}
+            targets = {anchor + rng.randrange(1, 8192) for _ in range(count)}
         elif i % 3 == 1:
-            targets = {seed * rng.randint(2, 47) for _ in range(count)}
+            targets = {anchor * rng.randint(2, 47) for _ in range(count)}
         else:
             targets = {rng.randrange(10, 1 << width) for _ in range(count)}
         data.writerow([key, "[3]", json.dumps(sorted(targets)), 10**18, 48])
@@ -60,16 +60,36 @@ def profile(puzzles, reference):
 
 
 def signature(plan):
+    if plan.get("strategy") == "synthesize":
+        from .santa_synthesis import compile_rules
+
+        return "synthesize", compile_rules(plan["rules"])
     method = (plan.get("strategy", "radix"), plan["order"] == "desc", plan["reuse"])
     return method, tuple(sorted(plan["radices"]))
+
+
+def synthesizing(history):
+    from core.research.autonomy.exploration import stalled
+
+    if not history:
+        return False
+    generated = history[-1]["plan"].get("strategy") == "synthesize"
+    return not generated if stalled(history) else generated
 
 
 def directions(history):
     """Blind briefs share measurements but no other author's live proposal."""
     from core.research.autonomy import experience
 
+    if synthesizing(history):
+        return {
+            "method": "分支型。每条严格按 xx?xx?? 组成，两边分别计算一次再合并。? 各自换成一个运算符。优先三至四条。避开历史规则。",
+            "engineer": "链式。可用 xx?x?x? 或 xxx??x? 或 xxxx???，每个 ? 独立换成一个运算符。根节点须有一侧是 x。优先三至四条。避开历史规则。",
+        }
     methods = ["splice", "scale", "radix"]
-    if history and history[-1]["plan"].get("strategy") == "scale":
+    if history and history[-1]["plan"].get("strategy") == "synthesize":
+        methods = ["radix", "splice", "scale"]
+    elif history and history[-1]["plan"].get("strategy") == "scale":
         methods = ["scale", "splice", "radix"]
     return {
         role: f"优先 {experience.alternatives(methods, i)[0]}。"

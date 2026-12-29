@@ -7,11 +7,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 
 from core.infrastructure.canonical_json import sha256_hex
-from core.research.autonomy import experience
-from core.research.kaggle import santa, santa_trials, santa_worker
+from core.research.autonomy import experience, exploration
+from core.research.kaggle import santa, santa_synthesis, santa_trials, santa_worker
 from core.research.kaggle.channels import digest
 
-from . import santa_native, santa_recall
+from . import santa_native, santa_recall, santa_validation
 from .santa_research import Round
 
 _AUTHORS = {"A": "method", "B": "engineer"}
@@ -110,23 +110,41 @@ def _propose(run, common):
     known = [row["plan"] for row in run.record["recall"]]
     known.extend(p for row in run.record["history"] for p in row["plans"].values())
 
-    def repeated(proposal):
-        shape = santa_trials.signature(proposal)
-        return any(
-            experience.redundant(shape, santa_trials.signature(p)) for p in known
-        )
-
+    synthesis = common["profile"].get("synthesis")
     for key, role in _AUTHORS.items():
         proposal = answers[role]
-        if repeated(proposal):
-            request = {
-                **contexts[role],
-                "repair": "与已有方案等价或基数高度重合。切换搜索方法、顺序或复用策略，勿只增减个别基数。",
-            }
-            proposal = _ask(run, {role: request})[role]
-        if repeated(proposal):
-            run.view.reason = "重复方案，已阻止重复计算"
-            raise ValueError
+        family = "fork" if key == "A" else "chain"
+        for attempt in range(2):
+            method, features = santa_trials.signature(proposal)
+            if synthesis:
+                used = {
+                    t
+                    for p in known
+                    if p.get("strategy") == "synthesize"
+                    for t in santa_trials.signature(p)[1]
+                }
+                if method == "synthesize":
+                    novel = exploration.novel_rules(
+                        proposal["rules"],
+                        features,
+                        used,
+                        lambda t, shape=family: santa_synthesis.shape(t) == shape,
+                    )
+                    if novel:
+                        proposal = {**proposal, "rules": novel}
+                        break
+                reason = "未提供本方向的全新结构。请对照给定形状和历史避开等价规则。"
+            else:
+                if method != "synthesize" and not any(
+                    experience.redundant((method, features), santa_trials.signature(p))
+                    for p in known
+                ):
+                    break
+                reason = "仅使用指定的方法。避开历史等价方案及高度重合的基数。"
+            if attempt:
+                run.view.reason = "无有效新方案，已阻止重复计算"
+                raise ValueError
+            proposal = _ask(run, {role: {**contexts[role], "repair": reason}})[role]
         plans[key] = proposal
         known.append(proposal)
     return plans
@@ -136,6 +154,15 @@ def _store(run, name, data):
     with (run.folder / name).open("xb") as stream:
         stream.write(data)
     run.record["artifacts"][name] = digest(data)
+
+
+def _label(plan):
+    if plan.get("strategy") == "synthesize":
+        return "生成规则 · " + "、".join(plan["rules"])
+    return (
+        f"{plan.get('strategy', 'radix')} · {','.join(map(str, plan['radices']))} · {plan['order']} · "
+        + ("复用" if plan["reuse"] else "独立")
+    )
 
 
 def _evaluate(run, puzzles, current, plans, verdict):
@@ -177,9 +204,7 @@ def _evaluate(run, puzzles, current, plans, verdict):
     run.record["timing"].append(clocks)
     view.best = stats["best"]
     labels = [
-        f"{key} · {plan.get('strategy', 'radix')} · {','.join(map(str, plan['radices']))} · {plan['order']} · "
-        + ("复用" if plan["reuse"] else "独立")
-        + (" · 未准入" if key not in candidates else "")
+        f"{key} · {_label(plan)}" + (" · 未准入" if key not in candidates else "")
         for key, plan in plans.items()
     ]
     view.rounds.append(Round(round=n, plans=labels, verdict=verdict, **stats))
@@ -216,6 +241,8 @@ def execute(run, puzzles, initial):
                 "remaining": view.roundLimit - n,
             },
         }
+        if santa_trials.synthesizing(common["history"]):
+            common["profile"]["synthesis"] = True
         plans = _propose(run, common)
         view.phase = "review"
         review = _ask(
@@ -235,3 +262,8 @@ def execute(run, puzzles, initial):
         if lead["choice"] == "stop":
             view.reason = "负责人根据实测结果结束本批"
             break
+    try:
+        santa_validation.validate(run, puzzles)
+    except (ValueError, OSError, TimeoutError) as exc:
+        run.view.reason = "独立题集复算失败，不能判断泛化"
+        raise ValueError(run.view.reason) from exc
