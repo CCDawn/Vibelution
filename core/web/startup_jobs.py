@@ -55,7 +55,7 @@ async def run_sync_bounded(
 class _Worker:
     name: str
     stop_requested: threading.Event = field(default_factory=threading.Event)
-    finished: threading.Event = field(default_factory=threading.Event)
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
     result: Any = None
     error: BaseException | None = None
     failure_recorded: bool = False
@@ -89,6 +89,12 @@ class StartupJobGroup:
         self._workers.add(worker)
         loop = asyncio.get_running_loop()
 
+        def _notify_finished() -> None:
+            worker.finished.set()
+            # A cancelled owner may already have left before the thread.
+            if worker.task is not None and worker.task.done():
+                self._retire_worker(worker)
+
         def _run() -> None:
             try:
                 if stop_keyword:
@@ -102,9 +108,8 @@ class StartupJobGroup:
             except BaseException as exc:  # noqa: BLE001 - delivered through the task
                 worker.error = exc
             finally:
-                worker.finished.set()
                 try:
-                    loop.call_soon_threadsafe(self._retire_worker, worker)
+                    loop.call_soon_threadsafe(_notify_finished)
                 except RuntimeError:
                     # The lifespan loop may already be gone if the worker only
                     # exits after the hard-exit watchdog deadline.
@@ -124,8 +129,9 @@ class StartupJobGroup:
                 # The callback signals its result before the Python thread
                 # actually exits. Keep the awaitable owned until both finish,
                 # so sequential jobs cannot accumulate completed live threads.
-                while not worker.finished.is_set() or worker.thread.is_alive():
-                    await asyncio.sleep(0.02)
+                await worker.finished.wait()
+                while worker.thread.is_alive():
+                    await asyncio.sleep(0.001)
             except asyncio.CancelledError:
                 self._stop_requested.set()
                 while (
@@ -133,7 +139,7 @@ class StartupJobGroup:
                     and self._shutdown_deadline is not None
                     and remaining_seconds(self._shutdown_deadline) > 0
                 ):
-                    await asyncio.sleep(0.02)
+                    await asyncio.sleep(min(0.02, remaining_seconds(self._shutdown_deadline)))
                 raise
             except BaseException as exc:  # noqa: BLE001 - thread-start failure belongs to this owner
                 worker.error = exc
@@ -188,7 +194,10 @@ class StartupJobGroup:
 
     def _retire_worker(self, worker: _Worker) -> None:
         if worker.thread is not None and worker.thread.is_alive():
-            asyncio.get_running_loop().call_soon(self._retire_worker, worker)
+            # Before notification the worker will wake us on exit. During
+            # thread-local teardown, yield instead of spinning on call_soon.
+            if worker.finished.is_set():
+                asyncio.get_running_loop().call_later(0.01, self._retire_worker, worker)
             return
         self._workers.discard(worker)
         if worker.error is not None and not worker.failure_recorded:
