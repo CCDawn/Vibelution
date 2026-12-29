@@ -1,5 +1,5 @@
 const styles = {
-  root: "grid gap-4 p-4 text-[var(--fg-primary)]",
+  root: "grid min-w-0 grid-cols-1 gap-4 p-4 text-[var(--fg-primary)]",
   header: "flex flex-wrap items-center justify-between gap-3",
   title: "text-vui-md font-semibold",
   heading: "text-vui-sm font-semibold",
@@ -10,7 +10,8 @@ const styles = {
   runId: "min-w-0 truncate text-vui-xs text-vui-fg-tertiary",
   note: "text-vui-xs text-[var(--fg-secondary)]",
   sources: "grid items-start gap-3 xl:grid-cols-2",
-  column: "grid content-start gap-3",
+  column: "grid min-w-0 content-start gap-3",
+  controls: "flex min-w-0 flex-wrap items-center gap-2",
   disclosure: "mt-1 cursor-pointer text-vui-xs font-medium text-[var(--accent-cool)]",
   panel: "grid min-w-0 gap-2 p-3",
   list: "grid min-w-0 gap-2 text-vui-sm",

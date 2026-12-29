@@ -1,0 +1,6 @@
+.peaks { height:100%; width:min(100%,1330px); right:0; top:0; position:absolute; z-index:-2; pointer-events:none; }
+:global([data-theme=dark]) .peaks { opacity:.57; filter:saturate(.77) brightness(.7); }
+@container (max-width:1220px) { .peaks { width:90%; } }
+@container (max-width:1020px) { .peaks { width:82%; } }
+@container (max-width:620px) { .peaks { width:100%; transform:translateX(15%); opacity:.74; } }
+@container (min-width:1880px) { .peaks { width:1390px; } }

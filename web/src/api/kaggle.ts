@@ -209,6 +209,10 @@ export type SantaResearch = {
   runId: string | null;
   source: "proxy" | "dataset" | null;
   model: string;
+  tokens?: number;
+  elapsedSeconds?: number;
+  importedReference?: boolean;
+  proxyHistory?: Array<{ name: string; steps: number; improved: number; worse: number }>;
   phase: string;
   round: number;
   roundLimit: number;
@@ -230,6 +234,10 @@ export type SantaResearch = {
     improved: number;
     overlap: number;
     plans: string[];
+    stepsSaved?: number | null;
+    verdict?: string;
+    choice?: string;
+    decision?: string;
   }>;
 };
 

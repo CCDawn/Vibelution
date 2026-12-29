@@ -5,7 +5,7 @@ import {
   kaggleTeamId, listKaggleProjects, readCompetition, resolveKaggleProject,
   type Competition, type KaggleProject,
 } from "../../api/kaggle";
-import { VButton, VInput, VPanel, VStatusChip } from "../../components/vui";
+import { VButton, VDialog, VInput, VPanel, VStatusChip } from "../../components/vui";
 import { CampaignPanel } from "./KaggleRoute";
 import styles from "./KaggleWorkspace.styles";
 import { SantaDataPanel } from "./SantaDataPanel";
@@ -20,7 +20,7 @@ const names:Record<string,string> = {
 };
 
 function WorkspacePanel({item, zh}:{item:Competition;zh:boolean}) {
-  if (item.snapshot.slug === "santa-2026") return <SantaDataPanel item={item} zh={zh} />;
+
   if (item.snapshot.slug === "squares-in-squares" && item.localScoring) return <>
     <div className={styles.row}>
       <ServerBrowser zh={zh} competitionUrl={item.snapshot.url} />
@@ -41,6 +41,7 @@ function WorkspacePanel({item, zh}:{item:Competition;zh:boolean}) {
 export function KaggleWorkspace({zh}:{zh:boolean}) {
   const [params,setParams] = useSearchParams();
   const cache = useQueryClient();
+  const [switching, setSwitching] = useState(false);
   const [url,setUrl] = useState("");
   const projects = useQuery({queryKey:projectsKey,queryFn:listKaggleProjects,refetchOnMount:"always"});
   const all = projects.data ?? [];
@@ -53,6 +54,7 @@ export function KaggleWorkspace({zh}:{zh:boolean}) {
     queryFn:()=>readCompetition({teamId:kaggleTeamId,researchProjectId:pid},cid),
   });
   function select(p:Pick<KaggleProject,"researchProjectId"|"campaignId">) {
+    setSwitching(false);
     setParams(current=>{
       const next = new URLSearchParams(current);
       next.set("kgProject",p.researchProjectId);
@@ -72,8 +74,7 @@ export function KaggleWorkspace({zh}:{zh:boolean}) {
     open.mutate(value,{onSuccess:item=>{setUrl("");select(item);}});
   }
   const text = (cn:string,en:string)=>zh?cn:en;
-  return <div className={styles.content}>
-    <VPanel ariaLabel={text("比赛项目","Projects")} className={styles.panel}>
+  const picker = <VPanel ariaLabel={text("比赛项目","Projects")} className={styles.panel}>
       <div className={styles.projectBar}>
         <div className={styles.row}>
           <h2 className={styles.title}>{text("比赛项目","Projects")}</h2>
@@ -95,7 +96,16 @@ export function KaggleWorkspace({zh}:{zh:boolean}) {
       {(open.isPending || projects.isLoading || selected.isLoading) && <p role="status">{text("正在读取比赛资料…","Loading competition…")}</p>}
       {(projects.isError || open.isError || selected.isError || (explicit && (!pid || !cid))) &&
         <p role="alert">{text("无法打开课题，请核对比赛链接或重新选择项目。","Check the link or select a project again.")}</p>}
-    </VPanel>
+    </VPanel>;
+  const item = selected.data;
+  if (item?.snapshot.slug === "santa-2026") return <>
+    <SantaDataPanel key={item.campaignId} item={item} zh={zh} projects={()=>setSwitching(true)}/>
+    {switching && <VDialog open onOpenChange={setSwitching} size="lg" title={text("切换或添加比赛","Switch or add competition")}>
+      {picker}
+    </VDialog>}
+  </>;
+  return <div className={styles.content}>
+    {picker}
     {selected.data && <WorkspacePanel key={selected.data.campaignId} item={selected.data} zh={zh}/>}
   </div>;
 }

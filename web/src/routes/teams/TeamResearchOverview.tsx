@@ -2,14 +2,18 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { isFetchJsonHttpError, listAutonomousResearchRuns, type RunView } from "../../api/autonomousResearch";
-import { kaggleTeamId, listKaggleProjects, readSantaResearch, type KaggleProject } from "../../api/kaggle";
+import { kaggleTeamId, listKaggleProjects, readSantaResearch, type KaggleProject, type SantaResearch } from "../../api/kaggle";
 import { listResearchWorkflowRuns, type WorkflowRunRecord } from "../../api/research-workflow/catalog";
 import { getTeamResearchLedgerWorkflow } from "../../api/teamResearchLedger";
 import type { AgentInstance, Team } from "../../api/types";
 import { VButton, VPanel, VStateSurface, VStatusChip, type VStatusTone } from "../../components/vui";
+import { ResearchLedgerActivity } from "./ResearchActivity";
 import { SantaComparison } from "./ResearchOverviewComparison";
-import { teamMemberDisplay } from "./TeamConversationRail";
-import { teamResearchLedgerQueryKey } from "./TeamResearchLedger";
+import { TeamResearchDashboard } from "./TeamResearchDashboard";
+import { ResearchDashboard } from "./ResearchDashboard";
+import { santaMembers } from "../kaggle/SantaResearchPanel";
+import { useSantaResults } from "../kaggle/SantaResults";
+import { teamResearchLedgerQueryKey, TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS } from "./TeamResearchLedger";
 import styles from "./TeamResearchOverview.styles";
 import { FormalResearchProgress } from "./autonomous/FormalResearchProgress";
 import { ResearchComparison } from "./autonomous/ResearchComparison";
@@ -38,6 +42,7 @@ const statusCopy: Record<string, [string, string, VStatusTone]> = {
   failed: ["失败", "Failed", "danger"],
   stopped: ["已停止", "Stopped", "neutral"],
   cancelled: ["已取消", "Cancelled", "neutral"],
+  waiting: ["等待中", "Waiting", "neutral"],
   pending: ["等待中", "Pending", "neutral"],
   ready: ["就绪", "Ready", "success"],
   done: ["已完成", "Done", "success"],
@@ -72,8 +77,14 @@ function SourceResult<T>({ query, text, children }: SourceProps<T>) {
 }
 
 function Source<T>({ title, supplement, ...props }: SourceProps<T> & { title: string; supplement?: ReactNode }) {
+  const { query, text } = props;
   return <VPanel ariaLabel={title} className={styles.panel}>
-    <h3 className={styles.heading}>{title}</h3>
+    <div className={styles.row}>
+      <h3 className={styles.heading}>{title}</h3>
+      {query.isSuccess && <span className={styles.note}>
+        {text("读取于", "Checked")} {new Date(query.dataUpdatedAt).toLocaleTimeString()}
+      </span>}
+    </div>
     <SourceResult {...props} />
     {supplement}
   </VPanel>;
@@ -138,12 +149,21 @@ function ScopedWorkflow({ workflowId, teamId, text, supplement }: {
     if (!runs.length) return supplement ? false : null;
     return <>
       {supplement && <h4 className={styles.heading}>{text("独立实验", "Standalone experiments")}</h4>}
+      {records.length > RUN_LIMIT && <span className={styles.note}>
+        {text(`最近 ${RUN_LIMIT} 条，共 ${records.length} 条`, `Latest ${RUN_LIMIT} of ${records.length}`)}
+      </span>}
       <Progress statuses={runs.map(({ status }) => status)} text={text} />
       <ul className={styles.list}>{runs.map((run) => <li key={run.runId}>
         <div className={styles.row}>
           <strong className={styles.item}>{run.questionId || run.projectId || run.runId}</strong>
           <Status status={run.status} text={text} />
         </div>
+        {workflowId === "kaggle-offline" && <div className={styles.row}>
+          <code className={styles.runId} title={run.runId}>{run.runId}</code>
+          {run.updatedAt && <time dateTime={run.updatedAt} className={styles.note}>
+            {new Date(run.updatedAt).toLocaleString()}
+          </time>}
+        </div>}
         {run.runtimeCurrentNodeIds?.[0] &&
           <WorkflowNode id={run.runtimeCurrentNodeIds[0]} text={text} />}
       </li>)}</ul>
@@ -196,33 +216,19 @@ function FormalRounds({ teamId, runs, text, lang }: { teamId: string; runs: RunV
   </>;
 }
 
-function Ledger({ teamId, text }: { teamId: string; text: Text }) {
-  const query = useQuery({
+function useLedger(teamId: string) {
+  return useQuery({
     ...queryOptions,
     queryKey: teamResearchLedgerQueryKey(teamId),
     queryFn: ({ signal }) => getTeamResearchLedgerWorkflow(teamId, { signal }),
+    refetchInterval: ({ state }) => state.data?.projects.some(({ rounds }) =>
+      rounds.some(({ status }) => status === "running" || status === "reviewing"))
+      ? TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS : POLL_MS,
     select: (data) => {
       if (data.teamId !== teamId) throw new Error("Research ledger scope mismatch");
-      return data.projects.slice(0, RUN_LIMIT);
+      return data;
     },
   });
-  return <Source title={text("科研账本", "Research ledger")} query={query} text={text}>{(projects) =>
-    projects.length ? <ul className={styles.list}>{projects.map((project) => <li key={project.projectId}>
-      <strong className={styles.item}>{project.title || project.projectId}</strong>
-      <ul className={styles.list}>{project.rounds.slice(0, 3).map((round) => <li key={round.roundId}>
-        <div className={styles.row}>
-          <span className={styles.item}>{round.title || round.roundId}</span>
-          <Status status={round.status} text={text} />
-        </div>
-        {round.experiments.slice(0, 2).map((experiment) => (
-          <p key={experiment.experimentId} className={styles.note}>
-            {experiment.title || experiment.experimentId} · {statusCopy[experiment.status]
-              ? text(statusCopy[experiment.status][0], statusCopy[experiment.status][1]) : experiment.status}
-          </p>
-        ))}
-      </li>)}</ul>
-    </li>)}</ul> : null
-  }</Source>;
 }
 
 function useAutonomousRuns(teamId: string) {
@@ -293,50 +299,90 @@ const santaRoleNames: Record<string, [string, string]> = {
   lead: ["科研负责人", "Research lead"],
 };
 
-function SantaStatus({ teamId, project, text, format }: {
+function SantaStatus({ teamId, project, text, format, controls, lang }: {
+  controls: ReactNode;
+  lang: "zh" | "en";
   teamId: string;
   project: KaggleProject;
   text: Text;
   format: Intl.NumberFormat;
 }) {
   const { researchProjectId, campaignId } = project;
-  const query = useQuery({
+  const query = useQuery<SantaResearch>({
     ...queryOptions,
     queryKey: ["team-research-overview", teamId, "santa-research", researchProjectId, campaignId],
+    refetchInterval: ({ state }) => state.data?.status === "running" || state.data?.status === "stopping"
+      ? ACTIVE_RESEARCH_POLL_MS : POLL_MS,
     queryFn: ({ signal }) => readSantaResearch({ teamId, researchProjectId, campaignId }, signal),
   });
-  const title = `${text("Santa 2026 实验", "Santa 2026 experiments")} · ${project.name}`;
-  return <Source title={title} query={query} text={text}>{(state) => state.runId ? <>
+  const title = text("Santa 2026 实验", "Santa 2026 experiments") + (project.name !== project.slug ? " · " + project.name : "");
+  const current = query.isSuccess ? query.data : undefined;
+  const { trend } = useSantaResults(current, text);
+  return <>
+    {current ? <ResearchDashboard label={text("团队智能体", "Team agents")} zh={lang === "zh"}
+      members={santaMembers(current, text)} trend={trend}
+      usage={{ label: text("模型调用", "Model calls"), used: current.calls, limit: current.callLimit }}
+      heading={<><h1>Santa 2026</h1><Status status={current.status} text={text}/></>}
+      meta={<><span>{text("科研总览", "Research overview")}</span><span>{text("自动刷新", "Auto-refresh")}</span>
+        {current.importedReference == null && <span>{text("等待工作台空闲后切换模型", "Model change pending until idle")}</span>}
+        <span>{text("不提交", "Submissions off")}</span></>}
+      actions={controls}/> : controls}
+    <details><summary className={styles.disclosure}>{text("查看实验明细", "Experiment details")}</summary>
+    <Source title={title} query={query} text={text}>{(state) => state.runId ? <>
     <div className={styles.row}>
       <span>{state.source === "proxy" ? text("代理数据", "Proxy data")
         : state.source === "dataset" ? text("正式题集 · 离线实验", "Competition dataset · offline experiment")
           : text("数据来源未标明", "Data source unspecified")}</span>
       <Status status={state.status} text={text} />
     </div>
-    <p className={styles.note}>{text(`轮次 ${state.round}/${state.roundLimit}`, `Round ${state.round}/${state.roundLimit}`)}</p>
-    <ul className={styles.members}>{state.agents.slice(0, RUN_LIMIT).map(({ role, status }) => {
+    <p className={styles.note}>
+      {text(`轮次 ${state.round}/${state.roundLimit}`, `Round ${state.round}/${state.roundLimit}`)}
+      {state.model && ` · ${state.model}`}
+      {text(` · 调用 ${state.calls}/${state.callLimit}`, ` · Calls ${state.calls}/${state.callLimit}`)}
+      {state.tokens != null && ` · ${format.format(state.tokens)} tokens`}
+      {state.elapsedSeconds != null && ` · ${state.elapsedSeconds} s`}
+    </p>
+    {state.importedReference && state.baseline != null && state.best != null && <p className={styles.note}>
+      {text("历史合成对照", "Prior synthetic run")} {format.format(state.baseline)} → {format.format(state.best)}
+      {" · "}{text("累计节省", "Steps saved")} {format.format(state.baseline - state.best)}
+    </p>}
+    <ul className={styles.members}>{state.agents.slice(0, RUN_LIMIT).map(({ role, status, note }) => {
       const label = santaRoleNames[role];
-      return <li key={role}>{label ? text(label[0], label[1]) : role} · <Status status={status} text={text} /></li>;
+      return <li key={role} className={styles.item}>
+        {label ? text(label[0], label[1]) : role} · <Status status={status} text={text} />
+        {note && <p className={styles.note}>{note}</p>}
+      </li>;
     })}</ul>
+    {state.rounds.at(-1)?.plans?.length ? <p className={styles.note}>
+      {text("最近方案", "Latest plans")} · {state.rounds.at(-1)?.plans.join(" · ")}
+    </p> : null}
+    {state.reason && <p className={styles.item}>{state.reason}</p>}
     <SantaComparison state={state} text={text} format={format} />
-  </> : null}</Source>;
+  </> : null}</Source>
+    </details>
+  </>;
 }
 
-function KaggleSources({ teamId, text, format }: { teamId: string; text: Text; format: Intl.NumberFormat }) {
+function KaggleSources({ teamId, text, format, lang, controls }: { controls: ReactNode; teamId: string; text: Text; format: Intl.NumberFormat; lang: "zh" | "en" }) {
   const query = useQuery({
     ...queryOptions,
     queryKey: ["team-research-overview", teamId, "kaggle-projects"],
     queryFn: ({ signal }) => listKaggleProjects({ signal }),
   });
-  const santa = query.isSuccess ? query.data.filter(({ slug }) => slug === "santa-2026").slice(0, RUN_LIMIT) : [];
+  const projects = query.isSuccess ? query.data.slice(0, RUN_LIMIT) : [];
+  const santa = projects.find(project => project.slug === "santa-2026");
   return <>
-    <Source title={text("Kaggle 课题", "Kaggle projects")} query={query} text={text}>{(projects) =>
-      projects.length ? <ul className={styles.list}>{projects.slice(0, RUN_LIMIT).map((project) =>
-        <li key={project.campaignId}><strong className={styles.item}>{project.name}</strong> <span className={styles.note}>{project.slug}</span></li>
-      )}</ul> : null
-    }</Source>
-    {santa.map((project) => <SantaStatus key={`${project.researchProjectId}:${project.campaignId}`}
-      teamId={teamId} project={project} text={text} format={format} />)}
+    {santa ? <SantaStatus key={santa.campaignId} teamId={teamId} project={santa} text={text} format={format} lang={lang}
+      controls={controls}/> : <header className={styles.header}><h2 className={styles.title}>{text("科研总览", "Research overview")}</h2>{controls}</header>}
+    <div className={styles.sources}>
+      <Source title={text("Kaggle 课题", "Kaggle projects")} query={query} text={text}>{() =>
+        projects.length ? <ul className={styles.list}>{projects.map((project) =>
+          <li key={project.campaignId}><strong className={styles.item}>{project.name}</strong>
+            {project.name !== project.slug && <span className={styles.note}> · {project.slug}</span>}
+          </li>
+        )}</ul> : null
+      }</Source>
+    </div>
   </>;
 }
 
@@ -351,36 +397,30 @@ export function TeamResearchOverview({ team, lang, agentsById, onOpenControls }:
   const { teamId, members } = team;
   const isKaggle = teamId === kaggleTeamId;
   const autonomous = useAutonomousRuns(teamId);
+  const ledger = useLedger(teamId);
+  const showActivity = ledger.isSuccess && ledger.data.projects.length > 0;
+  const records = <Source title={text("科研账本", "Research ledger")} query={ledger} text={text}>
+    {(data) => data.projects.length ? <ResearchLedgerActivity key={teamId} data={data} lang={lang}
+      names={new Map(members.map((member) => [member.agentId, member.agentName]))} /> : null}
+  </Source>;
   const formalRuns = autonomous.data?.filter((run) => run.engine === "formal") ?? [];
-  const researchRoles: Readonly<Partial<Record<string, string>>> = researchCopy.zh.roles;
   return <section aria-label={text("科研总览", "Research overview")} className={styles.root}>
-    <header className={styles.header}>
-      <h2 className={styles.title}>{text("科研总览", "Research overview")}</h2>
-      <VButton variant="secondary" density="compact" onPress={onOpenControls}>
-        {isKaggle ? text("Kaggle 操作", "Kaggle controls") : text("科研操作", "Research controls")}
-      </VButton>
-    </header>
-    <VPanel ariaLabel={text("团队智能体", "Team agents")} className={styles.panel}>
-      <h3 className={styles.heading}>{text("团队智能体", "Team agents")}</h3>
-      {members.length ? <ul className={styles.members}>{members.slice(0, 12).map((member) => {
-        const { name, role } = teamMemberDisplay(member, agentsById, lang);
-        const label = lang === "zh" && Object.hasOwn(researchRoles, member.role) ? researchRoles[member.role] : role;
-        return <li key={member.memberId}><strong>{name}</strong> {label} {member.agentStatus &&
-          <Status status={member.agentStatus} text={text} />}</li>;
-      })}</ul> : <p className={styles.note}>{text("暂无成员", "No members yet")}</p>}
-      {members.length > 12 && <p className={styles.note}>{text(`显示 12 位，共 ${members.length} 位`, `Showing 12 of ${members.length}`)}</p>}
-    </VPanel>
+    {isKaggle ? <KaggleSources teamId={teamId} text={text} format={format} lang={lang}
+      controls={<VButton variant="primary" onPress={onOpenControls}>{text("Kaggle 操作", "Kaggle controls")}</VButton>} />
+      : <TeamResearchDashboard key={teamId} team={team} lang={lang} agentsById={agentsById}
+        runs={autonomous.isSuccess ? autonomous.data : undefined} ledger={ledger.isSuccess ? ledger.data : undefined}
+        onOpenControls={onOpenControls}/>}
+    {showActivity && records}
     <div className={styles.sources}>
       <div className={styles.column}>
         <ScopedWorkflow workflowId="research-experiment" teamId={teamId} text={text}
           supplement={formalRuns.length > 0 ? <FormalRounds key={teamId} teamId={teamId} runs={formalRuns}
             text={text} lang={lang} /> : undefined} />
-        <Ledger teamId={teamId} text={text} />
+        {!showActivity && records}
         {isKaggle && <ScopedWorkflow workflowId="kaggle-offline" teamId={teamId} text={text} />}
       </div>
       <div className={styles.column}>
         <Autonomous teamId={teamId} query={autonomous} text={text} lang={lang} />
-        {isKaggle && <KaggleSources teamId={teamId} text={text} format={format} />}
       </div>
     </div>
   </section>;

@@ -16,7 +16,7 @@ const item: Competition = {
 const path = "/api/kaggle/campaigns/campaign%2Fid/santa-research";
 const scope = { teamId: item.teamId, researchProjectId: item.researchProjectId, snapshotId: item.snapshotId };
 const idle: SantaResearch = {
-  status: "idle", runId: null, source: null, model: "local-model",
+  status: "idle", runId: null, source: null, model: "local-model", importedReference: false,
   phase: "preparing", round: 0, roundLimit: 3, calls: 0, callLimit: 15, rows: 0,
   baseline: null, best: null, bronze: 230, bronzeAt: "2026-12-28T00:00:00Z",
   submissionEligible: false, reason: null, agents: [], rounds: [],
@@ -106,6 +106,16 @@ function posts() {
 }
 
 describe("Santa I5 team experiment", () => {
+  it("blocks new runs against the legacy fixed model backend", async () => {
+    research = { ...idle, importedReference: undefined };
+    data = verified;
+    await render();
+    expect(button("运行合成实验").disabled).toBe(true);
+    expect(button("运行题集实验").disabled).toBe(true);
+    expect(host.textContent).toContain("暂停新实验");
+    expect(posts()).toEqual([]);
+  });
+
   it("starts the synthetic benchmark only on request, polls and stops the current run", async () => {
     await render();
     expect(fetchJson).toHaveBeenCalledWith(path + "?teamId=kaggle-research&researchProjectId=santa");
@@ -122,27 +132,33 @@ describe("Santa I5 team experiment", () => {
 
     research = {
       ...research, phase: "evaluate", calls: 4, best: 250,
+      model: "team/selected", importedReference: true, tokens: 230, elapsedSeconds: 15,
       agents: [
         { role: "method", status: "done", note: "方法已选" },
         { role: "engineer", status: "running", note: "正在复算" },
         { role: "critic", status: "done", note: "" },
         { role: "reviewer", status: "failed", note: "评审超时" },
       ],
-      rounds: [{ round: 1, a: 280, b: null, best: 250, improved: 50, overlap: 12, plans: ["分解", "组合"] }],
+      rounds: [{ round: 1, a: 280, b: null, best: 250, improved: 50, overlap: 12, plans: ["分解", "组合"], stepsSaved: 70, verdict: "A", choice: "continue", decision: "扩大搜索" }],
     };
     await advance(1550);
     expect(host.querySelector('[aria-current="step"]')?.textContent).toBe("复算");
     expect(host.textContent).toContain("4 / 15");
     const agents = host.querySelector('[aria-label="团队进展"]');
     expect(agents?.querySelectorAll("li")).toHaveLength(5);
-    expect(agents?.textContent).toContain("科研负责人等待");
-    expect(agents?.textContent).toContain("实验工程师运行中正在复算");
-    expect(agents?.textContent).toContain("独立评审员失败评审超时");
+    expect(agents?.textContent).toContain("科研负责人根据结果判断是否继续等待");
+    expect(agents?.textContent).toContain("实验工程师正在复算运行中");
+    expect(agents?.textContent).toContain("独立评审员评审超时失败");
+    expect(button("第 1 轮").getAttribute("aria-expanded")).toBe("false");
+    await press("第 1 轮");
     const round = host.querySelector('[aria-label="第 1 轮"]');
     expect(round?.querySelector("dl")?.textContent).toBe("路线 A280路线 B—组合250");
     expect(round?.textContent).toContain("改进题 50");
     expect(round?.textContent).toContain("重叠改进题 12");
     expect(round?.textContent).toContain("分解 · 组合");
+    for (const value of ["team/selected", "历史合成对照", "230 tokens", "15 s", "累计节省", "扩大搜索", "本轮节省", "70"]) {
+      expect(host.textContent).toContain(value);
+    }
 
     await press("停止实验");
     expect(posts().at(-1)).toEqual([path, { ...scope, action: "stop", runId: "run-1" }]);
@@ -152,6 +168,34 @@ describe("Santa I5 team experiment", () => {
     await advance(1550);
     expect(host.textContent).toContain("已停止");
     expect(button("运行合成实验").disabled).toBe(false);
+  });
+
+  it("separates synthetic replay from live rounds and never writes on chart interactions", async () => {
+    const proxyHistory = [
+      { name: "first", steps: 41000, improved: 0, worse: 0 },
+      { name: "second", steps: 35000, improved: 120, worse: 0 },
+    ];
+    research = { ...idle, proxyHistory, runId: "batch", status: "completed", source: "proxy",
+      baseline: 35000, best: 35000, importedReference: true, rounds: [
+        { round: 1, a: 35000, b: null, best: 35000, improved: 0, overlap: 0, stepsSaved: 0, plans: [] },
+      ] };
+    await render();
+    expect(host.textContent).not.toContain("41,000");
+    expect(host.querySelector("svg[role=img]")?.getAttribute("aria-label")).toContain("35,000");
+    await press("节省步数");
+    expect(host.querySelector("svg[role=img]")?.getAttribute("aria-label")).toContain("节省步数 0");
+    expect(host.innerHTML).not.toMatch(/NaN|Infinity/);
+    await press("查看历史对照");
+    expect(host.textContent).toContain("41,000");
+    await press("second");
+    expect(host.textContent).toContain("120 题变短");
+    await press("返回本批");
+    expect(host.textContent).not.toContain("41,000");
+    research = { ...research, source: "dataset", importedReference: false };
+    await advance(15100);
+    expect(host.textContent).not.toContain("查看历史对照");
+    expect(host.textContent).not.toContain("41,000");
+    expect(posts()).toEqual([]);
   });
 
   it("enables dataset runs after the old verification action and sends the previous run ID", async () => {
