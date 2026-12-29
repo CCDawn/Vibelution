@@ -92,3 +92,44 @@ def test_critique_places_counterexample_only_in_note():
     for key in ("A", "B"):
         valid = {"challenge": key, "note": "若只有等长改写则没有节省"}
         assert santa_protocol.parse("critic", json.dumps(valid)) == valid
+
+
+def test_measured_plateau_brief_distinguishes_rewrites_from_savings():
+    results = {
+        "rebuild": {
+            "A": {"validRewrites": 99, "shorter": 0},
+            "B": {"validRewrites": 86, "shorter": 0},
+        },
+        "stepsSaved": 0,
+    }
+    data = {
+        "profile": {"jointSearch": True},
+        "results": results,
+        "nextDirections": {"method": "分支型", "engineer": "链式"},
+        "facts": {"tested": ["A", "B"], "samples": 1000, "improved": 0, "worse": 0},
+    }
+    before = json.dumps(data)
+    text = santa_protocol.prompt("lead", data)
+    assert "185 次" in text and "下一轮不再搜索长程序" in text
+    assert json.dumps(data) == before
+    assert "禁用" in santa_protocol.prompt("critic", data)
+
+
+@pytest.mark.skipif(
+    not santa_joint.available(), reason="requires bundled worker compiler"
+)
+def test_removing_a_live_value_requires_a_complete_repair():
+    # 6 is a live ancestor of all targets, but 7 can also be reached via 5 + 2.
+    puzzle = santa._Puzzle([1, 2, 5], frozenset(range(7, 142)), 200)
+    code = [["+", 2, 0, 3]] + [["+", 3, 0, 3]] * 135
+    plan = {"strategy": "joint", "radices": [5], "order": "asc", "reuse": True}
+    cell = json.dumps(code)
+    old = santa._replay("prior", puzzle, cell)
+    fixed = santa_joint.candidate(puzzle, cell, plan, trials=1)
+    assert santa._replay("result", puzzle, fixed) == old - 1
+    # From 1 alone, excluding 2 blocks every nontrivial first operation.
+    puzzle = santa._Puzzle([1], frozenset(range(3, 138)), 200)
+    code[0][1] = 0
+    cell = json.dumps(code)
+    assert santa._replay("prior", puzzle, cell) == old
+    assert santa_joint.candidate(puzzle, cell, plan, trials=1) is None

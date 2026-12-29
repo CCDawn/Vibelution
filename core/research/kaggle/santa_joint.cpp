@@ -98,12 +98,18 @@ struct Search {
         int n=nodes.size();
         std::vector<Edge> current=seed, ordered, selected(n), preferred(n), original(n);
         for (auto e:seed) original[e.result]=e;
+        // Start each repair from a previously accepted path. Removing a value
+        // invalidates all consumers, not just a single target's expression.
+        std::vector<int> removable;
+        for (auto e:seed) if (!nodes[e.result].goal) removable.push_back(e.result);
+        if (removable.empty()) return;  // one instruction per required result
+        std::shuffle(removable.begin(),removable.end(),rng);
         int diversity=0;
         std::vector<int> cost(n), price(n), active(n), uses(n), done(n), keep(n);
         // Rebuild every affected output, including other consumers of the
         // same value. Equal-size walks can unlock a cheaper joint replacement.
         for (int step=0; step<trials; ++step) {
-            if (step%24==0 && !best.empty()) current=best;
+            if (step%24==0) current=best.empty() || step%96==0 ? seed : best;
             std::fill(active.begin(),active.end(),0);
             std::fill(uses.begin(),uses.end(),0);
             for (auto e:current) {
@@ -118,13 +124,25 @@ struct Search {
                 if (nodes[i].goal || (share && uses[i]>1)) price[i]=1;
                 if (anchor && active[i]) price[i]=0;
             }
-            if (step && !current.empty()) {
-                int at=(step/2)%current.size();
-                if (step%2==0) at=rng()%current.size();
-                for (int i=0; i<width && at+i<int(current.size()); ++i) {
-                    int x=current[at+i].result;
-                    if (!nodes[x].goal) price[x]+=i ? 12 : 200;
+            // Sweep every eligible original value once. Then cut two
+            // related results or two distant results in the evolving path.
+            int first=removable[step%removable.size()], second=-1;
+            if (step>=int(removable.size()) && !current.empty()) {
+                int at=rng()%current.size();
+                auto pick=[&](int pos) {
+                    int k=current[pos%current.size()].result;
+                    return nodes[k].goal ? -1 : k;
+                };
+                int k=pick(at);
+                if (k>=0) first=k;
+                if (step%3) {
+                    second=pick(at+1+rng()%(step%2 ? width : current.size()));
                 }
+            }
+            // A replacement can introduce an extra value while replacing two
+            // old ones. Favor helpers on some passes to escape a local tie.
+            if (step%3==1) {
+                for (int i=0;i<n;++i) if (!active[i]) price[i]=1+rng()%width;
             }
             using Item = std::pair<int,int>;
             std::priority_queue<Item,std::vector<Item>,std::greater<Item>> queue;
@@ -142,7 +160,7 @@ struct Search {
                 if (!nodes[x].input) ordered.push_back(selected[x]);
                 for (auto e:nodes[x].uses) {
                     int k=e.result;
-                    if (done[k] || !done[e.x] || !done[e.y]) continue;
+                    if (k==first || k==second || done[k] || !done[e.x] || !done[e.y]) continue;
                     int other=e.x==x ? e.y : e.x;
                     int extra=(e.x==e.y || (share && uses[other]>1)) ? 0 : cost[other]/4;
                     int candidate=c+price[k]+extra;
@@ -160,6 +178,9 @@ struct Search {
                     }
                 }
             }
+            // Hard exclusions can make a target unreachable. A partial
+            // program must never become a seed, let alone a reported result.
+            if (std::any_of(goals.begin(),goals.end(),[&](int g){return !done[g];})) continue;
             std::fill(keep.begin(),keep.end(),0);
             for (int g:goals) keep[g]=1;
             for (auto it=ordered.rbegin(); it!=ordered.rend(); ++it)
