@@ -1,4 +1,5 @@
 import { IPC_CHANNELS } from "../ipc.js";
+import { navigateLauncher, waitForLauncherPage } from "./launcherReadiness.js";
 import { queueLauncherOpens } from "./launcherOpenQueue.js";
 import type { DesktopPaths } from "../paths.js";
 import { isLauncherAppUrl, launcherAppOriginFor } from "../protocol/launcherAppProtocol.js";
@@ -54,6 +55,10 @@ export type ElectronWindowLike = {
   setOverlayIcon?(icon: unknown, description: string): void;
   flashFrame?(flag: boolean): void;
   webContents: {
+    executeJavaScriptInIsolatedWorld?(worldId: number, scripts: { code: string }[]): Promise<unknown>;
+    isLoadingMainFrame?(): boolean;
+    isCrashed?(): boolean;
+    stop?(): void;
     getOSProcessId(): number;
     getURL(): string;
     on(event: string, listener: ElectronWindowEventListener): unknown;
@@ -176,6 +181,7 @@ export type CapturedWorkbenchWindowRetirement = {
 export class ElectronWindowProvider {
   private workbenchCloseGeneration = 0;
   private launcherWindow: ElectronWindowLike | null = null;
+  private readonly unpresentedLaunchers = new WeakSet<ElectronWindowLike>();
   private workbenchWindow: ElectronWindowLike | null = null;
   private readonly instanceWindows = new Map<string, InstanceWorkbenchEntry>();
   private readonly instanceNavigations = new Map<ElectronWindowLike, number>();
@@ -326,31 +332,24 @@ export class ElectronWindowProvider {
       !window.isDestroyed() && (isLauncherControlWindowUrl(window.webContents.getURL(), safeUrl)
         || (!window.webContents.getURL() && this.isLauncherControlWindow(window))));
     const contentVersion = this.currentLauncherContentVersion();
-    if (this.launcherWindow && !this.launcherWindow.isDestroyed()) {
-      const window = this.launcherWindow;
-      this.discardExtraLauncherWindows(existing, window);
-      await this.prepareLauncherTarget(window, targetUrl, target, contentVersion);
-      if (window.isDestroyed() || this.launcherWindow !== window) throw new Error("Launcher window closed during navigation");
-      presentElectronWindow(window);
-      this.reportLeftoverWorkbenchIfPresent();
-      return this.reportAndReturn(this.stateFor("launcher"));
-    }
-    const adopted = existing[0] ?? null;
-    if (adopted) {
-      this.launcherWindow = adopted;
-      this.attachWindowEvents("launcher", adopted);
+    const resident = this.launcherWindow && !this.launcherWindow.isDestroyed() ? this.launcherWindow : null;
+    const reused = resident ?? existing[0];
+    const window = reused ?? this.createLauncherWindow(targetUrl, this.paths);
+    if (!reused) this.unpresentedLaunchers.add(window);
+    if (!resident) {
+      this.launcherWindow = window;
+      this.attachWindowEvents("launcher", window);
       this.noteLauncherContentVersion(contentVersion);
-      this.discardExtraLauncherWindows(existing, adopted);
-      await this.prepareLauncherTarget(adopted, targetUrl, target, contentVersion);
-      if (adopted.isDestroyed() || this.launcherWindow !== adopted) throw new Error("Launcher window closed during navigation");
-      presentElectronWindow(adopted);
-      this.reportLeftoverWorkbenchIfPresent();
-      return this.reportAndReturn(this.stateFor("launcher"));
     }
-    this.launcherWindow = this.createLauncherWindow(targetUrl, this.paths);
-    this.attachWindowEvents("launcher", this.launcherWindow);
-    this.noteLauncherContentVersion(contentVersion);
-    presentElectronWindow(this.launcherWindow);
+    this.discardExtraLauncherWindows(existing, window);
+    const current = () => this.launcherWindow === window && !window.isDestroyed();
+    const started = Date.now();
+    if (reused) await this.prepareLauncherTarget(window, targetUrl, target, contentVersion);
+    if (!current()) throw new Error("Launcher window closed during navigation");
+    await waitForLauncherPage(window, targetUrl, this.unpresentedLaunchers.has(window), current, started);
+    this.unpresentedLaunchers.delete(window);
+    if (!current()) throw new Error("Launcher window closed during navigation");
+    presentElectronWindow(window);
     this.reportLeftoverWorkbenchIfPresent();
     return this.reportAndReturn(this.stateFor("launcher"));
   }
@@ -370,7 +369,7 @@ export class ElectronWindowProvider {
       return;
     }
     if (target !== "launcher" && !sameLauncherPage(current, targetUrl)) {
-      await window.loadURL(targetUrl);
+      await navigateLauncher(window, targetUrl);
       this.noteLauncherContentVersion(contentVersion);
       return;
     }

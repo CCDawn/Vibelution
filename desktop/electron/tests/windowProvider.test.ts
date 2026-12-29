@@ -1539,6 +1539,98 @@ describe("Electron window provider state", () => {
     expect(provider.snapshot().workbench.open).toBe(true);
   });
 
+  it("keeps the pet entry pending until chat mounts, including on hidden reuse", async () => {
+    vi.useFakeTimers();
+    try {
+      const url = "vibelution-launcher://launcher/launcher/assistant";
+      const win = new FakeWindow(7, url, 7070);
+      const probe = vi.fn().mockResolvedValueOnce("loading").mockResolvedValue("ready");
+      win.webContents.executeJavaScriptInIsolatedWorld = probe;
+      const provider = new ElectronWindowProvider(desktopPaths, url, "http://127.0.0.1:8000", {
+        createLauncherWindow: () => win,
+      });
+      const first = provider.openLauncherConversation();
+      await vi.advanceTimersByTimeAsync(30);
+      expect(win.showCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      await first;
+      win.hide();
+      probe.mockResolvedValueOnce("loading");
+      const again = provider.openLauncherConversation();
+      await vi.advanceTimersByTimeAsync(30);
+      expect(win.showCount).toBe(1);
+      await vi.advanceTimersByTimeAsync(200);
+      await again;
+      expect(win.showCount).toBe(2);
+      expect(win.loadedUrls).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("recovers an empty first document once and lets the user retry after a second failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const url = "vibelution-launcher://launcher/launcher/assistant";
+      const win = new FakeWindow(7, url, 7070);
+      const probe = vi.fn().mockResolvedValue("empty");
+      win.webContents.executeJavaScriptInIsolatedWorld = probe;
+      const provider = new ElectronWindowProvider(desktopPaths, url, "http://127.0.0.1:8000", {
+        createLauncherWindow: () => win,
+      });
+      const failed = expect(provider.openLauncherConversation()).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+      await vi.advanceTimersByTimeAsync(11000);
+      await failed;
+      expect(win.loadedUrls).toEqual([url]);
+      expect(win.showCount).toBe(0);
+      probe.mockResolvedValue("ready");
+      await provider.openLauncherConversation();
+      expect(win.showCount).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("recovers a stalled initial navigation and ignores a late probe result", async () => {
+    vi.useFakeTimers();
+    try {
+      const url = "vibelution-launcher://launcher/launcher/assistant";
+      const win = new FakeWindow(7, url, 7070);
+      let finish!: (state: string) => void;
+      const stalled = new Promise<string>(resolve => { finish = resolve; });
+      win.webContents.executeJavaScriptInIsolatedWorld = vi.fn()
+        .mockReturnValueOnce(stalled).mockResolvedValue("ready");
+      const provider = new ElectronWindowProvider(desktopPaths, url, "http://127.0.0.1:8000", {
+        createLauncherWindow: () => win,
+      });
+      const first = provider.openLauncherConversation();
+      await vi.advanceTimersByTimeAsync(5200);
+      await first;
+      finish("ready");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(win.loadedUrls).toEqual([url]);
+      expect(win.showCount).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("bounds a frozen renderer probe and never reloads an unverified resident draft", async () => {
+    vi.useFakeTimers();
+    try {
+      const url = "vibelution-launcher://launcher/launcher/assistant";
+      const win = new FakeWindow(7, url, 7070);
+      const probe = vi.fn().mockResolvedValue("ready");
+      win.webContents.executeJavaScriptInIsolatedWorld = probe;
+      const provider = new ElectronWindowProvider(desktopPaths, url, "http://127.0.0.1:8000", {
+        createLauncherWindow: () => win,
+      });
+      await provider.openLauncherConversation();
+      win.hide();
+      probe.mockReturnValue(new Promise(() => {}));
+      const failed = expect(provider.openLauncherConversation()).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+      await vi.advanceTimersByTimeAsync(11000);
+      await failed;
+      expect(win.loadedUrls).toEqual([]);
+      expect(win.destroyCount).toBe(0);
+      expect(win.showCount).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("reuses an open launcher window and focuses it for public deep links", async () => {
     const windows: FakeWindow[] = [];
     const provider = new ElectronWindowProvider(desktopPaths, "http://127.0.0.1:8765/launcher", "http://127.0.0.1:8000", {
