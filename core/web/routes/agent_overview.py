@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
 from core.orchestration.context_engine import list_agent_runs_for_agent
+from core.web.route_bootstrap import request_feature_routes
 from core.web.routes.agent_activity_models import (
     AgentInboxMessageResponse,
     AgentRunHistoryResponse,
@@ -33,16 +34,23 @@ def agent_list(includeArchived: bool = False, detail: str = "full") -> list[dict
     return list_agents(include_archived=includeArchived, detail=detail)
 
 
+async def _prepare_management_actions(request: Request) -> None:
+    # The demand event belongs to the event loop, not the sync handler thread.
+    request_feature_routes(request.app)
+
+
 @router.get(
     "/agents/{agent_id}/capabilities",
     response_model=dict[str, Any],
 )
-def agent_capability_snapshot(agent_id: str, templateId: str = "") -> dict[str, Any]:
+def agent_capability_snapshot(
+    agent_id: str, request: Request, background_tasks: BackgroundTasks, templateId: str = "",
+) -> dict[str, Any]:
     # Tool discovery is only needed when the overview is actually opened.
     from core.web.services import agent_capabilities_service
 
     try:
-        return agent_capabilities_service.get_agent_capability_snapshot(
+        snapshot = agent_capabilities_service.get_agent_capability_snapshot(
             agent_id,
             template_id=templateId,
         )
@@ -50,6 +58,10 @@ def agent_capability_snapshot(agent_id: str, templateId: str = "") -> dict[str, 
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except agent_capabilities_service.AgentCapabilityError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # Chat and directory readers never request this management-only snapshot.
+    # Send it first, then let the existing loader prepare configuration and edits.
+    background_tasks.add_task(_prepare_management_actions, request)
+    return snapshot
 
 
 @router.get(

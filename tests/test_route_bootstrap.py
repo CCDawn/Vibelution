@@ -800,7 +800,7 @@ def test_chat_operations_work_with_real_router_while_remaining_imports_are_block
     assert any(call[0] == "events" for call in calls)
 
 
-def test_agent_overview_reads_wait_only_for_catalog_and_never_wake_feature_imports():
+def test_agent_overview_admission_waits_only_for_catalog():
     from core.web import route_bootstrap
     from core.web.routes import agent_overview
 
@@ -832,6 +832,34 @@ def test_agent_overview_reads_wait_only_for_catalog_and_never_wake_feature_impor
         assert not route_bootstrap.is_startup_route_path("/api/agents/selected/capabilities/probe", method="POST")
 
     asyncio.run(exercise())
+
+
+def test_successful_overview_snapshot_signals_management_demand_after_read(monkeypatch):
+    from core.web.control import CONTROL_TOKEN_HEADER, WebControlGuardMiddleware, get_control_token
+    from core.web.routes import agent_overview
+    from core.web.services import agent_capabilities_service
+
+    app = FastAPI()
+    app.add_middleware(WebControlGuardMiddleware)
+    app.include_router(agent_overview.router, prefix="/api")
+    demand = app.state.web_feature_routes_requested_event = asyncio.Event()
+
+    def snapshot(agent_id, **_kwargs):
+        assert not demand.is_set()
+        if agent_id == "missing":
+            raise agent_capabilities_service.AgentCapabilityNotFoundError("missing")
+        return {"agentId": agent_id}
+
+    monkeypatch.setattr(agent_overview, "list_agents", lambda **_kwargs: [])
+    monkeypatch.setattr(agent_capabilities_service, "get_agent_capability_snapshot", snapshot)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    headers = {CONTROL_TOKEN_HEADER: get_control_token()}
+    assert client.get("/api/agents", headers=headers).json() == []
+    assert client.get("/api/agents/selected/capabilities").status_code == 403
+    assert client.get("/api/agents/missing/capabilities", headers=headers).status_code == 404
+    assert not demand.is_set()
+    assert client.get("/api/agents/selected/capabilities", headers=headers).json() == {"agentId": "selected"}
+    assert demand.is_set()
 
 
 def test_startup_operations_match_only_reviewed_methods_and_complete_route_shapes():
