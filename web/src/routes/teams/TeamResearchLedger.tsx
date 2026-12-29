@@ -136,7 +136,7 @@ function statusPresentation(status: unknown, lang: "zh" | "en"): { label: string
   };
 }
 
-function formatTimestamp(value: string | number, lang: "zh" | "en", withSeconds = false) {
+export function formatTimestamp(value: string | number, lang: "zh" | "en", withSeconds = false) {
   if (typeof value === "string" && !value.trim()) return "";
   if (typeof value === "number" && (!Number.isFinite(value) || value <= 0)) return "";
   const parsed = new Date(value);
@@ -247,7 +247,7 @@ function CompactIdentifier({ value }: { value: string }) {
   );
 }
 
-function ExpandableText({
+export function ExpandableText({
   text,
   lang,
   forceExpanded = false,
@@ -283,7 +283,7 @@ function ExpandableText({
   );
 }
 
-function LedgerStatus({ status, lang }: { status: unknown; lang: "zh" | "en" }) {
+export function LedgerStatus({ status, lang }: { status: unknown; lang: "zh" | "en" }) {
   const presentation = statusPresentation(status, lang);
   return <VStatusChip tone={presentation.tone}>{presentation.label}</VStatusChip>;
 }

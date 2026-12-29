@@ -25,6 +25,15 @@ def _now():
     return datetime.now(UTC).isoformat()
 
 
+def decode_state(data: bytes, campaign: str):
+    """Verify the run envelope shared by the controller and the monitor."""
+    saved = json.loads(data)
+    state = saved["state"]
+    if saved["digest"] != sha256_hex(state) or state["campaignId"] != campaign:
+        raise campaigns.CampaignConflict("科研记录损坏或归属不符")
+    return state
+
+
 class Research:
     """One bounded series at a time per campaign. No automatic submission."""
 
@@ -42,14 +51,7 @@ class Research:
         campaigns._root(self.q.team, self.q.project, self.q.campaign)
         if not self.file.exists():
             return {"status": "idle", "revision": 0}
-        saved = json.loads(self.file.read_bytes())
-        state = saved["state"]
-        if (
-            saved["digest"] != sha256_hex(state)
-            or state["campaignId"] != self.q.campaign
-        ):
-            raise campaigns.CampaignConflict("科研记录损坏或归属不符")
-        return state
+        return decode_state(self.file.read_bytes(), self.q.campaign)
 
     def _save(self, s, event):
         s["revision"] += 1

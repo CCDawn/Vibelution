@@ -1,6 +1,16 @@
 import { fetchJson, isFetchJsonHttpError } from "./client";
 
+export type LedgerActor = {
+  stage: "proposed" | "approved" | "executed" | "submitted" | "reviewed" | "decided";
+  actorId: string;
+  role: string;
+  at: string;
+};
+
 export type TeamResearchLedgerExperiment = {
+  actors?: LedgerActor[];
+  reviewVerdict?: "passed" | "rejected" | null;
+  decision?: "accepted" | "rejected" | null;
   experimentId: string;
   title: string;
   status: string;

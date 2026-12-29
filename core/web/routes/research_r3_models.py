@@ -150,11 +150,21 @@ class ResearchR3ReconcilePayload(BaseModel):
     jobId: str | None = Field(default=None, max_length=128)
 
 
+class ResearchLedgerWorkflowActor(BaseModel):
+    stage: Literal["proposed", "approved", "executed", "submitted", "reviewed", "decided"]
+    actorId: str = Field(min_length=1, max_length=128)
+    role: ResearchR3Role
+    at: str = Field(min_length=1, max_length=64)
+
+
 class ResearchLedgerWorkflowExperiment(BaseModel):
     experimentId: str
     title: str
     status: str
     reviewSummary: str = ""
+    actors: list[ResearchLedgerWorkflowActor] = Field(default_factory=list, max_length=6)
+    reviewVerdict: str | None = Field(default=None, max_length=64)
+    decision: str | None = Field(default=None, max_length=64)
 
 
 class ResearchLedgerWorkflowRound(BaseModel):

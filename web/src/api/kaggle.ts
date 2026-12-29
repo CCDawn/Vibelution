@@ -269,3 +269,22 @@ export function readPuzzlePair(item: Competition, runId: string, round: number, 
   });
   return fetchJson<PuzzlePair>(root + "/" + encodeURIComponent(campaignId) + "/research/layout?" + params);
 }
+
+// Monitoring must not construct the control endpoint's job queue.
+export type MonitorReceipt = Pick<NativeReceipt, "role" | "round" | "status">;
+export type SquaresObservation = Pick<ResearchState, "runId" | "status" | "reason" | "baseline"> & {
+  updatedAt?: string;
+  best?: { score: number };
+  council?: Pick<CouncilState, "phase" | "rounds" | "evolution">;
+  nativeReceipts?: MonitorReceipt[];
+  nativeDecision?: MonitorReceipt | null;
+  history: Array<Pick<Trial, "round" | "score" | "outcome"> & { decision: Partial<Trial["decision"]> }>;
+  pending?: { round: number; decision: Partial<Trial["decision"]> } | null;
+  stopDecision?: Partial<Trial["decision"]>;
+};
+
+export function readSquaresObservation(scope: CompetitionScope & { campaignId: string }, signal: AbortSignal) {
+  const { teamId, researchProjectId, campaignId } = scope;
+  const params = new URLSearchParams({ teamId, researchProjectId });
+  return fetchJson<SquaresObservation>(root + "/" + encodeURIComponent(campaignId) + "/research/monitor?" + params, { signal });
+}

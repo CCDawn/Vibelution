@@ -4,6 +4,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import Field
 
 from core.research.autonomy.contracts import Contract, Mission, Plan, RunView
+from core.web.services.team.team_store import require_existing_team_workspace
+from core.web.services.team_service import TeamNotFoundError
 from core.web.services.team_workflow.autonomous import checkpoints, service
 from core.web.services.team_workflow.generic import store
 from core.web.services.team_workflow.research_runtime.operator_authorization import (
@@ -53,6 +55,10 @@ def _command(request, command, fn, *args, **kwargs):
 def register_autonomous_research_routes(router: APIRouter) -> None:
     @router.get(PREFIX + "/runs", response_model=Runs)
     def runs(team_id: str):
+        try:
+            require_existing_team_workspace()
+        except TeamNotFoundError as exc:
+            raise HTTPException(404, detail=str(exc)) from exc
         return Runs(runs=_call(checkpoints.recent, team_id))
 
     @router.post(PREFIX + "/preview", response_model=Plan)
