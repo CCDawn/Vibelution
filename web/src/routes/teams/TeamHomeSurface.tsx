@@ -23,6 +23,7 @@ import { TeamResearchProgress } from "./TeamResearchProgress";
 import { kaggleTeamId } from "../../api/kaggle";
 import { KaggleWorkspace } from "../kaggle/KaggleWorkspace";
 import { TeamResearchLedger } from "./TeamResearchLedger";
+import { TeamResearchOverview } from "./TeamResearchOverview";
 import { taskTeamParams, workflowTeamParams } from "./generic/workspaceRouteModel";
 import { formatTime } from "./source-collection/presentationModel";
 import { teamChatRoomRoute } from "./researchStageAgentPresentation";
@@ -233,6 +234,22 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
   const homeView = requestedView === "tasks" || requestedView === "research" || requestedView === "canvas" || requestedView === "records" ? requestedView
     : requestedView === "discussion" ? "discussion"
       : ownedSelection && searchParams.get("teamConversation") === "canvas" ? "canvas" : isKaggle && !(ownedSelection && searchParams.get("teamConversation") === "member") ? "research" : "discussion";
+  const researchControl = ownsTeamView && (
+    searchParams.get("researchPanel") === "controls"
+    || (isKaggle && (searchParams.has("kgProject") || searchParams.has("kgCampaign")))
+  );
+  function researchControlParams(open: boolean) {
+    const next = new URLSearchParams(searchParams);
+    next.set("teamConversationTeamId", teamId);
+    next.set("teamView", "research");
+    if (open) next.set("researchPanel", "controls");
+    else {
+      next.delete("researchPanel");
+      next.delete("kgProject");
+      next.delete("kgCampaign");
+    }
+    return next;
+  }
   const memberConversation = ownedSelection && searchParams.get("teamConversation") === "member";
   const selectedMember = memberConversation ? selectedTeam?.members.find((member) => member.memberId === searchParams.get("teamMember")) : undefined;
   const selectedMemberSessionId = selectedMember ? teamMemberSessionId(selectedMember, linkedRoomDetail) : "";
@@ -240,7 +257,7 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
   const nativeSelectionReady = memberConversation
     ? Boolean(selectedMemberSessionId && !searchParams.get("room") && searchParams.get("session") === selectedMemberSessionId && selectedMember?.agentStatus !== "stale")
     : Boolean(linkedChatRoomId && !searchParams.get("session") && searchParams.get("room") === linkedChatRoomId);
-  function openHomeView(nextView: string) {
+  function openHomeView(nextView: string, openResearchControls = false) {
     if (nextView === "quick") {
       setSearchParams(taskTeamParams(teamId));
       return;
@@ -252,6 +269,12 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
     const next = new URLSearchParams(searchParams);
     next.set("teamConversationTeamId", teamId);
     next.set("teamView", nextView);
+    if (openResearchControls) next.set("researchPanel", "controls");
+    else {
+      next.delete("researchPanel");
+      next.delete("kgProject");
+      next.delete("kgCampaign");
+    }
     // Keep the selected native conversation mounted and addressed across views.
     // Native Chat continues to own its draft, streaming and admission state.
     if (!memberConversation) {
@@ -493,16 +516,30 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
   const renderWorkspace = ({ display, operations }: { display: ReactNode; operations: ReactNode }) => {
   const workspaceBody = <div className={styles.workspaceBody}>
     {!isKaggle && homeView !== "research" && teamId && selectedTeam?.teamTemplateId !== "dev-team" && (
-      <TeamResearchProgress key={teamId} teamId={teamId} lang={lang} onOpen={() => openHomeView("research")} />
+      <TeamResearchProgress key={teamId} teamId={teamId} lang={lang} onOpen={() => openHomeView("research", true)} />
     )}
     <VTabs aria-label={lang === "zh" ? "团队工作视图" : "Team workspace views"} value={homeView} onValueChange={openHomeView} keepPanelsMounted
       className={styles.mainTabs} listClassName={styles.mainTabList} triggerClassName={styles.mainTabTrigger} contentClassName={styles.mainTabContent}
       items={[
         { id: "discussion", label: <><MessageSquare size={15} aria-hidden="true" />{lang === "zh" ? "讨论" : "Discussion"}</>, content: <Activity mode={homeView === "discussion" ? "visible" : "hidden"}><div className={styles.discussionBody}>{selectedMemberDetails}{nativeBody}</div></Activity> },
         { id: "tasks", label: <><ListTodo size={15} aria-hidden="true" />{lang === "zh" ? "任务" : "Tasks"}</>, content: <div className={styles.viewScroll}>{display}</div> },
-        { id: "research", label: <><FlaskConical size={15} aria-hidden="true" />{isKaggle ? "Kaggle" : lang === "zh" ? "科研" : "Research"}</>, content: <div className={styles.viewScroll}>{isKaggle
-          ? homeView === "research" && <KaggleWorkspace zh={lang === "zh"} />
-          : <TeamResearchLedger key={teamId} teamId={teamId} lang={lang} active={homeView === "research"} />}</div> },
+        { id: "research", label: <><FlaskConical size={15} aria-hidden="true" />{lang === "zh" ? "科研" : "Research"}</>, content: <div className={styles.viewScroll}>
+          {homeView === "research" && selectedTeam && (
+            researchControl ? (
+              <>
+                <VButton variant="ghost" onPress={() => setSearchParams(researchControlParams(false))}>
+                  {lang === "zh" ? "科研总览" : "Back to research overview"}
+                </VButton>
+                {isKaggle
+                  ? <KaggleWorkspace key={teamId} zh={lang === "zh"} />
+                  : <TeamResearchLedger key={teamId} teamId={teamId} lang={lang} active />}
+              </>
+            ) : (
+              <TeamResearchOverview key={teamId} team={selectedTeam} lang={lang} agentsById={props.agentsById}
+                onOpenControls={() => setSearchParams(researchControlParams(true))} />
+            )
+          )}
+        </div> },
         { id: "quick", label: <>{lang === "zh" ? "发起协作" : "Start task"}<ArrowUpRight size={13} aria-hidden="true" /></>, content: null },
         { id: "flows", label: <>{lang === "zh" ? "流程" : "Workflows"}<ArrowUpRight size={13} aria-hidden="true" /></>, content: null },
         { id: "records", label: lang === "zh" ? "记录" : "Records", content: <div className={styles.viewScroll}>{props.workspace?.records}</div> },

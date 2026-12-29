@@ -33,6 +33,20 @@ def client(tmp_path, monkeypatch):
     return c
 
 
+def test_overview_reads_existing_campaign_without_repairing_team(client, monkeypatch):
+    from core.web.services import team_service
+
+    url = URL.replace(SLUG, competition.SANTA)
+    campaign = client.post("/api/kaggle/projects", json={"url": url}).json()
+    monkeypatch.setattr(team_service, "get_team", lambda *_: pytest.fail("read may repair roster"))
+    listing = client.get("/api/kaggle/projects")
+    assert listing.status_code == 200
+    assert [item["campaignId"] for item in listing.json()] == [campaign["campaignId"]]
+    endpoint = f"/api/kaggle/campaigns/{campaign['campaignId']}/santa-research"
+    scope = {key: campaign[key] for key in ("teamId", "researchProjectId")}
+    assert client.get(endpoint, params=scope).json()["status"] == "idle"
+
+
 def test_project_reopen_and_santa_access(client, monkeypatch):
     endpoint = "/api/kaggle/projects"
     assert client.get(endpoint).json() == []

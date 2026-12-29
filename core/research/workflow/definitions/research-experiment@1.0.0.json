@@ -1,0 +1,68 @@
+{
+  "snapshotKind": "workflow_definition_snapshot",
+  "snapshotVersion": 1,
+  "workflowId": "research-experiment",
+  "schemaVersion": "1.0.0",
+  "workflowVersionId": "wv-c112bbd43e90",
+  "contentHash": "c112bbd43e90f2382652b3b6f5a494f110813bbd8adafd772ff40996a66fbe2d",
+  "definition": {
+    "workflowId": "research-experiment",
+    "schemaVersion": "1.0.0",
+    "label": "通用科研实验",
+    "structureHash": "c112bbd43e90f2382652b3b6f5a494f110813bbd8adafd772ff40996a66fbe2d",
+    "stages": [
+      {
+        "stageId": "execution_iteration",
+        "index": 1,
+        "label": "实验与核验",
+        "nodeIds": [
+          "experiment_execute",
+          "experiment_verify"
+        ]
+      }
+    ],
+    "nodes": [
+      {
+        "nodeId": "experiment_execute",
+        "stageId": "execution_iteration",
+        "label": "运行实验",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "experiment_output"
+        ],
+        "sessionScopePolicy": "node_shared"
+      },
+      {
+        "nodeId": "experiment_verify",
+        "stageId": "execution_iteration",
+        "label": "核验结果",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "experiment_result"
+        ],
+        "sessionScopePolicy": "node_shared"
+      }
+    ],
+    "edges": [
+      {
+        "edgeId": "experiment_execute->experiment_verify",
+        "fromNodeId": "experiment_execute",
+        "toNodeId": "experiment_verify",
+        "label": "交接实验产物",
+        "gateKind": "auto",
+        "requiredArtifactKinds": [
+          "experiment_output"
+        ],
+        "requiresHumanAccept": false
+      }
+    ]
+  }
+}

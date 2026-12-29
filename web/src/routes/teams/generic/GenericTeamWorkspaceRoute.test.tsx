@@ -102,7 +102,7 @@ describe("generic workflow workspace research ledger entry", () => {
     const researchParams = new URLSearchParams(host.querySelector('[data-testid="location"]')!.textContent || "");
     expect(Object.fromEntries(researchParams)).toEqual({
       team: "team-alpha", teamConversationTeamId: "team-alpha",
-      teamConversation: "group", teamView: "research", room: "room-alpha",
+      teamConversation: "group", teamView: "research", researchPanel: "controls", room: "room-alpha",
     });
     expect(host.querySelector('[data-testid="team-home-research"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="generic-workspace"]')).toBeNull();

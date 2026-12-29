@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from core.research.workflow.experiment_definition import OUTPUT_KIND, RESULT_KIND
 from core.research.workflow.operator_optimization_definition import OPERATOR_ARTIFACT_KINDS
 
 from core.web.services.team_workflow.research_runtime.domain_ports import (
@@ -87,6 +88,8 @@ ARTIFACT_AUTHORITY: dict[str, ArtifactAuthoritySpec] = {
     "frozen_protocol": ArtifactAuthoritySpec("frozen_protocol", "experiment"),
     "smoke_evidence": ArtifactAuthoritySpec("smoke_evidence", "experiment"),
     "smoke_release": ArtifactAuthoritySpec("smoke_release", "experiment"),
+    OUTPUT_KIND: ArtifactAuthoritySpec(OUTPUT_KIND, "experiment"),
+    RESULT_KIND: ArtifactAuthoritySpec(RESULT_KIND, "experiment"),
     "run_artifacts": ArtifactAuthoritySpec("run_artifacts", "experiment"),
     "evaluation_report": ArtifactAuthoritySpec("evaluation_report", "experiment"),
     "iteration_decision": ArtifactAuthoritySpec("iteration_decision", "experiment"),
@@ -758,6 +761,8 @@ def load_scoped_artifact_payload(
 
     # Experiment / result-package / smoke kinds: formal workflow_artifact_store.
     if normalized_kind in OPERATOR_ARTIFACT_KINDS or normalized_kind in {
+        OUTPUT_KIND,
+        RESULT_KIND,
         "run_artifacts",
         "research_result_package",
         "smoke_evidence",

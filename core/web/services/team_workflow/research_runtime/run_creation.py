@@ -18,6 +18,10 @@ from core.research.workflow.definition import (
     build_challenge_cup_workflow_definition,
 )
 from core.research.workflow.definition_registry import register_or_resolve
+from core.research.workflow.experiment_definition import (
+    WORKFLOW_ID as EXPERIMENT_WORKFLOW_ID,
+    experiment_definition,
+)
 from core.research.workflow.stage_one_definition import STAGE_ONE_SCHEMA_VERSION
 from core.research.workflow.ledger import EventRecord, RunRecord
 from core.research.workflow.models import ActorKind, WorkflowDefinition
@@ -583,6 +587,18 @@ def create_run(
     workflow_definition: WorkflowDefinition | None = None,
 ) -> dict[str, Any]:
     store = get_write_store()
+    is_local_experiment = workflow_id == EXPERIMENT_WORKFLOW_ID
+    if is_local_experiment:
+        from .operator_authorization import require_privileged_server_operator
+
+        actor = require_privileged_server_operator(command="start_research_experiment")
+        if run_input.get("createdBy") != actor.operator_id or catalog_run_authorization is not None:
+            raise ResearchWorkflowError("Invalid experiment creation authority", code="invalid_run_input")
+        canonical_definition = experiment_definition()
+        if workflow_definition is not None and workflow_definition != canonical_definition:
+            raise ResearchWorkflowError("Unsupported experiment definition", code="invalid_run_input")
+        workflow_definition = canonical_definition
+
     # The canonical definition is pinned before any checkpoint or Ledger write.
     if workflow_definition is not None:
         definition = workflow_definition
@@ -624,9 +640,12 @@ def create_run(
         return catalog_dict_from_run(existing)
 
     team_id = str(run_input.get("teamId") or "").strip()
-    binding_root = research_workflow_data_root() / "runs"
-    layers = binding_layers or WorkflowBindingConfigStore(binding_root).load(workflow_id, team_id)
-    layers = effective_binding_layers(team_id, layers, definition=definition)
+    if is_local_experiment:
+        layers = AgentBindingLayers()
+    else:
+        binding_root = research_workflow_data_root() / "runs"
+        layers = binding_layers or WorkflowBindingConfigStore(binding_root).load(workflow_id, team_id)
+        layers = effective_binding_layers(team_id, layers, definition=definition)
     created_at = _utc_now()
     snapshots = build_run_binding_snapshots(
         run_id=run_id,

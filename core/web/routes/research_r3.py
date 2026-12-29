@@ -175,7 +175,7 @@ def _team_context(team_id: str):
 
 def _ensure_team_exists(team_id: str) -> None:
     try:
-        team_service.get_team(team_id)
+        team_service.assert_team_exists(team_id)
     except team_service.TeamNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except team_service.TeamServiceError as error:

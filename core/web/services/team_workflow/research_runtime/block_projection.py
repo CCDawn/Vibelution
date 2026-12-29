@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from core.research.workflow.experiment_definition import (
+    WORKFLOW_ID as EXPERIMENT_WORKFLOW_ID,
+)
 from core.research.workflow.kaggle_offline_definition import KAGGLE_OFFLINE_WORKFLOW_ID
 from core.research.workflow.ledger import EventRecord
 from core.research.workflow.transitions import NodeAttemptStatus, RunStatus
@@ -291,7 +294,7 @@ def sync_run_succeeded(
     if run.workflow_id == "operator-optimization":
         from ..operator_optimization.iteration import enqueue_iteration
         enqueue_iteration(uow, run=run, now_ms=now_ms)
-    elif run.workflow_id not in {"operator-optimization-baseline", KAGGLE_OFFLINE_WORKFLOW_ID}:
+    elif run.workflow_id not in {"operator-optimization-baseline", KAGGLE_OFFLINE_WORKFLOW_ID, EXPERIMENT_WORKFLOW_ID}:
         enqueue_delivery_orchestration(uow, run=run, now_ms=now_ms)
     sequence = uow.repository.advance_last_sequence(run_id, 1, now_ms)
     if sequence is None:

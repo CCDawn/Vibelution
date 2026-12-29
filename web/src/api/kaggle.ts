@@ -186,7 +186,8 @@ export function watchSantaZip(previous: string | null) {
 
 export const kaggleTeamId = "kaggle-research";
 export type KaggleProject = { researchProjectId:string; campaignId:string; slug:string; name:string };
-export const listKaggleProjects = () => fetchJson<KaggleProject[]>("/api/kaggle/projects");
+export const listKaggleProjects = (options?: { signal?: AbortSignal }) =>
+  fetchJson<KaggleProject[]>("/api/kaggle/projects", options?.signal ? { signal: options.signal } : undefined);
 export const resolveKaggleProject = (url:string) => post<Competition>("/api/kaggle/projects", { url });
 
 export type SantaDataAction = "import_existing" | "wait_for_download" | "cancel";
@@ -232,9 +233,12 @@ export type SantaResearch = {
   }>;
 };
 
-export function readSantaResearch({ teamId, researchProjectId, campaignId }: Competition) {
-  const path = root + "/" + encodeURIComponent(campaignId) + "/santa-research";
-  return fetchJson<SantaResearch>(path + "?" + new URLSearchParams({ teamId, researchProjectId }));
+export function readSantaResearch(
+  { teamId, researchProjectId, campaignId }: Pick<Competition, "teamId" | "researchProjectId" | "campaignId">,
+  signal?: AbortSignal,
+) {
+  const path = root + "/" + encodeURIComponent(campaignId) + "/santa-research?" + new URLSearchParams({ teamId, researchProjectId });
+  return signal ? fetchJson<SantaResearch>(path, { signal }) : fetchJson<SantaResearch>(path);
 }
 
 export function santaResearchCommand(

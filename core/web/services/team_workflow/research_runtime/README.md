@@ -57,6 +57,25 @@ Adapter 执行 → Domain read-back → Receipt → Handoff → 下一节点 Rea
   团队 ClaimEvidence envelope 只交由研究台账解析；不作为运行图的输入。
 
 
+## 科研链路归属与迁移边界（F0）
+
+每次运行只有一个推进者。用团队、来源和来源内 ID 定位记录。项目、轮次与运行仅凭显式引用关联，禁止按标题或时间合并。流程账本记录执行进度，R1 记录科研事实，领域工具保管产物。前端只消费投影，不能用会话文本推断实验成功。
+
+| 来源 | 保留的推进与写入入口 | 允许总览读取的证据 |
+| --- | --- | --- |
+| 正式工作流 | `run_creation.create_run` 固定定义、范围与输入版本，`WorkflowCommandService` 和原有 outbox 推进 | `query_service.list_runs` 按 teamId 和 workflowId 筛选。通用实验用 `research-experiment`，Kaggle 离线复核用 `kaggle-offline` |
+| Dawn 所在团队的科研账本 | `scripts/research_dawn_continuation.py` 和领域控制器继续管理租约、训练、状态与晋升 | `research_ledger_projection.read_research_workflow` 中本团队的项目与轮次。账本状态不证明主体正在训练，R4 CPU 样例不能作此证据 |
+| Kaggle | 课题与 Santa 由原服务和 `santa_driver` 推进，Squares 复核仅由正式运行时推进 | 原有课题列表与通过操作者、团队、课题、比赛校验的 Santa 状态。区分代理数据、正式离线数据与官方成绩 |
+| U2 | `autonomous.service.reconcile` 继续管理原运行及其独立检查点 | `autonomous.checkpoints.recent` 的有界只读记录。与正式运行按来源区分，不能重复派发 |
+
+**F1 验收** 仅对新建的隔离实验复用正式运行时。使用受限的本地计算和独立结果校验，走定义注册、就绪检查、命令、实际执行、回执和查询。验证重复启动、暂停恢复、失败重试及中断恢复，未知定义或范围拒绝执行。保留原有挑战杯启动契约与 Kaggle 校验。此阶段不迁移 U2，也不增加调度器。
+
+内部入口为 `local_experiment.start_experiment`。调用方先核对团队和项目归属，在有权限的服务端上下文中传入团队、项目、实验 ID 和幂等键。仅提供内置的定长样本压缩和解码复核，不执行用户代码。使用 `get_experiment_result` 读取本团队已完成且回执有效的产物。对照见 `tests/test_research_experiment_runtime.py`。
+
+**F3-A 验收** 在现有团队科研入口复用已有 GET 和视图组件。只读展示来源、进度、成员与可用指标。读取失败、暂无记录和权限不足须可区分。切换团队隔离请求和结果。打开总览不得调用初始化、修复、reconcile、实验启动或提交命令。原控制入口仍由原服务处理。
+
+**回退** 停止新实验准入，保留运行定义和回执供原执行者回收在途工作。总览可单独撤下。禁止迁移活库、切换原任务写入者、触发旧任务重跑或自动晋升。后续团队仅在独立验证和自然轮次边界后迁移。
+
 ## 核心流程
 
 ### 手动暂停与恢复调度

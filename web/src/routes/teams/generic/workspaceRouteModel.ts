@@ -10,7 +10,7 @@ export function shouldOfferGenericWorkspace(props: TeamsRouteProps, params: URLS
 
 export function workflowTeamParams(params: URLSearchParams, teamId: string): URLSearchParams {
   const next = new URLSearchParams(params);
-  for (const key of ["taskView", "taskKind", "taskRun", "researchView", "workflowId", "workflowRunId", "workflowWorkspace", "teamView", "teamConversation", "teamConversationTeamId", "teamMember", "companion", "questionId", "runId", "challengeQuestion", "challengeRun", "room", "session", "agent"]) next.delete(key);
+  for (const key of ["taskView", "taskKind", "taskRun", "researchView", "researchPanel", "kgProject", "kgCampaign", "workflowId", "workflowRunId", "workflowWorkspace", "teamView", "teamConversation", "teamConversationTeamId", "teamMember", "companion", "questionId", "runId", "challengeQuestion", "challengeRun", "room", "session", "agent"]) next.delete(key);
   next.set("team", teamId);
   next.delete("teamId");
   next.set("teamWorkspace", "flows");

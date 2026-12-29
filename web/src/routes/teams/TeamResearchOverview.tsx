@@ -1,0 +1,301 @@
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+
+import { isFetchJsonHttpError, listAutonomousResearchRuns } from "../../api/autonomousResearch";
+import { kaggleTeamId, listKaggleProjects, readSantaResearch, type KaggleProject } from "../../api/kaggle";
+import { listResearchWorkflowRuns } from "../../api/research-workflow/catalog";
+import { getTeamResearchLedgerWorkflow } from "../../api/teamResearchLedger";
+import type { AgentInstance, Team } from "../../api/types";
+import { VButton, VPanel, VStateSurface, VStatusChip, type VStatusTone } from "../../components/vui";
+import { SantaComparison } from "./ResearchOverviewComparison";
+import { teamMemberDisplay } from "./TeamConversationRail";
+import { teamResearchLedgerQueryKey } from "./TeamResearchLedger";
+import styles from "./TeamResearchOverview.styles";
+import { ResearchComparison } from "./autonomous/ResearchComparison";
+import { researchCopy } from "./autonomous/researchCopy";
+
+const RUN_LIMIT = 5;
+const POLL_MS = 30_000;
+const queryOptions = { staleTime: POLL_MS, refetchInterval: POLL_MS, retry: false } as const;
+type Text = (zh: string, en: string) => string;
+
+const statusCopy: Record<string, [string, string, VStatusTone]> = {
+  queued: ["等待开始", "Queued", "neutral"],
+  draft: ["草稿", "Draft", "neutral"],
+  planned: ["待计划", "Planned", "neutral"],
+  idle: ["尚未运行", "Not started", "neutral"],
+  running: ["进行中", "Running", "accent"],
+  stopping: ["停止中", "Stopping", "warning"],
+  paused: ["已暂停", "Paused", "warning"],
+  blocked: ["受阻", "Blocked", "warning"],
+  awaiting_review: ["待复核", "Awaiting review", "warning"],
+  reviewing: ["复核中", "In review", "accent"],
+  completed: ["已完成", "Completed", "success"],
+  succeeded: ["成功", "Succeeded", "success"],
+  failed: ["失败", "Failed", "danger"],
+  stopped: ["已停止", "Stopped", "neutral"],
+  cancelled: ["已取消", "Cancelled", "neutral"],
+  pending: ["等待中", "Pending", "neutral"],
+  ready: ["就绪", "Ready", "success"],
+  done: ["已完成", "Done", "success"],
+  active: ["可用", "Available", "success"],
+  stale: ["不可用", "Unavailable", "warning"],
+};
+
+function Status({ status, text }: { status: string; text: Text }) {
+  const copy = statusCopy[status];
+  return <VStatusChip tone={copy?.[2] ?? "neutral"}>{copy ? text(copy[0], copy[1]) : status}</VStatusChip>;
+}
+
+function Source<T>({ title, query, text, children }: {
+  title: string;
+  query: UseQueryResult<T>;
+  text: Text;
+  children: (data: T) => ReactNode;
+}) {
+  let content: ReactNode;
+  if (query.isError) {
+    const code = isFetchJsonHttpError(query.error) ? query.error.status : undefined;
+    const denied = code === 401 || code === 403;
+    const unavailable = code === 404 || code === 503;
+    content = <VStateSurface density="compact" tone={denied || unavailable ? "unavailable" : "error"}
+      title={denied ? text("权限不足", "Access denied")
+        : unavailable ? text("来源不可用", "Source unavailable") : text("读取失败", "Could not load")} />;
+  } else if (query.data === undefined) {
+    content = <VStateSurface density="compact" tone="loading" title={text("读取中", "Loading")} skeletonLines={1} />;
+  } else {
+    content = children(query.data) ?? <VStateSurface density="compact" tone="empty" title={text("暂无记录", "No records yet")} />;
+  }
+  return <VPanel ariaLabel={title} className={styles.panel}>
+    <h3 className={styles.heading}>{title}</h3>
+    {content}
+  </VPanel>;
+}
+
+function Progress({ statuses, text }: { statuses: string[]; text: Text }) {
+  const completed = statuses.filter((status) => status === "completed" || status === "succeeded").length;
+  const active = statuses.filter((status) => status === "running" || status === "stopping").length;
+  return <div className={styles.progress}>
+    <p className={styles.note}>
+      {text(`所列 ${statuses.length} 条 · 完成 ${completed} · 运行中 ${active}`, `${statuses.length} shown · ${completed} complete · ${active} running`)}
+    </p>
+    <div className={styles.bar} aria-hidden="true">
+      <span className={styles.complete} style={{ width: `${completed / statuses.length * 100}%` }} />
+      <span className={styles.active} style={{ width: `${active / statuses.length * 100}%` }} />
+    </div>
+  </div>;
+}
+
+const workflowNodeNames: Record<string, [string, string]> = {
+  experiment_execute: ["运行实验", "Run experiment"],
+  experiment_verify: ["核验结果", "Verify result"],
+  kaggle_prepare: ["准备布局", "Prepare layout"],
+  kaggle_validate: ["核验布局", "Validate layout"],
+};
+
+function WorkflowNode({ id, text }: { id: string; text: Text }) {
+  const name = workflowNodeNames[id];
+  return <p className={styles.note}>{text("当前节点", "Current node")} · {name ? text(name[0], name[1]) : id}</p>;
+}
+
+function ScopedWorkflow({ workflowId, teamId, text }: {
+  workflowId: "research-experiment" | "kaggle-offline";
+  teamId: string;
+  text: Text;
+}) {
+  const title = workflowId === "research-experiment"
+    ? text("正式实验", "Formal experiment runs") : text("Kaggle 离线复核", "Kaggle offline verification");
+  const query = useQuery({
+    ...queryOptions,
+    queryKey: ["team-research-overview", teamId, workflowId],
+    queryFn: async ({ signal }) => {
+      const data = await listResearchWorkflowRuns(workflowId, { teamId, signal });
+      if (data.workflowId !== workflowId || data.runs.some((run) => run.teamId !== teamId || run.workflowId !== workflowId)) {
+        throw new Error("Research workflow scope mismatch");
+      }
+      return data.runs.slice(0, RUN_LIMIT);
+    },
+  });
+  return <Source title={title} query={query} text={text}>{(runs) => runs.length ? <>
+    <Progress statuses={runs.map(({ status }) => status)} text={text} />
+    <ul className={styles.list}>{runs.map((run) => <li key={run.runId}>
+      <div className={styles.row}>
+        <strong className={styles.item}>{run.questionId || run.projectId || run.runId}</strong>
+        <Status status={run.status} text={text} />
+      </div>
+      {run.runtimeCurrentNodeIds?.[0] &&
+        <WorkflowNode id={run.runtimeCurrentNodeIds[0]} text={text} />}
+    </li>)}</ul>
+  </> : null}</Source>;
+}
+
+function Ledger({ teamId, text }: { teamId: string; text: Text }) {
+  const query = useQuery({
+    ...queryOptions,
+    queryKey: teamResearchLedgerQueryKey(teamId),
+    queryFn: ({ signal }) => getTeamResearchLedgerWorkflow(teamId, { signal }),
+    select: (data) => {
+      if (data.teamId !== teamId) throw new Error("Research ledger scope mismatch");
+      return data.projects.slice(0, RUN_LIMIT);
+    },
+  });
+  return <Source title={text("科研账本", "Research ledger")} query={query} text={text}>{(projects) =>
+    projects.length ? <ul className={styles.list}>{projects.map((project) => <li key={project.projectId}>
+      <strong className={styles.item}>{project.title || project.projectId}</strong>
+      <ul className={styles.list}>{project.rounds.slice(0, 3).map((round) => <li key={round.roundId}>
+        <div className={styles.row}>
+          <span className={styles.item}>{round.title || round.roundId}</span>
+          <Status status={round.status} text={text} />
+        </div>
+        {round.experiments.slice(0, 2).map((experiment) => (
+          <p key={experiment.experimentId} className={styles.note}>
+            {experiment.title || experiment.experimentId} · {statusCopy[experiment.status]
+              ? text(statusCopy[experiment.status][0], statusCopy[experiment.status][1]) : experiment.status}
+          </p>
+        ))}
+      </li>)}</ul>
+    </li>)}</ul> : null
+  }</Source>;
+}
+
+function Autonomous({ teamId, text, lang }: { teamId: string; text: Text; lang: "zh" | "en" }) {
+  const copy = researchCopy[lang];
+  const query = useQuery({
+    ...queryOptions,
+    queryKey: ["autonomousResearchRuns", teamId],
+    queryFn: ({ signal }) => listAutonomousResearchRuns(teamId, signal),
+    select: (data) => {
+      if (data.runs.some((run) => run.plan.teamId !== teamId)) throw new Error("Research checkpoint scope mismatch");
+      return data.runs.slice(0, RUN_LIMIT);
+    },
+  });
+  return <Source title={text("自主科研", "Autonomous research")} query={query} text={text}>{(runs) =>
+    runs.length ? <>
+      <Progress statuses={runs.map(({ status }) => status)} text={text} />
+      <ul className={styles.list}>{runs.map((run, index) => {
+        const round = run.rounds?.filter((item) => item.trials.length > 0).at(-1);
+        const trials = (round?.trials ?? run.trials)
+          .map((trial) => ({
+            ...trial,
+            evidence: { ...trial.evidence, metrics: trial.evidence.metrics
+              .filter(({ value, baseline }) => [value, baseline].some(Number.isFinite)).slice(0, 2) },
+          }))
+          .filter(({ evidence }) => evidence.metrics.length);
+        const goal = run.plan.mission.goal || run.runId;
+        return <li key={run.runId}>
+          <div className={styles.row}>
+            <strong className={styles.item}>{goal}</strong>
+            <Status status={run.status} text={text} />
+          </div>
+          {run.stage !== "done" && <p className={styles.note}>{copy.stages[run.stage]}</p>}
+          {run.plan.members.length > 0 &&
+            <p className={styles.note}>{run.plan.members.slice(0, RUN_LIMIT).map((member) => member.name).join(" · ")}</p>}
+          {trials.length > 0 && <details open={index === 0}>
+            <summary aria-label={text(`${goal}的实验对比`, `Compare results for ${goal}`)} className={styles.disclosure}>
+              {round && text(`第 ${round.number} 轮 · `, `Round ${round.number} · `)}
+              {text(`${trials.length} 组结果`, `Results (${trials.length})`)}
+            </summary>
+            <ResearchComparison trials={trials} copy={copy} locale={lang} />
+          </details>}
+        </li>;
+      })}</ul>
+    </> : null
+  }</Source>;
+}
+
+const santaRoleNames: Record<string, [string, string]> = {
+  method: ["方法研究员", "Method researcher"],
+  engineer: ["实验工程师", "Experiment engineer"],
+  critic: ["质疑者", "Critic"],
+  reviewer: ["独立评审员", "Independent reviewer"],
+  lead: ["科研负责人", "Research lead"],
+};
+
+function SantaStatus({ teamId, project, text, format }: {
+  teamId: string;
+  project: KaggleProject;
+  text: Text;
+  format: Intl.NumberFormat;
+}) {
+  const { researchProjectId, campaignId } = project;
+  const query = useQuery({
+    ...queryOptions,
+    queryKey: ["team-research-overview", teamId, "santa-research", researchProjectId, campaignId],
+    queryFn: ({ signal }) => readSantaResearch({ teamId, researchProjectId, campaignId }, signal),
+  });
+  const title = `${text("Santa 2026 实验", "Santa 2026 experiments")} · ${project.name}`;
+  return <Source title={title} query={query} text={text}>{(state) => state.runId ? <>
+    <div className={styles.row}>
+      <span>{state.source === "proxy" ? text("代理数据", "Proxy data")
+        : state.source === "dataset" ? text("正式题集 · 离线实验", "Competition dataset · offline experiment")
+          : text("数据来源未标明", "Data source unspecified")}</span>
+      <Status status={state.status} text={text} />
+    </div>
+    <p className={styles.note}>{text(`轮次 ${state.round}/${state.roundLimit}`, `Round ${state.round}/${state.roundLimit}`)}</p>
+    <ul className={styles.members}>{state.agents.slice(0, RUN_LIMIT).map(({ role, status }) => {
+      const label = santaRoleNames[role];
+      return <li key={role}>{label ? text(label[0], label[1]) : role} · <Status status={status} text={text} /></li>;
+    })}</ul>
+    <SantaComparison state={state} text={text} format={format} />
+  </> : null}</Source>;
+}
+
+function KaggleSources({ teamId, text, format }: { teamId: string; text: Text; format: Intl.NumberFormat }) {
+  const query = useQuery({
+    ...queryOptions,
+    queryKey: ["team-research-overview", teamId, "kaggle-projects"],
+    queryFn: ({ signal }) => listKaggleProjects({ signal }),
+  });
+  const santa = query.isSuccess ? query.data.filter(({ slug }) => slug === "santa-2026").slice(0, RUN_LIMIT) : [];
+  return <>
+    <Source title={text("Kaggle 课题", "Kaggle projects")} query={query} text={text}>{(projects) =>
+      projects.length ? <ul className={styles.list}>{projects.slice(0, RUN_LIMIT).map((project) =>
+        <li key={project.campaignId}><strong className={styles.item}>{project.name}</strong> <span className={styles.note}>{project.slug}</span></li>
+      )}</ul> : null
+    }</Source>
+    {santa.map((project) => <SantaStatus key={`${project.researchProjectId}:${project.campaignId}`}
+      teamId={teamId} project={project} text={text} format={format} />)}
+  </>;
+}
+
+export function TeamResearchOverview({ team, lang, agentsById, onOpenControls }: {
+  team: Team;
+  lang: "zh" | "en";
+  agentsById?: ReadonlyMap<string, Partial<AgentInstance>>;
+  onOpenControls: () => void;
+}) {
+  const text: Text = (zh, en) => lang === "zh" ? zh : en;
+  const format = new Intl.NumberFormat(lang, { maximumSignificantDigits: 6 });
+  const { teamId, members } = team;
+  const isKaggle = teamId === kaggleTeamId;
+  const researchRoles: Readonly<Partial<Record<string, string>>> = researchCopy.zh.roles;
+  return <section aria-label={text("科研总览", "Research overview")} className={styles.root}>
+    <header className={styles.header}>
+      <h2 className={styles.title}>{text("科研总览", "Research overview")}</h2>
+      <VButton variant="secondary" density="compact" onPress={onOpenControls}>
+        {isKaggle ? text("Kaggle 操作", "Kaggle controls") : text("科研操作", "Research controls")}
+      </VButton>
+    </header>
+    <VPanel ariaLabel={text("团队智能体", "Team agents")} className={styles.panel}>
+      <h3 className={styles.heading}>{text("团队智能体", "Team agents")}</h3>
+      {members.length ? <ul className={styles.members}>{members.slice(0, 12).map((member) => {
+        const { name, role } = teamMemberDisplay(member, agentsById, lang);
+        const label = lang === "zh" && Object.hasOwn(researchRoles, member.role) ? researchRoles[member.role] : role;
+        return <li key={member.memberId}><strong>{name}</strong> {label} {member.agentStatus &&
+          <Status status={member.agentStatus} text={text} />}</li>;
+      })}</ul> : <p className={styles.note}>{text("暂无成员", "No members yet")}</p>}
+      {members.length > 12 && <p className={styles.note}>{text(`显示 12 位，共 ${members.length} 位`, `Showing 12 of ${members.length}`)}</p>}
+    </VPanel>
+    <div className={styles.sources}>
+      <div className={styles.column}>
+        <ScopedWorkflow workflowId="research-experiment" teamId={teamId} text={text} />
+        <Ledger teamId={teamId} text={text} />
+        {isKaggle && <ScopedWorkflow workflowId="kaggle-offline" teamId={teamId} text={text} />}
+      </div>
+      <div className={styles.column}>
+        <Autonomous teamId={teamId} text={text} lang={lang} />
+        {isKaggle && <KaggleSources teamId={teamId} text={text} format={format} />}
+      </div>
+    </div>
+  </section>;
+}

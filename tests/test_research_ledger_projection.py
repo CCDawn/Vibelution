@@ -369,7 +369,8 @@ def test_workflow_projects_real_ledger_tree_and_hides_raw_specs(env):
     assert '"blob"' not in response.text
 
 
-def test_missing_ledger_returns_empty_without_creating_directories(env):
+def test_missing_ledger_returns_empty_without_creating_directories(env, monkeypatch):
+    monkeypatch.setattr(team_service, "get_team", lambda *_: pytest.fail("read may repair roster"))
     assert not env.db_path.exists()
     assert not env.db_path.parent.exists()
     assert not (env.tmp_path / "r3-data").exists()

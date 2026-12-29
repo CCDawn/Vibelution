@@ -688,6 +688,7 @@ def build_workflow_runtime(
     from .formal_read_runtime import configure_formal_read_runtime, wake_stream_readers
     from .formal_write_runtime import configure_formal_write_runtime
     from .graph_dispatch_worker import GraphDispatchWorker
+    from .local_experiment import install_experiment_adapters
     from .readiness.knowledge_recheck import build_knowledge_readiness_recheck
     from .real_domain_ports import RealDomainPorts
     from .real_readiness_context import RealDomainReadinessContext
@@ -715,6 +716,7 @@ def build_workflow_runtime(
         budget_policy_hash="",
     )
     register_default_adapters(registry, ports)
+    install_experiment_adapters(registry, store)
     # Dependency inversion for the session-side budget preflight: inject a
     # resolver bound to THIS runtime's Ledger store so embedded runtimes
     # (tests, tooling) resolve the budget authority without registering the

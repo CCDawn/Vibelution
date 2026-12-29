@@ -34,6 +34,14 @@ vi.mock("../../api/teamResearchLedger", () => ({
   getTeamResearchRoundPackage,
   isTeamRoundPackageNotFoundError,
 }));
+vi.mock("../../api/autonomousResearch", async (load) => ({
+  ...await load<typeof import("../../api/autonomousResearch")>(),
+  listAutonomousResearchRuns: vi.fn().mockResolvedValue({ runs: [] }),
+}));
+vi.mock("../../api/research-workflow/catalog", async (load) => ({
+  ...await load<typeof import("../../api/research-workflow/catalog")>(),
+  listResearchWorkflowRuns: vi.fn(async (workflowId: string) => ({ workflowId, runs: [] })),
+}));
 vi.mock("./TeamNativeConversation", () => ({
   TeamNativeConversation: () => <div data-testid="native-team-chat">原生群聊</div>,
 }));
@@ -335,6 +343,17 @@ describe("TeamResearchLedger", () => {
     expect(host?.querySelector('[data-testid="research-ledger-filter-count-running"]')?.textContent).toBe("0");
     expect(host?.querySelector('[data-testid="research-ledger-filter-count-reviewing"]')?.textContent).toBe("1");
     expect(host?.querySelector('[data-testid="research-progress"]')).toBeNull();
+  });
+
+  it("opens the existing autonomous experiment panel from ledger controls", async () => {
+    getTeamResearchLedgerWorkflow.mockResolvedValue(ledgerPayload);
+    await mountHome("/teams?teamId=team-alpha&teamView=research&researchPanel=controls");
+    await waitFor(() => Boolean(host?.querySelector('[data-testid="research-ledger-project"]')));
+    const button = [...host!.querySelectorAll("button")].find((el) => el.textContent?.trim() === "自主科研");
+    expect(button).toBeTruthy();
+    await act(async () => button?.click());
+    await waitFor(() => [...host!.querySelectorAll("button")].some((el) => el.textContent?.trim() === "预览方案"));
+    expect(host?.querySelector('[data-testid="team-research-ledger"]')).toBeNull();
   });
 
   it("does not expose cross-team progress and flags stale handoffs", async () => {
@@ -893,7 +912,7 @@ describe("TeamHomeSurface research tab", () => {
     expect(getTeamResearchLedgerWorkflow).not.toHaveBeenCalled();
 
     await selectTab(host!, "科研");
-    await waitFor(() => Boolean(host?.querySelector('[data-testid="research-ledger-project"]')));
+    await waitFor(() => Boolean(host?.querySelector('[aria-label="科研账本"]')?.textContent?.includes("材料发现规划")));
     expect(host?.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe("科研");
     expect(host?.querySelector('[data-testid="location"]')?.textContent).toContain("teamView=research");
     expect(host?.querySelector('[data-testid="location"]')?.textContent).toContain("room=room-alpha");
@@ -911,7 +930,7 @@ describe("TeamHomeSurface research tab", () => {
   it("restores 科研 from a direct URL refresh and tracks back/forward navigation", async () => {
     getTeamResearchLedgerWorkflow.mockResolvedValue(ledgerPayload);
     await mountHome("/teams?teamId=team-alpha&teamView=research");
-    await waitFor(() => Boolean(host?.querySelector('[data-testid="research-ledger-project"]')));
+    await waitFor(() => Boolean(host?.querySelector('[aria-label="科研账本"]')?.textContent?.includes("材料发现规划")));
     expect(host?.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe("科研");
     const canonical = host?.querySelector('[data-testid="location"]')?.textContent || "";
     expect(canonical).toContain("teamConversationTeamId=team-alpha");
@@ -927,7 +946,7 @@ describe("TeamHomeSurface research tab", () => {
     });
     await waitFor(() => host?.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim() === "科研");
     expect(host?.querySelector('[data-testid="location"]')?.textContent).toContain("teamView=research");
-    expect(host?.querySelector('[data-testid="research-ledger-project"]')).toBeTruthy();
+    expect(host?.querySelector('[aria-label="科研总览"]')).toBeTruthy();
 
     await act(async () => {
       host?.querySelector<HTMLButtonElement>('[data-testid="history-forward"]')?.click();

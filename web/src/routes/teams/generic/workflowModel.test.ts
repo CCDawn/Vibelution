@@ -40,7 +40,7 @@ describe("user-owned workflow boundaries", () => {
     expect(shouldOfferGenericWorkspace({}, new URLSearchParams("team=research-team&researchView=workflow&workflowId=challenge-cup-research"))).toBe(true);
   });
   it("switches team scope without carrying a previous run or research selection", () => {
-    const next = workflowTeamParams(new URLSearchParams("teamId=old&workflowRunId=run-1&questionId=SCI-1&workflowId=old&teamConversation=a&teamConversationTeamId=old&teamMember=old&companion=old"), "new-team");
+    const next = workflowTeamParams(new URLSearchParams("teamId=old&researchPanel=controls&kgProject=p&kgCampaign=c&workflowRunId=run-1&questionId=SCI-1&workflowId=old&teamConversation=a&teamConversationTeamId=old&teamMember=old&companion=old"), "new-team");
     expect(Object.fromEntries(next)).toEqual({ team: "new-team", teamWorkspace: "flows" });
   });
   it("opens the selected team's group discussion instead of a stale team or research workspace", () => {

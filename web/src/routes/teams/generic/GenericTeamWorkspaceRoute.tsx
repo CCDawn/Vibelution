@@ -115,7 +115,11 @@ export function GenericTeamWorkspaceRoute({ forcedTeamId, legacy }: { forcedTeam
       onTaskHome={() => setParams(taskTeamParams(teamId))}
       onDiscussion={() => goToTeamView(false)}
       onHistory={() => goToTeamView(true)}
-      onResearchLedger={() => setParams(workflowTeamResearchParams(params, teamId, team.linkedChatRoomId))}
+      onResearchLedger={() => {
+        const next = workflowTeamResearchParams(params, teamId, team.linkedChatRoomId);
+        next.set("researchPanel", "controls");
+        setParams(next);
+      }}
     />
   );
 }

@@ -103,11 +103,10 @@ export type ResearchWorkflowLaunchOptionsResponse = {
 
 export async function listResearchWorkflowRuns(
   workflowId: string = CHALLENGE_CUP_WORKFLOW_ID,
-  options: { teamId: string },
+  options: { teamId: string; signal?: AbortSignal },
 ): Promise<{ workflowId: string; runs: WorkflowRunRecord[] }> {
-  return fetchJson(
-    `/api/research/workflows/${encodeURIComponent(workflowId)}/runs${teamQuery(options.teamId)}`,
-  );
+  const path = `/api/research/workflows/${encodeURIComponent(workflowId)}/runs${teamQuery(options.teamId)}`;
+  return options.signal ? fetchJson(path, { signal: options.signal }) : fetchJson(path);
 }
 
 export async function fetchResearchWorkflowLaunchOptions(

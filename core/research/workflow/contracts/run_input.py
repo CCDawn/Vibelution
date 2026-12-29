@@ -147,15 +147,21 @@ class WorkflowRunInputSnapshot:
         operator_workflow = scope.get("workflow") in {
             "operator-optimization", "operator-optimization-baseline",
         }
+        from ..experiment_definition import WORKFLOW_ID, validate_experiment_input
         from ..kaggle_offline_definition import (
             KAGGLE_OFFLINE_WORKFLOW_ID,
             resolve_offline_definition,
         )
 
+
+        local_experiment = scope.get("workflow") == WORKFLOW_ID
         kaggle_offline = scope.get("workflow") == KAGGLE_OFFLINE_WORKFLOW_ID
         if (
             "researchScopeEnvelope" not in payload
-            or (not operator_workflow and not kaggle_offline and "catalogScope" not in payload)
+            or (
+                not operator_workflow and not kaggle_offline and not local_experiment
+                and "catalogScope" not in payload
+            )
         ):
             raise ContractValidationError(
                 "researchScopeEnvelope and catalogScope are required"
@@ -192,7 +198,10 @@ class WorkflowRunInputSnapshot:
             "evaluationContract": require_mapping(payload, "evaluationContract"),
             "agentBindingSnapshot": require_list(
                 payload, "agentBindingSnapshot",
-                non_empty=not kaggle_offline and scope.get("workflow") != "operator-optimization-baseline",
+                non_empty=(
+                    not kaggle_offline and not local_experiment
+                    and scope.get("workflow") != "operator-optimization-baseline"
+                ),
             ),
             "createdBy": require_text(payload, "createdBy"),
             "createdAt": require_text(payload, "createdAt"),
@@ -225,6 +234,9 @@ class WorkflowRunInputSnapshot:
                 raise ContractValidationError("Operator run context does not match its scope")
             if payload.get("catalogScope"):
                 raise ContractValidationError("Operator runs must not claim a competition catalog scope")
+            canonical["catalogScope"] = {}
+        elif local_experiment:
+            validate_experiment_input({**canonical, "catalogScope": payload.get("catalogScope")})
             canonical["catalogScope"] = {}
         elif kaggle_offline:
             from ..definition_registry import WorkflowDefinitionRegistryError

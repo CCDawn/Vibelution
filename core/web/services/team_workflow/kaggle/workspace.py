@@ -24,7 +24,11 @@ class Project(BaseModel):
 
 
 def _active_team() -> None:
-    team = team_service.get_team(TEAM)
+    # Discovery must not hydrate the full Team or repair its archived members.
+    with team_service._TEAM_LOCK:
+        team = team_service._find_team(team_service._load_index(), TEAM)
+        if team is None:
+            raise team_service.TeamNotFoundError("Kaggle research Team not found.")
     if team.get("teamSource") != TEAM_SOURCE or team.get("status") != "active":
         raise PermissionError("archived_team")
 

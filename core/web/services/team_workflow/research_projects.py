@@ -225,7 +225,7 @@ def list_research_projects(team_id: str) -> dict[str, Any]:
 def read_research_projects_snapshot(team_id: str) -> dict[str, Any]:
     """Read project identities without creating or repairing a missing store."""
 
-    team_service.get_team(team_id)
+    team_service.assert_team_exists(team_id)
     with _STORE_LOCK:
         if not _store_path(team_id).exists():
             return {

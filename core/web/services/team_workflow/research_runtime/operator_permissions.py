@@ -23,6 +23,7 @@ HIGH_IMPACT_COMMANDS: frozenset[str] = frozenset(
         "resume_run",
         "authorize_catalog_run",
         "start_catalog_run",
+        "start_research_experiment",
         "poll_catalog_run",
         "cancel_catalog_run",
         "resolve_human_task",
