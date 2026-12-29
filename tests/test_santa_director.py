@@ -229,3 +229,34 @@ def test_director_freezes_control_before_both_independent_answers(
     assert (
         director.ask(policy, context, lambda: False, 1)[2] == "director_invalid_reply"
     )
+
+
+def test_no_experimental_features_or_pre_turn_errors_in_director_stream():
+    import json
+
+    args = director.command("gpt-6.3-astra", "xhigh")
+    assert "--enable" not in args and "skip_host_skill_discovery" not in args
+    events = [
+        {"type": "thread.started", "thread_id": "design"},
+        {"type": "turn.started"},
+        {
+            "type": "item.completed",
+            "item": {"type": "agent_message", "text": "{}", "id": "item_0"},
+        },
+        {"type": "turn.completed", "usage": {"input_tokens": 42, "output_tokens": 10}},
+    ]
+
+    def encode():
+        return "\n".join(json.dumps(event) for event in events).encode()
+
+    output, usage = director.decode(encode())
+    assert output == "{}" and usage["inputTokens"] == 42
+    events.insert(
+        1,
+        {
+            "type": "item.completed",
+            "item": {"type": "error", "message": "unexpected startup error"},
+        },
+    )
+    with pytest.raises(ValueError):
+        director.decode(encode())

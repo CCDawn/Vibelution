@@ -83,8 +83,6 @@ def command(model, effort):
         "apps",
         "--disable",
         "hooks",
-        "--enable",
-        "skip_host_skill_discovery",
         "-c",
         "project_doc_max_bytes=0",
         "--output-schema",
