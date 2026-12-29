@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { queryKeys } from "../../api/queryKeys";
-import type { SessionSummary } from "../../api/types";
+import type { RuntimeSummary, SessionSummary } from "../../api/types";
 import {
   clearSessionLiveCompletion,
   markSessionLiveCompletion,
@@ -13,6 +13,7 @@ import {
   updateAgentSessionSummaryCaches,
   updateSessionSummaryCaches,
 } from "../chatSessionIndexQuery";
+import { runtimeHasChatTurnForSession } from "./chatRuntimeWorkRuns";
 import { consumeGuardedEventStream } from "./guardedEventStream";
 
 /**
@@ -107,7 +108,11 @@ function applySessionPatch(
  * has to outrank the first-paint silence. A patch that says the row started
  * running again drops the mark: the next settle is a different completion.
  */
-function syncLiveCompletion(sessionId: string, patch: Record<string, unknown>): void {
+function syncLiveCompletion(
+  queryClient: QueryClient,
+  sessionId: string,
+  patch: Record<string, unknown>,
+): void {
   const text = (value: unknown) => (typeof value === "string" ? value : undefined);
   const state = resolveSessionActivity({
     status: text(patch.status),
@@ -117,6 +122,13 @@ function syncLiveCompletion(sessionId: string, patch: Record<string, unknown>): 
   });
   if (state.execution === "settled" || state.execution === "idle") {
     markSessionLiveCompletion(sessionId);
+    // A reload loses the submit callback. Reconcile only a summary that still
+    // counts this session, leaving concurrent work to the server.
+    const key = queryKeys.runtimeSummary();
+    const runtime = queryClient.getQueryData<RuntimeSummary>(key);
+    if (runtimeHasChatTurnForSession(runtime, sessionId) || runtime?.workRuns?.active?.chat_turn?.sessionId === sessionId) {
+      void queryClient.invalidateQueries({ queryKey: key, exact: true });
+    }
     return;
   }
   if (
@@ -134,7 +146,7 @@ function patchSessionRow(
   sessionId: string,
   patch: Record<string, unknown>,
 ): void {
-  syncLiveCompletion(sessionId, patch);
+  syncLiveCompletion(queryClient, sessionId, patch);
   const apply = (sessions: SessionSummary[] | undefined) =>
     applySessionPatch(sessions, sessionId, patch);
   updateSessionSummaryCaches(queryClient, apply);

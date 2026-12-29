@@ -2507,7 +2507,7 @@ def _set_session_running(
     leases: list[str] | None = None,
 ) -> None:
     s = _service()
-    became_running = False
+    released = False
     with s._RUNNING_SESSIONS_LOCK:
         was_running = session_id in s._RUNNING_SESSION_IDS
         if is_running:
@@ -2518,12 +2518,21 @@ def _set_session_running(
                 s._SESSION_ACTIVE_TURN_LEASES[session_id] = list(leases)
         else:
             if not turn_id or s._SESSION_ACTIVE_TURN_IDS.get(session_id) == turn_id:
+                released = was_running
                 s._RUNNING_SESSION_IDS.discard(session_id)
                 s._SESSION_ACTIVE_TURN_IDS.pop(session_id, None)
                 s._SESSION_ACTIVE_TURN_LEASES.pop(session_id, None)
-    became_running = is_running and not was_running
-    if became_running:
+    if is_running and not was_running:
         _publish_session_index_running_status(session_id)
+    if released:
+        # Drop a stale count before publishing the settled row, outside the
+        # running-set lock. A summary failure must not block queue handoff.
+        try:
+            from ..runtime_service import invalidate_finished_chat_summary
+
+            invalidate_finished_chat_summary(session_id, turn_id)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not invalidate the completed chat summary")
 
     # Only a turn-scoped settle may release the queue: unconditional cleanup
     # calls can fire while the owning worker is still alive.

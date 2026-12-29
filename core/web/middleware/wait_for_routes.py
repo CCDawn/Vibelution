@@ -36,6 +36,9 @@ class WaitForWebRoutesMiddleware(BaseHTTPMiddleware):
         if bool(getattr(app.state, "web_shell_ready", False)) and path != "/api" and not path.startswith("/api/"):
             return await call_next(request)
         is_submit = startup_readiness.is_first_message_submit_path(path, method=request.method)
+        if is_submit:
+            # Protect admission too: waiting for the 202 misses the expensive part.
+            app.state.web_last_chat_submit_at = time.monotonic()
         observe_first_message = is_submit and startup_readiness.begin_first_message(app)
         admission_started = time.perf_counter()
         ready = await wait_for_web_routes(

@@ -18,9 +18,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ConversationMessage } from "../../api/types";
 import { postBrowserTelemetry } from "../../app/browserTelemetry";
+import type { ComposerDraftStore } from "../../components/conversation/composerDraftStore";
 import type { ActiveTurnLayerState } from "../chatActiveTurnLayer";
 import { createActiveTurnLayersStore, ActiveTurnLayersStoreProvider } from "./activeTurnLayersStore";
 import { ChatConversationComposerBridge } from "./ChatConversationComposerBridge";
+import { clearLiveComposerDraft, writeLiveComposerDraft } from "./composerLiveDraft";
 
 const { lazyViewProps } = vi.hoisted(() => ({
   lazyViewProps: [] as Array<Record<string, unknown>>,
@@ -121,6 +123,30 @@ function renderTree(element: React.ReactElement) {
     root!.render(element);
   });
 }
+
+it("keeps each live draft on fast switches before the mirror catches up, then honors a submit reset", () => {
+  const props = baseProps();
+  const view = (sessionId: string, value = "") => (
+    <ChatConversationComposerBridge {...props} sessionId={sessionId} composer={{ ...props.composer, value }} />
+  );
+  const text = () => (lazyViewProps.at(-1)?.composerDraftStore as ComposerDraftStore).getSnapshot();
+  try {
+    writeLiveComposerDraft("fast-a", "alpha");
+    writeLiveComposerDraft("fast-b", "beta");
+    renderTree(view("fast-a"));
+    act(() => root!.render(view("fast-b")));
+    expect(text()).toBe("beta");
+    act(() => root!.render(view("fast-a")));
+    expect(text()).toBe("alpha");
+    act(() => root!.render(view("fast-a", "alpha")));
+    clearLiveComposerDraft("fast-a");
+    act(() => root!.render(view("fast-a")));
+    expect(text()).toBe("");
+  } finally {
+    clearLiveComposerDraft("fast-a");
+    clearLiveComposerDraft("fast-b");
+  }
+});
 
 it("does not expose model controls on a read-only conversation", () => {
   const props = baseProps();

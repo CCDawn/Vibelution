@@ -63,6 +63,27 @@ describe("parseSessionIndexDelta", () => {
 });
 
 describe("applySessionIndexDeltaToQueryClient", () => {
+  it.each([
+    { active: { chat_turn: { sessionId: "s1", status: "running" } } },
+    { activeItems: { chat_turn: [{ sessionId: "other", status: "running" }, { sessionId: "s1", status: "running" }] } },
+  ])("refreshes a running summary on matching completion without guessing other counts (%j)", (workRuns) => {
+    const queryClient = clientWith([summary("s1")]);
+    const key = ["runtime", "summary"];
+    queryClient.setQueryData(key, { workRuns });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const patch = (sessionId: string, fields: Record<string, unknown>) =>
+      applySessionIndexDeltaToQueryClient(queryClient, { type: "session.upserted", sessionId, patch: fields });
+
+    patch("s1", { status: "running" });
+    patch("s1", { title: "renamed" });
+    patch("s2", { status: "ready" });
+    expect(invalidate).not.toHaveBeenCalled();
+    patch("s1", { status: "ready", lastTurnStatus: "succeeded" });
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: key, exact: true });
+    expect(queryClient.getQueryData(key)).toEqual({ workRuns });
+  });
+
   it("drops a removed row in place without refetching the index", () => {
     const queryClient = clientWith([summary("s1"), summary("s2")]);
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");

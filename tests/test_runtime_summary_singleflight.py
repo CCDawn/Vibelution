@@ -62,3 +62,33 @@ def test_runtime_summary_http_returns_stale_snapshot_while_refreshing(monkeypatc
     refresh_release.set()
     runtime_service._RUNTIME_SUMMARY_HTTP_INFLIGHT.result(timeout=1)
     runtime_service._reset_runtime_summary_http_cache()
+
+
+def test_session_release_invalidates_only_a_summary_counting_that_session(monkeypatch):
+    from core.web.services import session_service
+    from core.web.services.session import runtime_glue
+
+    monkeypatch.setattr(session_service, "_RUNNING_SESSION_IDS", {"s1", "s2"})
+    monkeypatch.setattr(session_service, "_SESSION_ACTIVE_TURN_IDS", {"s1": "turn-1", "s2": "turn-2"})
+    monkeypatch.setattr(session_service, "_SESSION_ACTIVE_TURN_LEASES", {})
+    runtime_service._reset_runtime_summary_http_cache()
+    snapshot = {"workRuns": {"activeItems": {"chat_turn": [{"sessionId": "s1", "runId": "turn-1"}]}}}
+    monkeypatch.setattr(runtime_service, "_RUNTIME_SUMMARY_HTTP_SNAPSHOT", snapshot)
+    monkeypatch.setattr(runtime_service, "_RUNTIME_SUMMARY_HTTP_SNAPSHOT_AT", runtime_service.time.monotonic())
+    runtime_glue._set_session_running("s1", False, turn_id="older")
+    runtime_glue._set_session_running("s2", False)
+    assert runtime_service.get_runtime_summary_http_future().result() is snapshot
+    runtime_glue._set_session_running("s1", False)
+    assert runtime_service._RUNTIME_SUMMARY_HTTP_SNAPSHOT is None
+
+
+def test_refresh_started_before_completion_cannot_republish_the_finished_run(monkeypatch):
+    stale = {"workRuns": {"active": {"chat_turn": {"sessionId": "s1", "runId": "turn-1"}}}}
+    refresh = runtime_service.Future()
+    refresh.add_done_callback(runtime_service._commit_runtime_summary_http_snapshot)
+    monkeypatch.setattr(runtime_service, "_RUNTIME_SUMMARY_HTTP_SNAPSHOT", stale)
+    monkeypatch.setattr(runtime_service, "_RUNTIME_SUMMARY_HTTP_INFLIGHT", refresh)
+    runtime_service.invalidate_finished_chat_summary("s1", "turn-1")
+    refresh.set_result(stale)
+    assert runtime_service._RUNTIME_SUMMARY_HTTP_SNAPSHOT is None
+    assert runtime_service._RUNTIME_SUMMARY_HTTP_INFLIGHT is None

@@ -473,6 +473,7 @@ async def _run_runtime_scene_retention_after_routes_ready(
 _ROUTES_READY_WAIT_TIMEOUT_SECONDS = 120.0
 _DEFAULT_STARTUP_PREWARM_STAGGER_SECONDS = 12.0
 _PRIMARY_SDK_GRACE_SECONDS = 1.0
+_CHAT_SUBMIT_QUIET_SECONDS = 4.0
 
 
 def _startup_cache_prewarm_gate_enabled() -> bool:
@@ -817,11 +818,13 @@ async def _warm_knowledge_after_routes_ready(app: FastAPI | None, startup_jobs: 
     await startup_jobs.run_prewarm("knowledge-model-prewarm-worker", warm)
 
 
-def _codebase_map_warmup_worker(gate_timings: dict[str, Any] | None = None) -> Any:
+def _codebase_map_warmup_worker(
+    gate_timings: dict[str, Any] | None = None, *, should_defer: Callable[[], bool] | None = None,
+) -> Any:
     from core.prompt_manager.codebase_map_builder import warm_codebase_map_cache
     from .server_shutdown import server_shutdown_requested
 
-    return warm_codebase_map_cache(should_stop=server_shutdown_requested)
+    return warm_codebase_map_cache(should_stop=server_shutdown_requested, should_defer=should_defer)
 
 
 async def _run_codebase_map_warmup_after_routes_ready(
@@ -841,12 +844,23 @@ async def _run_codebase_map_warmup_after_routes_ready(
 
     if should_skip_directory_runtime_for_pytest():
         return {"skipped": "pytest"}
-    return await _run_prewarm_heavy_after_routes_ready(
-        app,
-        _codebase_map_warmup_worker,
-        worker_name="codebase-map-prewarm-worker",
-        startup_jobs=startup_jobs,
-    )
+
+    def chat_submitting() -> bool:
+        last = getattr(app.state, "web_last_chat_submit_at", None) if app is not None else None
+        return last is not None and time.monotonic() - last < _CHAT_SUBMIT_QUIET_SECONDS
+
+    def warm(timings: dict[str, Any]) -> Any:
+        return _codebase_map_warmup_worker(timings, should_defer=chat_submitting)
+
+    while True:
+        result = await _run_prewarm_heavy_after_routes_ready(
+            app, warm, worker_name="codebase-map-prewarm-worker", startup_jobs=startup_jobs,
+        )
+        if result.get("skipped") != "foreground":
+            return result
+        # Wait outside both the map lock and the shared prewarm lane. Re-enter
+        # via the startup gate, even when a local operator disabled the stagger.
+        await asyncio.sleep(_CHAT_SUBMIT_QUIET_SECONDS)
 
 
 def is_windows_proactor_disconnect_noise(context: dict[str, Any]) -> bool:

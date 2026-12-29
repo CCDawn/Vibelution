@@ -77,7 +77,8 @@ _RUNTIME_SUMMARY_AGENT_CACHE: ContextVar[dict[tuple[str, bool], object] | None] 
     default=None,
 )
 _RUNTIME_SUMMARY_HTTP_CACHE_TTL_SECONDS = 1.0
-_RUNTIME_SUMMARY_HTTP_CACHE_LOCK = threading.Lock()
+# add_done_callback can run inline if a fast refresh is already complete.
+_RUNTIME_SUMMARY_HTTP_CACHE_LOCK = threading.RLock()
 _RUNTIME_SUMMARY_HTTP_EXECUTOR = ThreadPoolExecutor(
     max_workers=1,
     thread_name_prefix="runtime-summary",
@@ -184,6 +185,24 @@ def _commit_runtime_summary_http_snapshot(future: Future[dict]) -> None:
             _RUNTIME_SUMMARY_HTTP_SNAPSHOT = payload
             _RUNTIME_SUMMARY_HTTP_SNAPSHOT_AT = time.monotonic()
             _RUNTIME_SUMMARY_HTTP_INFLIGHT = None
+
+
+def invalidate_finished_chat_summary(session_id: str, turn_id: str) -> None:
+    """Do not serve a finished turn as active on the next index-triggered read."""
+    global _RUNTIME_SUMMARY_HTTP_INFLIGHT, _RUNTIME_SUMMARY_HTTP_SNAPSHOT
+    with _RUNTIME_SUMMARY_HTTP_CACHE_LOCK:
+        # The old computation may still have seen the released turn. Existing
+        # readers keep their future, but its identity can no longer commit it.
+        _RUNTIME_SUMMARY_HTTP_INFLIGHT = None
+        runs = (_RUNTIME_SUMMARY_HTTP_SNAPSHOT or {}).get("workRuns") or {}
+        active = (runs.get("active") or {}).get("chat_turn")
+        items = (runs.get("activeItems") or {}).get("chat_turn") or []
+        for run in (active, *items):
+            if not isinstance(run, dict) or run.get("sessionId") != session_id:
+                continue
+            if not turn_id or not run.get("runId") or run["runId"] == turn_id:
+                _RUNTIME_SUMMARY_HTTP_SNAPSHOT = None
+                return
 
 
 def _reset_runtime_summary_http_cache() -> None:

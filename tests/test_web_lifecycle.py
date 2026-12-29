@@ -1623,10 +1623,12 @@ def test_only_an_accepted_message_wakes_sdk_after_a_failed_first_attempt(monkeyp
     app.add_middleware(WaitForWebRoutesMiddleware, timeout_seconds=0.5)
     with TestClient(app) as client:
         assert client.post("/api/sessions/chat/stop").status_code == 202
+        assert not hasattr(app.state, "web_last_chat_submit_at")
         assert not accepted.is_set()
         assert client.post("/api/sessions/chat/messages").status_code == 422
         assert not accepted.is_set()
         assert client.post("/api/sessions/chat/messages?content=hello").status_code == 202
+        assert app.state.web_last_chat_submit_at > 0
         assert accepted.is_set()
 
 

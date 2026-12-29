@@ -28,6 +28,14 @@ def test_idle_phase_only_checks_the_releasable_active_work_run(monkeypatch, owne
             assert kind == "chat_turn"
             return active
 
+        def load_active_run_ids(self, kind):
+            assert kind == "chat_turn"
+            return [active["runId"]] if active else []
+
+        def load_snapshot(self, kind, run_id):
+            assert kind == "chat_turn" and run_id == active["runId"]
+            return active
+
     def unexpected_history(*_args, **_kwargs):
         raise AssertionError("idle cleanup must not scan unrelated recent WorkRuns")
 
@@ -50,6 +58,14 @@ def test_idle_phase_preserves_ownerless_legacy_recovery(monkeypatch, matching_le
     class LegacyStore:
         def load_active_snapshot(self, _kind):
             return {"runId": "legacy", "status": "running"}
+
+        def load_active_run_ids(self, kind):
+            assert kind == "chat_turn"
+            return ["legacy"]
+
+        def load_snapshot(self, kind, run_id):
+            assert kind == "chat_turn"
+            return candidate if run_id == "target" else self.load_active_snapshot(kind)
 
     candidate = {"runId": "target", "sessionId": "session-live", "status": "running"}
     looked_up = []

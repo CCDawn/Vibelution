@@ -749,14 +749,19 @@ _warmup_done = False
 _warmup_state_lock = threading.Lock()
 
 
-def warm_codebase_map_cache(*, should_stop: Callable[[], bool] | None = None) -> Dict[str, object]:
+def warm_codebase_map_cache(
+    *,
+    should_stop: Callable[[], bool] | None = None,
+    should_defer: Callable[[], bool] | None = None,
+) -> Dict[str, object]:
     """提前执行一次真实地图构建路径，把冷成本付在后台 worker 里。
 
     与正式构建共用同一条代码路径与 _map_build_lock（并发到达自动合并成同一
     次构建），因此地图内容语义不变：同样输入产出同样结果。约束：
 
     - 停服时在文件之间退出，正式构建不接收预热停止信号；
-    - 每进程只预热一次；重复调用返回 ``skipped=already_warmed``；
+    - 发送消息时在文件边界退出并释放构建锁，允许后台稍后重试，已解析的文件仍按指纹复用；
+    - 每进程只完成一次预热；重复调用返回 ``skipped=already_warmed``；
     - 预热以空 goal/state_memory 执行（不触碰 PromptManager 单例，避免在
       后台线程提前创建会话态）；首个正式轮次若 goal 不同，任务视图会基于
       已预热的 AST 缓存以温态成本（~0.2s）重建；
@@ -773,9 +778,18 @@ def warm_codebase_map_cache(*, should_stop: Callable[[], bool] | None = None) ->
             return {"warmed": False, "skipped": "already_warmed"}
         _warmup_done = True
     started = time.perf_counter()
-    token = _warmup_stop.set(should_stop)
-    try:
+    deferred = False
+
+    def interrupted() -> bool:
+        nonlocal deferred
         if should_stop is not None and should_stop():
+            return True
+        deferred = should_defer is not None and should_defer()
+        return deferred
+
+    token = _warmup_stop.set(interrupted)
+    try:
+        if interrupted():
             raise _WarmupStopped
         content = get_codebase_map(current_goal="", state_memory="")
         return {
@@ -785,6 +799,12 @@ def warm_codebase_map_cache(*, should_stop: Callable[[], bool] | None = None) ->
             "contentSha1": hashlib.sha1(content.encode("utf-8", errors="ignore")).hexdigest(),
         }
     except _WarmupStopped:
+        if deferred:
+            # get_codebase_map has released the build lock. A foreground reader
+            # can now finish the same build without inheriting our stop signal.
+            with _warmup_state_lock:
+                _warmup_done = False
+            return {"warmed": False, "skipped": "foreground"}
         return {"warmed": False, "skipped": "shutdown"}
     except Exception as exc:  # noqa: BLE001 - 预热是尽力而为，绝不外抛
         _debug_logger.warning(

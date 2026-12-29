@@ -314,11 +314,11 @@ export const ChatConversationComposerBridge = memo(function ChatConversationComp
     () => createComposerDraftStore(liveComposerDraftOr(sessionId, composer.value)),
     [sessionId, composer.editingMessageId],
   );
-  // Submitting clears the upstream draft while the store keeps the keystroke
-  // text, so without this the composer keeps showing the message just sent.
+  // The mirror can still be empty when switching back during the typing
+  // debounce. Use the same live value as initialization until submit clears it.
   useEffect(() => {
-    syncComposerDraftStoreFromUpstream(draftStore, composer.value);
-  }, [composer.value, draftStore]);
+    syncComposerDraftStoreFromUpstream(draftStore, liveComposerDraftOr(sessionId, composer.value));
+  }, [composer.value, draftStore, sessionId]);
   // The submit path can clear the upstream draft without a state change:
   // typing reaches `composer.value` after the typing pause, so a submit
   // inside that window leaves both values empty and this sync never runs.

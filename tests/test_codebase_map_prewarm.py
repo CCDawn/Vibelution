@@ -128,6 +128,60 @@ def test_server_shutdown_stops_only_the_optional_scan(map_project, monkeypatch):
     assert map_path.is_file()
 
 
+def test_chat_submit_defers_only_background_scan_and_reuses_completed_files(map_project, monkeypatch):
+    _project, map_path = map_project
+    expected = cmb.get_codebase_map(current_goal="", state_memory="")
+    map_path.unlink()
+    map_path.with_suffix(".meta").unlink(missing_ok=True)
+    _reset_derived_caches()
+    monkeypatch.setattr(cmb, "load_python_snapshot", lambda *_: None)
+    busy = threading.Event()
+    scan = cmb._scan_file
+    first_file = []
+
+    def submit_during_scan(path):
+        value = scan(path)
+        if not first_file:
+            first_file.append(path)
+            busy.set()
+        return value
+
+    monkeypatch.setattr(cmb, "_scan_file", submit_during_scan)
+    assert cmb.warm_codebase_map_cache(should_defer=busy.is_set) == {"warmed": False, "skipped": "foreground"}
+    assert not map_path.exists()
+    assert not map_path.with_suffix(".meta").exists()
+    assert codebase_file_index._cache
+    # A real reader needs the complete map even while chat is active.
+    assert cmb.get_codebase_map(current_goal="", state_memory="") == expected
+    busy.clear()
+    assert cmb.warm_codebase_map_cache(should_defer=busy.is_set)["contentSha1"] == _sha1(expected)
+
+
+def test_chat_submit_releases_prewarm_lane_and_retries_when_quiet(monkeypatch):
+    monkeypatch.setenv("VIBELUTION_STARTUP_PREWARM_STAGGER_SECONDS", "0")
+    monkeypatch.setattr("core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest", lambda: False)
+    monkeypatch.setattr(lifecycle, "_CHAT_SUBMIT_QUIET_SECONDS", 0.05)
+    app = FastAPI()
+    attempts = []
+
+    def warm(*, should_stop, should_defer):
+        if not attempts:
+            app.state.web_last_chat_submit_at = lifecycle.time.monotonic()
+        attempts.append(should_defer())
+        return {"skipped": "foreground"} if attempts[-1] else {"warmed": True}
+
+    monkeypatch.setattr(cmb, "warm_codebase_map_cache", warm)
+
+    async def exercise():
+        jobs = StartupJobGroup()
+        return await asyncio.wait_for(
+            lifecycle._run_codebase_map_warmup_after_routes_ready(app, startup_jobs=jobs), timeout=3,
+        )
+
+    assert asyncio.run(exercise()) == {"warmed": True}
+    assert attempts == [True, False]
+
+
 def test_warm_is_idempotent_per_process(map_project, monkeypatch):
     calls = {"count": 0}
     real_get = cmb.get_codebase_map
@@ -208,7 +262,8 @@ def test_lifecycle_warmup_waits_for_routes_ready_and_runs_on_daemon_worker(monke
     )
     calls: list[tuple[int, bool, dict]] = []
 
-    def fake_worker(gate_timings=None):
+    def fake_worker(gate_timings=None, *, should_defer):
+        assert not should_defer()
         calls.append(
             (threading.get_ident(), threading.current_thread().daemon, dict(gate_timings or {}))
         )
