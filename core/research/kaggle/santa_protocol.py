@@ -148,13 +148,17 @@ def prompt(role: str, context: dict) -> str:
     if isinstance(profile, dict) and profile.get("jointSearch"):
         instruction += (
             "本轮仅测试129至320步的程序。joint 在原有值中重连全图，bridge 还探索新中间值。"
-            "radices 是计算节点的扰动窗口宽度，可超过目标数。order 只影响目标遍历顺序。"
+            "强制禁用一至两个非目标节点，修复所有下游依赖。radices 控制第二个计算节点的选取窗口，可超过目标数。order 只影响目标遍历顺序。"
             "目标出现一次即可，无需长期占用寄存器。bridge 也优先尝试这些值。validRewrites 包含同长度合法改写，仅 shorter 算得分改善。"
         )
         if role == "lead":
+            measured = (facts.get("results") or {}).get("rebuild", {})
+            total = sum(row["validRewrites"] for row in measured.values())
+            instruction += f"本轮已测方案合计改写 {total} 次，包含重复题号。以逐题合并的实测节省为准。"
             instruction += (
-                "若只测过一对方案且存在等长替换，可考虑改变共享保护和遍历顺序。"
-                "明确下一次实验可证伪的假设，避免重复消耗。"
+                "若 nextDirections 不含 joint 或 bridge，下一轮不再搜索长程序。"
+                "只能依据下一轮实际可用方向提出新的可证伪假设。不得以重复改序或改共享保护为由继续。"
+                "仅剩短程序且没有新假设时停止。"
             )
     if role in ("critic", "reviewer") and synthesis:
         instruction += "四个 x 是独立变量 a,b,c,d，允许取值重复，x-x 不能假定为零；仅匹配中间结果合法的实例。"
