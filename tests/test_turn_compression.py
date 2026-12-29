@@ -328,7 +328,7 @@ def test_next_turn_replays_compression_from_its_own_ledger(monkeypatch, tmp_path
     assert "original history of s1" in str(ledger.conversation_model_messages_from_events(other_events))
 
 
-@pytest.mark.parametrize("scenario", ["overlap", "read_failed", "start_failed", "manual", "disabled"])
+@pytest.mark.parametrize("scenario", ["overlap", "read_failed", "start_failed", "manual", "disabled", "no_trace"])
 def test_automatic_summary_overlaps_only_read_only_replay(monkeypatch, tmp_path, scenario):
     from threading import Event, get_ident
     from core.chat import context_compression_ledger as ledger
@@ -358,7 +358,13 @@ def test_automatic_summary_overlaps_only_read_only_replay(monkeypatch, tmp_path,
         return prepare(root, session)
 
     def invoke(*args, **kwargs):
+        from core.llm.stream_http_timing import current_stream_http_timings
+
         invoked.set()
+        timings = current_stream_http_timings()
+        if timings is not None and scenario != "no_trace":
+            timings.observe_trace("http11.send_request_body.complete", {})
+            timings.observe_trace("http11.send_request_body.complete", {})
         if scenario in ("overlap", "read_failed"):
             overlap.append(reading.wait(3))
         return AIMessage(content="model summary")

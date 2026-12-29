@@ -56,6 +56,21 @@ def test_observe_trace_records_connect_tls_and_actual_proxy_route():
     assert timings.connect_started_ms <= timings.connect_ms <= timings.tls_ms <= timings.http_headers_ms
 
 
+def test_request_sent_callback_is_one_shot_and_cannot_break_retries():
+    calls = []
+
+    def unavailable():
+        calls.append("sent")
+        raise RuntimeError("worker unavailable")
+
+    with capture_stream_http_timings(on_request_body_sent=unavailable) as timings:
+        timings.observe_trace("http11.send_request_headers.complete", {})
+        assert not calls
+        timings.observe_trace("http11.send_request_body.complete", {})
+        timings.observe_trace("http2.send_request_body.complete", {})
+    assert calls == ["sent"]
+
+
 def test_httpx_timing_splits_connect_and_delayed_headers():
     delay_s = 0.3
 
@@ -79,12 +94,17 @@ def test_httpx_timing_splits_connect_and_delayed_headers():
     _host, port = server.server_address
     seen = []
 
-    with capture_stream_http_timings(on_http_headers=lambda item: seen.append(item.http_headers_ms)) as timings:
+    sent = []
+    with capture_stream_http_timings(
+        on_http_headers=lambda item: seen.append(item.http_headers_ms),
+        on_request_body_sent=lambda: sent.append(timings.http_headers_ms),
+    ) as timings:
         with httpx.Client() as client:
             response = client.post(f"http://127.0.0.1:{port}/", json={"ping": True})
             assert response.status_code == 200
             assert response.text == "ok"
     thread.join(timeout=2)
+    assert sent == [None]
     assert seen and seen[0] is not None
     assert timings.connect_started_ms is not None
     assert timings.connect_ms is not None

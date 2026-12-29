@@ -1214,7 +1214,6 @@ class EnhancedTokenCompressor:
         use_llm_summary: bool = True,
         llm_summary_reporter: Any = None,
         max_retained_summary_chars: int | None = None,
-        on_llm_summary_start: Callable[[], None] | None = None,
     ) -> CompressionOutput:
         """
         执行压缩：保留最近 N 条原始AI回复 + 压缩旧消息为摘要。
@@ -1237,7 +1236,6 @@ class EnhancedTokenCompressor:
                 仅在真实尝试了 LLM 摘要时回调，供熔断与显式降级事件使用
             max_retained_summary_chars: 可信整体预算提供的精确事实合并上限；
                 不扩大叙述生成的 max_chars，None 保留原摘要上限契约
-            on_llm_summary_start: 仅在需要生成模型摘要时开始只读准备。
 
         Returns:
             (压缩后的消息, 压缩统计/摘要对象)
@@ -1371,8 +1369,6 @@ class EnhancedTokenCompressor:
             )
         summary = ""
         if old_msgs:
-            if use_llm_summary and self.compression_llm and on_llm_summary_start is not None:
-                on_llm_summary_start()
             summary = self._generate_summary(
                 old_msgs,
                 max_chars,

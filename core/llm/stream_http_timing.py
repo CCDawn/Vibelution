@@ -96,6 +96,7 @@ class StreamHttpTimings:
     headers_emitted: bool = False
     summary_emitted: bool = False
     on_http_headers: Callable[["StreamHttpTimings"], None] | None = None
+    on_request_body_sent: Callable[[], None] | None = None
 
     def elapsed_ms(self) -> int:
         return _elapsed_ms(self.started_at)
@@ -135,6 +136,14 @@ class StreamHttpTimings:
             return
         if event_name.endswith("send_request_body.complete"):
             self.request_body_sent_ms = now
+            # A redirect or retry may emit this milestone again. Optional
+            # local work must never change the outcome of a provider request.
+            callback, self.on_request_body_sent = self.on_request_body_sent, None
+            if callback is not None:
+                try:
+                    callback()
+                except Exception:
+                    pass
             return
         if event_name.endswith("receive_response_headers.complete"):
             self.header_receive_count += 1
@@ -301,11 +310,13 @@ def _attach_async_trace(request: Any, timings: StreamHttpTimings) -> None:
 def capture_stream_http_timings(
     *,
     on_http_headers: Callable[[StreamHttpTimings], None] | None = None,
+    on_request_body_sent: Callable[[], None] | None = None,
     origin_host: str = "",
 ) -> Iterator[StreamHttpTimings]:
     install_httpx_stream_timing_hooks()
     timings = StreamHttpTimings(
         on_http_headers=on_http_headers,
+        on_request_body_sent=on_request_body_sent,
         expected_origin_host=_normalize_host(origin_host),
     )
     token = _STREAM_HTTP_TIMINGS.set(timings)

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -714,31 +715,33 @@ def compress_turn_messages(
         if retained_summary_cap > comp_config.summary_max_chars:
             retention_budget["max_retained_summary_chars"] = retained_summary_cap
     pending_projection = None
+    summary_scope = nullcontext()
     if (
         use_llm and resolved_trigger_source == "auto" and mode_text == AgentMode.CHAT
         and project_root and session_id and len(messages_for_compression) >= 128
-        and type(token_compressor) is EnhancedTokenCompressor
+        and isinstance(token_compressor, EnhancedTokenCompressor) and token_compressor.compression_llm
     ):
+        from core.llm.stream_http_timing import capture_stream_http_timings
+
         def start_projection() -> None:
             nonlocal pending_projection
-            try:
-                pending_projection = _start_checkpoint_projection(Path(project_root), session_id)
-            except Exception:
-                # A speculative read must never affect the summary or breaker.
-                pending_projection = None
+            pending_projection = _start_checkpoint_projection(Path(project_root), session_id)
 
-        retention_budget["on_llm_summary_start"] = start_projection
+        # Earlier work competes with prompt construction for the GIL. A
+        # transport without this milestone simply keeps the serial path.
+        summary_scope = capture_stream_http_timings(on_request_body_sent=start_projection)
 
-    compression_output = token_compressor.compress(
-        messages_for_compression,
-        max_chars=comp_config.summary_max_chars,
-        reason=combined_reason,
-        keep_count=keep_ai_messages,
-        preserve_errors=comp_config.preserve_errors,
-        use_llm_summary=use_llm,
-        llm_summary_reporter=summary_reporter,
-        **retention_budget,
-    )
+    with summary_scope:
+        compression_output = token_compressor.compress(
+            messages_for_compression,
+            max_chars=comp_config.summary_max_chars,
+            reason=combined_reason,
+            keep_count=keep_ai_messages,
+            preserve_errors=comp_config.preserve_errors,
+            use_llm_summary=use_llm,
+            llm_summary_reporter=summary_reporter,
+            **retention_budget,
+        )
     compressed, summary = compression_output[0], compression_output[1]
     # The exact set of messages the summary folded (None for compressors that
     # predate the field): the ledger checkpoint needs it to cover only the
