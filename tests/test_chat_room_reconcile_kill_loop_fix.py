@@ -315,7 +315,8 @@ def test_chat_room_store_load_distinguishes_missing_from_unreadable(tmp_path, mo
     monkeypatch.setattr(chat_room_store, "READ_RETRY_TIMEOUT_SECONDS", 0.05)
     store = chat_room_store.ChatRoomStore(root=tmp_path)
 
-    # A missing file keeps the empty-state contract.
+    # Both calls create a fresh default state, including its timestamp.
+    monkeypatch.setattr(chat_room_store, "utc_now_iso", lambda: "2026-01-01T00:00:00+00:00")
     missing_store = chat_room_store.ChatRoomStore(root=tmp_path / "missing-root")
     assert missing_store.load() == chat_room_store.default_state()
 

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import os
 import sys
 import threading
 import time
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable
 
@@ -728,6 +729,29 @@ async def _preload_chat_imports(
     return {**transport, **agent}
 
 
+@contextmanager
+def _chat_import_budget():
+    """Limit Python pauses during local imports in the standalone workbench."""
+    previous = gc.get_threshold()
+    # The standalone CPython 3.12 worker sets (4096, 10, 10). Other hosts
+    # and explicit overrides keep their own policy. A full heap scan in
+    # the first submit window otherwise stalls all threads for 130–250 ms.
+    if (
+        sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12)
+        or not gc.isenabled() or previous != (4096, 10, 10)
+    ):
+        yield
+        return
+
+    batched = (16_384, *previous[1:])
+    gc.set_threshold(*batched)
+    try:
+        yield
+    finally:
+        if gc.get_threshold() == batched:
+            gc.set_threshold(*previous)
+
+
 async def _run_llm_warmup_after_routes_ready(
     app: FastAPI | None, *, startup_jobs: StartupJobGroup | None = None,
     local_imports: asyncio.Task[Any] | None = None,
@@ -749,17 +773,27 @@ async def _run_llm_warmup_after_routes_ready(
         )
         if imports is None:
             return None
-        # Leave the prewarm lane free for static tools and let immediate
-        # submits get ahead of the CPU-heavy import. Foreground calls never
-        # wait on this timer and can still load the SDK on demand.
-        await asyncio.sleep(min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds()))
+        # Use the existing idle grace, ending early on a durable acknowledgement.
+        # A message accepted during local imports also wakes this wait.
+        # Foreground calls still load on demand, independently of this gate.
+        grace = min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds())
+        accepted = getattr(getattr(app, "state", None), "web_chat_accepted_event", None)
+        if accepted is None:
+            await asyncio.sleep(grace)
+        elif grace > 0:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(accepted.wait(), timeout=grace)
         if startup_jobs is None:
             sdk = await asyncio.to_thread(preload_primary_provider_sdk)
         else:
             sdk = await startup_jobs.run_prewarm("primary-sdk-import", preload_primary_provider_sdk)
         return {**imports, **sdk}
 
-    gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload_sdk())
+    # Feature routes import a second large module graph. Restoring the
+    # normal threshold after the SDK alone moved a full scan into the next
+    # submit. Cover both startup jobs, restoring before any provider probe.
+    with _chat_import_budget():
+        gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload_sdk())
     timings = {**gate, "imports": imports}
     if startup_jobs is None:
         return await asyncio.to_thread(_llm_startup_warmup_worker, timings)
@@ -870,6 +904,7 @@ async def web_workbench_lifespan(app: FastAPI | None):
         app.state.web_startup_routes_ready_event = asyncio.Event()
         app.state.web_bootstrap_routes_ready_event = asyncio.Event()
         app.state.web_feature_routes_requested_event = asyncio.Event()
+        app.state.web_chat_accepted_event = asyncio.Event()
         # Route import/mount is the cold-start bulk cost — do not await before yield so
         # /api/health can pass and Launcher can open the window early.
         startup_routes_task = startup_jobs.start_async(

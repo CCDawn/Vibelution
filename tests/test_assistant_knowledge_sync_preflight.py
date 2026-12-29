@@ -37,5 +37,12 @@ def test_invalid_source_config_does_not_fence_an_unstarted_sync(tmp_path):
     assert read_drained_job_result(target, operation) is None and not snapshot.exists()
     source.write_text(TEST_MODEL_CONFIG, encoding='utf-8')
     good = subprocess.run(command, env=env, cwd=cli.ROOT, capture_output=True, text=True, encoding='utf-8', timeout=30)
-    assert good.returncode == 0 and json.loads(good.stdout)['state'] == 'ready'
-    assert read_drained_job_result(target, operation) is None and snapshot.is_file()
+    # Preflight needs Windows directory and lock-file pinning even for
+    # valid input. A refused preflight must leave no snapshot or job fence.
+    if os.name == 'nt':
+        assert good.returncode == 0 and json.loads(good.stdout)['state'] == 'ready'
+        assert snapshot.is_file()
+    else:
+        assert good.returncode == 1 and json.loads(good.stdout)['state'] == 'unavailable'
+        assert not snapshot.exists()
+    assert read_drained_job_result(target, operation) is None

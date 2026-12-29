@@ -1599,6 +1599,37 @@ def test_first_message_submit_event_is_idempotent_and_schema_stable(monkeypatch)
     ) == 1
 
 
+def test_only_an_accepted_message_wakes_sdk_after_a_failed_first_attempt(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from core.web import startup_readiness
+    from core.web.middleware.wait_for_routes import WaitForWebRoutesMiddleware
+
+    app = FastAPI()
+    monkeypatch.setattr(startup_readiness, "_spawn_background", lambda *args: None)
+    startup_readiness.begin_startup(app)
+    app.state.web_routes_registered = True
+    app.state.web_startup_routes_registered = True
+    accepted = app.state.web_chat_accepted_event = asyncio.Event()
+
+    @app.post("/api/sessions/{session_id}/messages", status_code=202)
+    def submit(session_id: str, content: str):
+        return {"accepted": True}
+
+    @app.post("/api/sessions/{session_id}/stop", status_code=202)
+    def stop(session_id: str):
+        return {"accepted": True}
+
+    app.add_middleware(WaitForWebRoutesMiddleware, timeout_seconds=0.5)
+    with TestClient(app) as client:
+        assert client.post("/api/sessions/chat/stop").status_code == 202
+        assert not accepted.is_set()
+        assert client.post("/api/sessions/chat/messages").status_code == 422
+        assert not accepted.is_set()
+        assert client.post("/api/sessions/chat/messages?content=hello").status_code == 202
+        assert accepted.is_set()
+
+
 def test_first_message_event_records_denied_admission_without_second_event(monkeypatch):
     from fastapi.testclient import TestClient
 

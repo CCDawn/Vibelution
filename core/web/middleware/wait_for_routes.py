@@ -35,9 +35,8 @@ class WaitForWebRoutesMiddleware(BaseHTTPMiddleware):
         app = request.app
         if bool(getattr(app.state, "web_shell_ready", False)) and path != "/api" and not path.startswith("/api/"):
             return await call_next(request)
-        observe_first_message = False
-        if startup_readiness.is_first_message_submit_path(path, method=request.method):
-            observe_first_message = startup_readiness.begin_first_message(app)
+        is_submit = startup_readiness.is_first_message_submit_path(path, method=request.method)
+        observe_first_message = is_submit and startup_readiness.begin_first_message(app)
         admission_started = time.perf_counter()
         ready = await wait_for_web_routes(
             app, timeout_seconds=self._timeout_seconds,
@@ -64,6 +63,12 @@ class WaitForWebRoutesMiddleware(BaseHTTPMiddleware):
             if observe_first_message:
                 startup_readiness.finish_first_message(app, status_code=None, accepted=False)
             raise
+        # First-attempt telemetry also observes rejected requests. Only an
+        # accepted turn should wake the optional local SDK import.
+        if is_submit and response.status_code == 202:
+            accepted = getattr(app.state, "web_chat_accepted_event", None)
+            if accepted is not None:
+                accepted.set()
         if observe_first_message:
             status_code = int(getattr(response, "status_code", 0) or 0)
             startup_readiness.finish_first_message(

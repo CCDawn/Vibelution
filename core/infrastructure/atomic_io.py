@@ -73,10 +73,14 @@ def atomic_write_text(
                 if strict_replace:
                     raise
                 _retry_in_place_write(target, text, timeout_seconds=fallback_timeout_seconds)
+            else:
+                # A successful replace consumed the temporary name. Probing
+                # it again also risks unlinking a subsequent creator's file.
+                temp_path = None
             if ensure_fsync:
                 _fsync_parent_dir(target.parent)
         finally:
-            if temp_path.exists():
+            if temp_path is not None:
                 try:
                     temp_path.unlink()
                 except OSError:

@@ -43,3 +43,30 @@ def test_atomic_write_json_serializes_payload(tmp_path):
     atomic_io.atomic_write_json(target, {"name": "unified write", "items": [1, 2]})
 
     assert json.loads(target.read_text(encoding="utf-8")) == {"name": "unified write", "items": [1, 2]}
+
+
+def test_successful_replace_does_not_remove_a_reused_temp_name(tmp_path, monkeypatch):
+    target = tmp_path / "state.json"
+    replace = atomic_io.os.replace
+    reused = []
+
+    def consume_and_reuse(source, dest):
+        replace(source, dest)
+        source.write_text("another writer", encoding="utf-8")
+        reused.append(source)
+
+    monkeypatch.setattr(atomic_io.os, "replace", consume_and_reuse)
+    atomic_io.atomic_write_text(target, "published")
+    assert target.read_text() == "published"
+    assert reused[0].read_text() == "another writer"
+
+
+def test_failed_replace_still_cleans_temporary_file(tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("blocked")
+
+    monkeypatch.setattr(atomic_io, "_replace_with_retry", fail)
+    target = tmp_path / "state.json"
+    atomic_io.atomic_write_text(target, "fallback")
+    assert target.read_text() == "fallback"
+    assert not list(tmp_path.glob(".state.json.*.tmp"))
