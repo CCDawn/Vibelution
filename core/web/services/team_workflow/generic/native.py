@@ -86,6 +86,14 @@ def submit(attempt: dict, prompt: str) -> str:
     return _submit(attempt, prompt)
 
 
+def _research_metadata(attempt):
+    # Only pinned, text-only research turns opt in. This is part of the
+    # admission fingerprint, including recovery from a lost acknowledgement.
+    if attempt.get("compactResearch") is True:
+        return {"kind": "research_decision_v1"}
+    return None
+
+
 def _submit(attempt: dict, prompt: str, *, read_only: bool = False) -> str:
     from core.web.services.session_service import submit_session_message
 
@@ -93,7 +101,7 @@ def _submit(attempt: dict, prompt: str, *, read_only: bool = False) -> str:
     result = submit_session_message(
         attempt["sessionId"], prompt, client_submission_id=attempt["key"],
         message_source="generic_team_workflow", lightweight_response=True,
-        include_started_turn_id=True,
+        include_started_turn_id=True, message_metadata=_research_metadata(attempt),
     )
     turn_id = str(result.get("turnId") or result.get("startedTurnId") or "")
     if not turn_id:
@@ -127,6 +135,11 @@ def submit_pinned(attempt: dict, prompt: str, expected_hash: str) -> str:
         if (not live or digest(live) != expected_hash or not current or not compiled
                 or digest(current) != expected_hash or digest(compiled) != expected_hash):
             raise WorkflowError("Agent执行配置与原团队计划不一致；已保留原任务，停止派发。")
+        if _research_metadata(attempt) and (
+            live["toolPolicy"].get("allowedTools") != []
+            or live["delegationPolicy"].get("allowSubagents")
+        ):
+            raise WorkflowError("精简科研决策仅限无工具、无派生的成员。")
         return _submit(attempt, prompt, read_only=True)
 
 
@@ -146,7 +159,7 @@ def _accepted_pinned_turn(attempt: dict, prompt: str) -> str:
         raise WorkflowError("原生派发记录身份不匹配，停止派发。")
     options = {"content": prompt, "attachment_ids": None, "references": None,
                "mental_model_enabled": None, "runtime_status_enabled": None, "turn_mode": "",
-               "write_intent": None, "message_metadata": None, "message_source": "generic_team_workflow",
+               "write_intent": None, "message_metadata": _research_metadata(attempt), "message_source": "generic_team_workflow",
                "turn_status_tail": None, "model_selection": None}
     fingerprint = admission._session_submission_fingerprint(**options)
     for event in events:

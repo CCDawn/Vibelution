@@ -57,7 +57,9 @@ def start(team_id: str, mission: Mission, plan_hash: str, request_id: str):
         view = RunView(
             runId=run_id,
             engine="formal" if plan.version == 2 else "legacy",
-            workflowRunId=formal.workflow_id(plan, run_id, 1) if plan.version == 2 else "",
+            workflowRunId=formal.workflow_id(plan, run_id, 1)
+            if plan.version == 2
+            else "",
             plan=plan,
             status="running",
             stage="plan",
@@ -69,7 +71,16 @@ def start(team_id: str, mission: Mission, plan_hash: str, request_id: str):
             fresh = formation.plan(store.team(team_id), mission)
             if fresh.members != plan.members or fresh.pool != plan.pool:
                 raise store.Conflict("团队分工已变化。")
-            checkpoints.append(Checkpoint(view=view, pins=pins), new=True)
+            recall = None
+            if plan.version == 2:
+                recall = rounds.summaries(
+                    previous
+                    for previous in reversed(checkpoints.recent(team_id))
+                    if previous.status == "completed" and previous.plan == plan
+                )
+            checkpoints.append(
+                Checkpoint(view=view, pins=pins, recall=recall), new=True
+            )
     runtime.wake()
     return view
 

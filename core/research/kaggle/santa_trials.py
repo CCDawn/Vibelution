@@ -60,30 +60,26 @@ def profile(puzzles, reference):
 
 
 def signature(plan):
-    return sorted(plan["radices"]), plan["order"] == "desc", plan["reuse"]
+    method = (plan.get("strategy", "radix"), plan["order"] == "desc", plan["reuse"])
+    return method, tuple(sorted(plan["radices"]))
 
 
 def directions(history):
-    """Give authors complementary aims, including marginal wins after merging."""
-    tried = {v for row in history for p in row["plans"].values() for v in p["radices"]}
-    untried = sorted(set(range(2, 33)) - tried)
-    gains = [
-        (row["unique"][key], row["plans"][key])
-        for row in history
-        for key in row["unique"]
-    ]
-    best = max(gains, key=lambda pair: pair[0]) if gains else None
-    method = "优先尝试小基数和低成本常量，关注长目标的平均指令数。"
-    if best and best[0]:
-        method = f"沿独立节省 {best[0]} 步的方案 {best[1]} 改变一项参数。"
-    if history and history[-1]["improved"] == 0:
-        method = "上轮组合停滞，改换目标顺序和中间值复用策略。"
+    """Blind briefs share measurements but no other author's live proposal."""
+    from core.research.autonomy import experience
+
+    methods = ["splice", "scale", "radix"]
+    if history and history[-1]["plan"].get("strategy") == "scale":
+        methods = ["scale", "splice", "radix"]
     return {
-        "method": method,
-        "engineer": (
-            "探索不同的基数集合和已存中间值，优先补足另一条路线未改善的题。"
-            f"未测试的基数有 {untried}。"
-        ),
+        role: f"优先 {experience.alternatives(methods, i)[0]}。"
+        + (
+            "检验局部替换或共享因子是否节省指令。"
+            if i == 0
+            else "寻找另一机制能独有改进的题。"
+        )
+        + "历史 gain 为相对此前对照节省的步数，unique 为独有节省。避开历史等价方案及其基数子集或超集。"
+        for i, role in enumerate(("method", "engineer"))
     }
 
 

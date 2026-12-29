@@ -2,10 +2,32 @@
 
 import json
 
-from core.research.autonomy import benchmarks
+from core.research.autonomy import benchmarks, experience
 
 from ..generic import store
 from . import advice, formation, ledger
+
+
+def summaries(views):
+    rows = []
+    for view in views:
+        for trial in view.trials:
+            metric = trial.evidence.metrics[0]
+            if (
+                metric.value is None
+                or metric.baseline is None
+                or metric.direction == "observe"
+            ):
+                continue
+            delta = metric.value - metric.baseline
+            rows.append(
+                {
+                    "candidate": trial.candidate,
+                    "source": trial.evidence.digest,
+                    "gain": delta if metric.direction == "maximize" else -delta,
+                }
+            )
+    return experience.window(rows)
 
 
 def _available(view):
@@ -32,7 +54,12 @@ def _ask(state, role, question, *, agent=None, **facts):
         "只返回一个 JSON 对象。reason 用中文简述，限120字，禁止输出推理过程。"
         + question
         + "\n"
-        + json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        + json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":") if state.recall is not None else None,
+        )
     )
     return advice.request(
         state, f"{number}:{view.stage}:{role}", agent.agentId, prompt, agent.agentId
@@ -53,6 +80,11 @@ def _measurements(trials):
 def _propose(state, current):
     view = state.view
     available = _available(view)
+    history = [r.reason for r in view.rounds[:-1]]
+    if state.recall is not None:
+        history = experience.window([*state.recall, *summaries([view])])
+        seen = {row["candidate"] for row in history}
+        available.sort(key=lambda c: c in seen)
     proposals = list(current.proposals)
     focus = ("利用已有证据争取指标提升", "以不同机制检验反例和边界")
     if view.engine == "formal":
@@ -64,20 +96,25 @@ def _propose(state, current):
     for i, proposer in enumerate(proposals):
         if proposer.candidate or proposer.error:
             continue
+        choices = (
+            experience.alternatives(available, i)
+            if state.recall is not None
+            else available
+        )
         try:
             reply = _ask(
                 state,
                 f"proposal-{i}",
                 '独立选择 available 中一个候选，提出可被实测推翻的预测。格式 {"candidate":"名称","reason":"预测"}',
                 agent=proposer,
-                available=available,
+                available=choices,
                 focus=focus[i],
                 observations=_measurements(view.trials),
-                history=[r.reason for r in view.rounds[:-1]],
+                history=history,
             )
             if reply is None:
                 continue
-            if reply.get("candidate") not in available:
+            if reply.get("candidate") not in choices:
                 raise ValueError("invalid candidate")
             proposals[i] = proposer.model_copy(
                 update={"candidate": reply["candidate"], "reason": reply["reason"]}

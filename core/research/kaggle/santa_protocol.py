@@ -28,7 +28,7 @@ _INSTRUCTIONS = {
     "engineer": "独立选择配方，关注跨目标复用和顺序对总指令数的影响。",
     "critic": "比较 A、B，challenge 指出更可能失败的一份，并说明可检验的反例。",
     "reviewer": "在复算之前独立决定准入。合法且互补的方案可以并行实测，不能因还没有分数而否决。verdict 填 A、B、both 或 none，简述依据。",
-    "lead": "根据独立复算的实测结果与质疑，决定是否继续。choice 填 continue 或 stop。",
+    "lead": "根据实测独有收益、剩余轮数与质疑判断是否还有新方向，能进一步缩短时继续，停滞且缺乏新证据时停止。choice 填 continue 或 stop。",
 }
 _RULES = (
     "Santa 2026 离线计算器。48 个寄存器，使用 +、-、*、精确整除；每次结果必须为"
@@ -39,6 +39,10 @@ _RULES = (
 _RECIPE = (
     '仅填写 radices（2–32 间 1–6 个不重复整数）、order（"asc"、"desc" 或 "given"，'
     "分别为升序、降序或给定顺序）、reuse（布尔值，是否跨目标复用中间结果）和 note。"
+    "另填 strategy 选择搜索方法。splice 对原程序做依赖剪枝和一两步等价替换，"
+    "radices 优先指定末步常数，reuse 允许使用其他目标的独立中间值；"
+    "scale 先构造目标公因数，再共享倍数；radix 按基数从头求解。"
+    "同样的升序和 given 等价。"
 )
 
 
@@ -67,7 +71,7 @@ def prompt(role: str, context: dict) -> str:
         shape = f"仅填写 {field} 和 note。"
     return (
         f"{_RULES}\n{_INSTRUCTIONS[role]}{shape}"
-        f"note 用中文单行写明理由，不超过 {_MAX_NOTE} 字。\n输入数据\n{data}"
+        f"note 用中文单行写明理由，优先 40 字内，不超过 {_MAX_NOTE} 字。\n输入数据\n{data}"
     )
 
 
@@ -87,7 +91,12 @@ def parse(role: str, text: str) -> dict:
     if not isinstance(answer, dict):
         raise ValueError("Santa 回答必须是对象")  # noqa: TRY004 - protocol error
     if role in _PROPOSERS:
-        if answer.keys() != {"radices", "order", "reuse", "note"}:
+        if answer.keys() - {"strategy"} != {
+            "radices",
+            "order",
+            "reuse",
+            "note",
+        } or answer.get("strategy", "radix") not in ("splice", "scale", "radix"):
             raise ValueError("Santa 配方字段无效")
         radices = answer["radices"]
         if (

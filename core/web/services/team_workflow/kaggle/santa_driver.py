@@ -7,10 +7,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 
 from core.infrastructure.canonical_json import sha256_hex
+from core.research.autonomy import experience
 from core.research.kaggle import santa, santa_trials, santa_worker
 from core.research.kaggle.channels import digest
 
-from . import santa_native
+from . import santa_native, santa_recall
 from .santa_research import Round
 
 _AUTHORS = {"A": "method", "B": "engineer"}
@@ -98,7 +99,7 @@ def _ask(run, contexts):
 
 
 def _propose(run, common):
-    history = run.record["history"]
+    history = common["history"]
     directions = santa_trials.directions(history)
     contexts = {
         role: {**common, "direction": direction}
@@ -106,20 +107,28 @@ def _propose(run, common):
     }
     answers = _ask(run, contexts)
     plans = {}
-    known = [santa_trials.signature(p) for r in history for p in r["plans"].values()]
+    known = [row["plan"] for row in run.record["recall"]]
+    known.extend(p for row in run.record["history"] for p in row["plans"].values())
+
+    def repeated(proposal):
+        shape = santa_trials.signature(proposal)
+        return any(
+            experience.redundant(shape, santa_trials.signature(p)) for p in known
+        )
+
     for key, role in _AUTHORS.items():
         proposal = answers[role]
-        if santa_trials.signature(proposal) in known:
+        if repeated(proposal):
             request = {
                 **contexts[role],
-                "repair": f"此实验已重复。请换一组不同的基数；避免 {known}。",
+                "repair": "与已有方案等价或基数高度重合。切换搜索方法、顺序或复用策略，勿只增减个别基数。",
             }
             proposal = _ask(run, {role: request})[role]
-        if santa_trials.signature(proposal) in known:
+        if repeated(proposal):
             run.view.reason = "重复方案，已阻止重复计算"
             raise ValueError
         plans[key] = proposal
-        known.append(santa_trials.signature(proposal))
+        known.append(proposal)
     return plans
 
 
@@ -168,7 +177,7 @@ def _evaluate(run, puzzles, current, plans, verdict):
     run.record["timing"].append(clocks)
     view.best = stats["best"]
     labels = [
-        f"{key} · {','.join(map(str, plan['radices']))} · {plan['order']} · "
+        f"{key} · {plan.get('strategy', 'radix')} · {','.join(map(str, plan['radices']))} · {plan['order']} · "
         + ("复用" if plan["reuse"] else "独立")
         + (" · 未准入" if key not in candidates else "")
         for key, plan in plans.items()
@@ -180,6 +189,10 @@ def _evaluate(run, puzzles, current, plans, verdict):
 def execute(run, puzzles, initial):
     view = run.view
     reference = santa.evaluate(puzzles, initial)
+    previous = santa_recall.recall(run, puzzles, initial, reference.score)
+    if previous is not initial:
+        initial = previous
+        reference = santa.evaluate(puzzles, initial)
     profile = santa_trials.profile(puzzles, reference)
     profile["source"] = view.source
     run.record.update(artifacts={}, profile=profile, timing=[])
@@ -196,8 +209,12 @@ def execute(run, puzzles, initial):
             agent.status = "waiting"
             agent.note = ""
         common = {
-            "history": list(run.record["history"]),
-            "profile": {**profile, "steps": view.best},
+            "history": santa_recall.brief(run),
+            "profile": {
+                **profile,
+                "steps": view.best,
+                "remaining": view.roundLimit - n,
+            },
         }
         plans = _propose(run, common)
         view.phase = "review"

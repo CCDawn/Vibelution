@@ -91,6 +91,13 @@ _CONTINUATION_TOOL_FAILURE_STATUSES = frozenset(
 )
 
 
+def _is_research_decision(context: dict[str, Any]) -> bool:
+    return (
+        context.get("user_message_source") == "generic_team_workflow"
+        and (context.get("message_metadata") or {}).get("kind") == "research_decision_v1"
+    )
+
+
 def _is_supervised_judge_execution(
     context: dict[str, Any],
     supervised_role: str,
@@ -1679,8 +1686,10 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
             "operator_planning_task",
             "operator_decision_task",
         }
+        research_decision = _is_research_decision(context)
         effective_disable_tools = (
-            lightweight_chat_payload
+            research_decision
+            or lightweight_chat_payload
             or supervised_judge_execution
             or operator_control_turn
         )
@@ -1697,7 +1706,7 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
                 include_prompt_template_context=accepted_prompt_config is None and not bool(agent_prompt_snapshot_block),
                 interrupt_checker=interrupt_checker,
             )
-            if agent_id
+            if agent_id and not research_decision
             else None
         )
         prepare_timings["agentContextBuildMs"] = s._elapsed_ms(stage_started_at)
@@ -2018,6 +2027,7 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
             "lightweightChatPayloadReason": lightweight_chat_payload_reason,
             "disableTools": effective_disable_tools,
             "supervisedJudgeExecution": supervised_judge_execution,
+            "compactResearchDecision": research_decision,
             "internalAutoContinueAllowed": allow_internal_auto_continue,
             "internalAutoContinueMaxTurns": internal_auto_continue_max_turns,
             "sourceCollectionStageTaskAutoContinue": bool(source_collection_stage_task_auto_continue),
@@ -2205,6 +2215,9 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
                 )
                 if callable(judge_execution_configurer):
                     judge_execution_configurer(supervised_judge_execution)
+                configure_research = getattr(runtime_agent, "set_research_decision_profile", None)
+                if callable(configure_research):
+                    configure_research(research_decision)
                 agent_create_ms = s._elapsed_ms(stage_started_at)
                 # agentCreateMs 透出到 journal prepareTimings（此前只在 agent_created
                 # 事件里），与 postPrepareEvents/chatStateRead/contextManagers 同一

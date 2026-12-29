@@ -161,3 +161,17 @@ def test_invalid_sample_rejected_before_search():
     puzzles, sample = _dataset(([1], [2], 2, []))
     with pytest.raises(ValueError, match="targets not covered"):
         solve(puzzles, sample, _PLAN)
+
+
+@pytest.mark.parametrize("strategy", ["scale", "splice"])
+def test_opt_in_rewrites_replay_and_keep_ties(strategy):
+    puzzles, sample = _dataset(
+        ([1, 3], [6, 9, 15], 100, None),
+        ([2, 4], [8], 8, [["+", 1, 1, 1]]),
+        ([1], [12, 13], 13, None),
+    )
+    result = solve(puzzles, sample, dict(_PLAN, strategy=strategy))
+    before, after = evaluate(puzzles, sample), evaluate(puzzles, result)
+    assert after.score < before.score
+    assert all(a <= b for a, b in zip(after.lengths, before.lengths, strict=True))
+    assert _cells(result)["scored_0002"] == _cells(sample)["scored_0002"]

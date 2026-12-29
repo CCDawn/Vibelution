@@ -138,6 +138,7 @@ def request(
             "sessionId": "",
             "turnId": "",
             "promptHash": sha256_hex(prompt),
+            "compactResearch": state.recall is not None,
             "since": time.time(),
         },
     )

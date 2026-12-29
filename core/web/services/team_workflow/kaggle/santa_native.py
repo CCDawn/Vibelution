@@ -119,7 +119,9 @@ def ask(
         return _finish(attempt, "santa_invalid_call_identity", usage_known=True)
 
     key = "gw-" + sha256_hex(["santa", team_id, run_id, role, round_no, call_no])[:48]
-    attempt.update(key=key, taskId=key, evidenceId=key, mode="santa")
+    attempt.update(
+        key=key, taskId=key, evidenceId=key, mode="santa", compactResearch=True
+    )
     binding = bindings.get(role) if isinstance(bindings, dict) else None
     if not isinstance(binding, dict) or any(
         not isinstance(binding.get(field), str) or not binding[field]

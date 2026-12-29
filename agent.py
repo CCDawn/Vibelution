@@ -3081,7 +3081,13 @@ class AgentRuntime:
             excluded.append("SESSION_FILE_REFERENCES")
         if bool(getattr(self, "_core_prompt_snapshot_seeded_by_host", False)):
             excluded.extend(CORE_PROMPT_NAMES)
-        if bool(getattr(self, "_supervised_judge_execution_profile", False)):
+        research = bool(getattr(self, "_research_decision_profile", False))
+        if research:
+            # Keep pinned role and core rules. Drop workstation context that
+            # cannot be used by a decision-only, tool-free turn.
+            excluded.extend(["USER_PROFILE", "SESSION_FILE_REFERENCES", "GIT_MEMORY",
+                             "RUNTIME_LOG_INDEX", "TASK_CHECKLIST", "READING_RULES", "SPEC_DIGEST"])
+        if research or bool(getattr(self, "_supervised_judge_execution_profile", False)):
             excluded.extend(
                 [
                     "CODEBASE_MAP",
@@ -3095,6 +3101,9 @@ class AgentRuntime:
                 ]
             )
         return list(dict.fromkeys(excluded))
+
+    def set_research_decision_profile(self, enabled: bool = False) -> None:
+        self._research_decision_profile = bool(enabled)
 
     def set_supervised_judge_execution_profile(self, enabled: bool = False) -> None:
         """Configure one cached runtime Agent for a Judge-only session turn."""

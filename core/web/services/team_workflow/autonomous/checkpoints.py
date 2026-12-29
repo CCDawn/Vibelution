@@ -36,6 +36,8 @@ class Checkpoint(BaseModel):
     options: list[str] = Field(default_factory=list)
     pins: dict[str, str] = Field(default_factory=dict)
     turns: dict[str, dict] = Field(default_factory=dict)
+    # None preserves the exact pre-upgrade prompts of in-flight requests.
+    recall: list[dict] | None = Field(default=None, max_length=6)
     proposal: str = ""
     stageRevisions: dict[str, int] = Field(default_factory=dict)
 

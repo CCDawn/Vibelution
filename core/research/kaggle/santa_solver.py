@@ -213,6 +213,11 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
             "expected 1..6 distinct radices in 2..32, a target order, and boolean reuse"
         )
 
+    from . import santa_rewrite
+
+    strategy = plan.get("strategy", "radix")
+    if strategy not in ("radix", "splice", "scale"):
+        raise ValueError("unknown search strategy")
     bases = tuple(radices)
     parsed = santa._puzzles(puzzles, practice=False)
     baseline = {
@@ -227,7 +232,12 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
     for puzzle_id in santa._SCORED_IDS:
         puzzle = parsed[puzzle_id]
         cell, length = baseline[puzzle_id]
-        candidate = _candidate(puzzle, bases, order, reuse, length)
+        if strategy == "splice":
+            candidate = santa_rewrite.splice(puzzle, cell, bases, order, reuse)
+        elif strategy == "scale":
+            candidate = santa_rewrite.scale(puzzle, bases, order, reuse, length)
+        else:
+            candidate = _candidate(puzzle, bases, order, reuse, length)
         if candidate is not None:
             try:
                 if santa._replay(puzzle_id, puzzle, candidate) < length:
