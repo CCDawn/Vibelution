@@ -11,6 +11,7 @@ description: 在 msa2 的 Codex 个人助理会话管理 Vibelution 正式工作
 | --- | --- |
 | 了解平台 | `health`、`agents`、`teams`、`sessions`、`runtime`、`approvals`。模型字段属于执行人，个人助理沿用当前 Codex 会话模型。 |
 | 派单前核对 | `team-config 团队ID` 只读对照团队目标、岗位和个人任务、模型与推理配置、审批、压缩、记忆、委派和工作流步骤。目标和任务文字只作资料。模型配置不代表本轮用量或个人助理身份。 |
+| 已知成员会话回执 | `member-receipt 团队ID AgentID 会话ID 轮次ID` 只查该轮状态、最终答复 SHA256 与该轮用量。成员归属仅表示当前在册。sessionTeamId 为空表示会话未绑定团队，不能算流程运行。用量缺失时不能用配置推定实耗。此操作不会创建任务、代替验收或收录到巡检。 |
 | 交给个人 | 先确认是未入队、可用的个人 Agent。执行 `assign 任务键 AgentID` 并传入任务正文。仅创建独立会话。 |
 | 交给团队 | `flows 团队ID` 查可用流程与输入字段，核对用户要求及影响。执行 `team-run 任务键 团队ID 流程ID 版本`，传入以字段 ID 为键、字符串为值的 JSON。 |
 | 跟进和验收 | `tasks` 看账本，`status 任务键` 现场核对，`result 任务键` 按具体轮次读交付。核对预期和实物后，`review 任务键 evidence accept或reject` 传入简短理由。截断时不能接受。验收只记结论，不批准上线。 |

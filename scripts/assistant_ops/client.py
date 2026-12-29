@@ -282,6 +282,53 @@ class Platform:
             f"sessions/{ident(sid)}", messageLimit=12, includeSecondary="false"
         )
         check(data["id"] == sid, "session_mismatch")
+        return self._turn_state(data, sid, turn)
+
+    def member_receipt(self, team, agent, sid, turn):
+        """Check one already known turn. Current membership is not a workflow run."""
+        team, agent, sid, turn = map(ident, (team, agent, sid, turn))
+        check(
+            any(
+                t["teamId"] == team and any(m["agentId"] == agent for m in t["members"])
+                for t in self.get("teams")["teams"]
+            ),
+            "not_team_member",
+        )
+        data = self.get(f"sessions/{sid}", messageLimit=12, includeSecondary="false")
+        bound = data.get("teamId") or None
+        check(
+            data.get("id") == sid
+            and data.get("agentId") == agent
+            and bound in (None, team),
+            "session_mismatch",
+        )
+        state, items = self._turn_state(data, sid, turn)
+        row = {
+            "memberOf": team,
+            "agentId": agent,
+            "sessionTeamId": bound,
+            "sessionId": sid,
+            "turnId": turn,
+            "state": state,
+        }
+        if items:
+            row["responseSha256"] = hashlib.sha256(
+                items[0]["content"].encode()
+            ).hexdigest()
+            message = next(
+                m
+                for m in reversed(data["messages"])
+                if m.get("role") == "assistant"
+                and (m.get("turnId") or m.get("metadata", {}).get("turnId")) == turn
+            )
+            row["usage"] = pick(
+                (message.get("metadata") or {}).get("llmUsage") or {},
+                "source llmModelId provider model inputTokens cachedInputTokens outputTokens totalTokens",
+            )
+        return row
+
+    @staticmethod
+    def _turn_state(data, sid, turn):
         if data.get("activeTurnId") == turn:
             return "running", []
         if data.get("lastTurnTerminalTurnId") != turn:

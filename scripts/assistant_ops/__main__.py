@@ -39,6 +39,7 @@ def arguments():
         "init port root",
         "flows team",
         "team-config team",
+        "member-receipt team agent session turn",
         "assign key agent",
         "team-run key team flow revision",
         "stop key turn",
@@ -115,6 +116,8 @@ def operate(a, store, api):
         return store.put(
             "audit", digest(receipt), dict(receipt, at=now(), action=a.decision)
         )
+    if cmd == "member-receipt":
+        return api.member_receipt(a.team, a.agent, a.session, a.turn)
     if cmd == "team-config":
         return api.team_config(a.team)
     if cmd == "flows":

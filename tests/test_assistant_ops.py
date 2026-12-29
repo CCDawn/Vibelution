@@ -542,3 +542,60 @@ def test_team_config_unknown_team_stops_before_reading_members(remote):
     with pytest.raises(ValueError, match="unknown_team"):
         api.team_config("other")
     assert calls == [("GET", "teams")]
+
+
+def test_member_receipt_requires_same_member_and_turn_and_excludes_text(remote, store):
+    api, routes, calls = remote
+    routes["teams"]["teams"] = [{"teamId": "lab", "members": [{"agentId": "a"}]}]
+    usage = {
+        "source": "provider_usage",
+        "llmModelId": "actual",
+        "totalTokens": 17,
+        "other": "private",
+    }
+    row = routes["sessions/s"] = {
+        "agentId": "a",
+        "id": "s",
+        "terminalReason": "success",
+        "lastTurnTerminalTurnId": "t",
+        "dialogueModelId": "configured",
+        "messages": [
+            {
+                "role": "assistant",
+                "turnId": "t",
+                "content": "abc",
+                "metadata": {"llmUsage": usage},
+            }
+        ],
+    }
+    cmd = Namespace(cmd="member-receipt", team="lab", agent="a", session="s", turn="t")
+    receipt = operate(cmd, store, api)
+    assert receipt["state"] == "completed" and receipt["sessionTeamId"] is None
+    assert receipt["usage"] == {
+        "source": "provider_usage",
+        "llmModelId": "actual",
+        "totalTokens": 17,
+    }
+    assert (
+        receipt["responseSha256"]
+        == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    )
+    assert "private" not in str(receipt) and "content" not in str(receipt)
+    row["teamId"] = "lab"
+    row["messages"][0]["metadata"].clear()
+    assert operate(cmd, store, api)["usage"] == {}
+    row["lastTurnTerminalTurnId"] = "later"
+    changed = operate(cmd, store, api)
+    assert changed["state"] == "unverified" and "responseSha256" not in changed
+    row["activeTurnId"] = "t"
+    assert operate(cmd, store, api)["state"] == "running"
+    row["teamId"] = "other"
+    with pytest.raises(ValueError, match="session_mismatch"):
+        operate(cmd, store, api)
+    row.update(teamId="", agentId="b")
+    with pytest.raises(ValueError, match="session_mismatch"):
+        operate(cmd, store, api)
+    cmd.agent = "b"
+    with pytest.raises(ValueError, match="not_team_member"):
+        operate(cmd, store, api)
+    assert not store.rows("task") and all(method == "GET" for method, _ in calls)
