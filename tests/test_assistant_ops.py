@@ -70,6 +70,201 @@ def test_wrong_instance_stops_before_handshake(remote, tmp_path):
     assert calls == [("GET", "health")]
 
 
+@pytest.fixture
+def workbench(tmp_path, monkeypatch, store):
+    import os
+    import subprocess
+    import sys
+
+    if sys.platform != "linux":
+        pytest.skip("msa2 user service validation requires Linux procfs")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    server = tmp_path / ".local/share/vibelution-server"
+    releases = server / "releases"
+    storage = server / "state/data/workspace"
+    storage.mkdir(parents=True)
+    old = releases / "vibe-012345678"  # May have already been pruned.
+    store.put("meta", "config", {"port": 18642, "root": str(old)})
+    unit = {"ActiveState": "active", "MainPID": str(os.getpid())}
+    health = {
+        "status": "ok",
+        "routesReady": True,
+        "pid": os.getpid(),
+        "storageWorkspaceRoot": str(storage),
+    }
+    calls = []
+    replies = []
+
+    def switch(name, version):
+        path = releases / name
+        path.mkdir(parents=True)
+        (path / "VERSION").write_text(version + "\n")
+        monkeypatch.chdir(path)
+        unit["WorkingDirectory"] = str(path)
+        health.update(workspaceRoot=str(path), runningVersion=version)
+        return path
+
+    def show(args, **kwargs):
+        assert "vibelution-workbench.service" in args and "--user" in args
+        return subprocess.CompletedProcess(
+            args, 0, "\n".join(f"{k}={v}" for k, v in unit.items())
+        )
+
+    def respond(req):
+        route = req.url.path.removeprefix("/api/")
+        calls.append(route)
+        if route == "health" and replies:
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return httpx.Response(200, json=reply)
+        return httpx.Response(
+            200,
+            json={
+                "health": health,
+                "control-token": {
+                    "header": "X-Vibelution-Control-Token",
+                    "controlToken": "test-only",
+                },
+                "sessions/query": {"items": []},
+                "tool-approvals/pending": [],
+                "runtime-tasks": {"ended": {"items": []}, "running": []},
+            }[route],
+        )
+
+    client = httpx.Client
+    monkeypatch.setattr(subprocess, "run", show)
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: client(transport=httpx.MockTransport(respond), **kw),
+    )
+    switch("vibe-123456789", "1.2.3")
+    return switch, unit, health, calls, replies
+
+
+def test_patrol_follows_two_verified_upgrades(workbench, store, monkeypatch):
+    switch, _, health, calls, replies = workbench
+    monkeypatch.setattr("time.sleep", lambda delay: None)
+    replies.extend(
+        [
+            httpx.ConnectError("restarting"),
+            dict(health, routesReady=False),
+            dict(health, pid=health["pid"] + 1),
+        ]
+    )
+    for version in ("1.2.3", "1.2.4"):
+        result = execute(Namespace(cmd="patrol"), store)
+        assert result["version"] == version and not result["errors"]
+        assert store.get("meta", "config")["root"] == health["workspaceRoot"]
+        if version == "1.2.3":
+            switch("vibe-234567890", "1.2.4")
+    assert calls.count("control-token") == calls.count("sessions/query") == 2
+
+
+def test_release_is_not_saved_on_failed_handshake(workbench, store, monkeypatch):
+    _, _, _, calls, _ = workbench
+    original = store.get("meta", "config")
+    get = Platform.get
+
+    def reject(self, path, **params):
+        if path == "control-token":
+            raise httpx.ReadError("interrupted handshake")
+        return get(self, path, **params)
+
+    monkeypatch.setattr(Platform, "get", reject)
+    with pytest.raises(httpx.ReadError):
+        execute(Namespace(cmd="patrol"), store)
+    assert calls == ["health"]
+    assert store.get("meta", "config") == original
+
+
+def test_patrol_stops_after_bounded_readiness_checks(workbench, store, monkeypatch):
+    _, _, health, calls, _ = workbench
+    original = store.get("meta", "config")
+    delays = []
+    monkeypatch.setattr("time.sleep", delays.append)
+    health["routesReady"] = False
+    with pytest.raises(ValueError, match="workbench_not_ready"):
+        execute(Namespace(cmd="patrol"), store)
+    assert calls == ["health"] * 4 and delays == [2, 4, 8]
+    assert store.get("meta", "config") == original
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "pid",
+        "cwd",
+        "storage",
+        "version",
+        "inactive",
+        "outside",
+        "symlink",
+        "wrong_port",
+        "unmanaged",
+        "init",
+        "missing_service",
+        "same_path_wrong_storage",
+        "redirected_pin",
+    ],
+)
+def test_unverified_release_never_authenticates(
+    workbench, store, tmp_path, monkeypatch, fault
+):
+    import subprocess
+
+    _, unit, health, calls, _ = workbench
+    config = store.get("meta", "config")
+    cmd = Namespace(cmd="health")
+    if fault == "pid":
+        health["pid"] += 1
+    elif fault == "cwd":
+        monkeypatch.chdir(tmp_path)
+    elif fault in ("storage", "same_path_wrong_storage"):
+        health["storageWorkspaceRoot"] = str(tmp_path)
+        if fault == "same_path_wrong_storage":
+            config["root"] = health["workspaceRoot"]
+    elif fault == "version":
+        health["runningVersion"] = "different"
+    elif fault == "inactive":
+        unit["ActiveState"] = "activating"
+    elif fault == "outside":
+        health["workspaceRoot"] = unit["WorkingDirectory"] = str(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "VERSION").write_text(health["runningVersion"])
+    elif fault == "symlink":
+        from pathlib import Path
+
+        alias = Path(health["workspaceRoot"]).with_name("vibe-abcdef123")
+        alias.symlink_to(health["workspaceRoot"], target_is_directory=True)
+        health["workspaceRoot"] = unit["WorkingDirectory"] = str(alias)
+    elif fault == "redirected_pin":
+        from pathlib import Path
+
+        Path(config["root"]).symlink_to(
+            health["workspaceRoot"], target_is_directory=True
+        )
+    elif fault == "wrong_port":
+        config["port"] += 1
+    elif fault == "unmanaged":
+        config["root"] = str(tmp_path)
+    elif fault == "init":
+        cmd = Namespace(cmd="init", port=config["port"], root=config["root"])
+        config = None
+    elif fault == "missing_service":
+
+        def missing(*args, **kwargs):
+            raise subprocess.TimeoutExpired("systemctl", 3)
+
+        monkeypatch.setattr(subprocess, "run", missing)
+    store.put("meta", "config", config)
+    with pytest.raises(ValueError, match="instance_mismatch"):
+        execute(cmd, store)
+    assert calls == ([] if fault == "redirected_pin" else ["health"])
+    assert store.get("meta", "config") == config
+
+
 @pytest.mark.parametrize(
     "value", ["..", "a/b", "a?b", "a#b", "%2f", "", "https://localhost"]
 )

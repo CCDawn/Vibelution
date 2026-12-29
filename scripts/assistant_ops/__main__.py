@@ -266,9 +266,13 @@ def execute(a, store):
         follow_redirects=False,
         timeout=30,
     ) as http:
-        api = Platform(http, config["root"])
+        api = Platform(
+            http, config["root"], follow_workbench=cmd != "init", patrol=cmd == "patrol"
+        )
         if cmd == "init":
             return store.put("meta", "config", config)
+        if api.root != config["root"]:
+            store.put("meta", "config", dict(config, root=api.root))
         return operate(a, store, api)
 
 

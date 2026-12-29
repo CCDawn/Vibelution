@@ -2,7 +2,11 @@
 
 import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -51,16 +55,85 @@ def final_text(session, turn):
     return ""
 
 
-class Platform:
-    def __init__(self, client, root):
-        self.http = client
-        self.health = self.get("health")
+def _release_path(root, server):
+    path = Path(root)
+    return path.parent == server / "releases" and bool(
+        re.fullmatch(r"vibe-[0-9a-f]{9,40}", path.name)
+    )
+
+
+def _verify_workbench(health, server):
+    """Corroborate the loopback response with the actual msa2 user service."""
+    pid = health.get("pid")
+    storage = server / "state/data/workspace"
+    root = Path(health.get("workspaceRoot") or "")
+    check(
+        type(pid) is int
+        and pid > 0
+        and health.get("storageWorkspaceRoot") == str(storage)
+        and _release_path(root, server),
+        "instance_mismatch",
+    )
+    proc = Path("/proc") / str(pid)
+    try:
+        result = subprocess.run(
+            [
+                "/usr/bin/systemctl",
+                "--user",
+                "show",
+                "vibelution-workbench.service",
+                "--property=ActiveState,MainPID,WorkingDirectory",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=True,
+        )
+        unit = dict(
+            line.split("=", 1) for line in result.stdout.splitlines() if "=" in line
+        )
         check(
-            self.health["status"] == "ok"
-            and self.health["routesReady"]
-            and Path(self.health["workspaceRoot"]).resolve() == Path(root).resolve(),
+            unit.get("ActiveState") == "active"
+            and unit.get("MainPID") == str(pid)
+            and unit.get("WorkingDirectory") == str(root)
+            and proc.stat().st_uid == os.getuid()
+            and (proc / "cwd").resolve(strict=True) == root
+            and root.resolve(strict=True) == root
+            and root.stat().st_uid == os.getuid()
+            and storage.resolve(strict=True) == storage
+            and storage.stat().st_uid == os.getuid()
+            and health.get("runningVersion")
+            and (root / "VERSION").read_text(encoding="utf-8").strip()
+            == health["runningVersion"],
             "instance_mismatch",
         )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("instance_mismatch") from exc
+
+
+class Platform:
+    def __init__(self, client, root, *, follow_workbench=False, patrol=False):
+        self.http = client
+        server = Path.home() / ".local/share/vibelution-server"
+        managed = (
+            follow_workbench
+            and sys.platform == "linux"
+            and client.base_url.scheme == "http"
+            and client.base_url.host == "127.0.0.1"
+            and client.base_url.port == 18642
+            and _release_path(root, server)
+        )
+        if managed:
+            check(Path(root).resolve() == Path(root), "instance_mismatch")
+        self.health = self._health(server if managed else None, managed and patrol)
+        self.root = self.health["workspaceRoot"] if managed else root
+        if not managed:
+            check(
+                self.health.get("workspaceRoot")
+                and Path(self.health["workspaceRoot"]).resolve()
+                == Path(root).resolve(),
+                "instance_mismatch",
+            )
         auth = self.get("control-token")
         check(
             auth["header"].lower() == "x-vibelution-control-token"
@@ -68,6 +141,34 @@ class Platform:
             "control_error",
         )
         client.headers[auth["header"]] = auth["controlToken"]
+
+    def _health(self, server, retry):
+        # Only probe readiness again. Never repeat authentication or operations.
+        attempts = 4 if retry else 1
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(2**attempt)
+            try:
+                health = self.get("health")
+                check(
+                    health.get("status") == "ok" and health.get("routesReady") is True,
+                    "workbench_not_ready",
+                )
+                if server:
+                    # The service may switch releases between GET and systemctl.
+                    _verify_workbench(health, server)
+                return health
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 503 or attempt + 1 == attempts:
+                    raise
+            except (
+                httpx.ConnectError,
+                httpx.ReadError,
+                httpx.RemoteProtocolError,
+                ValueError,
+            ):
+                if attempt + 1 == attempts:
+                    raise
 
     def get(self, path, **params):
         return self.http.get(path, params=params).raise_for_status().json()
