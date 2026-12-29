@@ -74,6 +74,7 @@ from core.web.services.session.tool_approvals import (
     ToolApprovalError,
     ToolApprovalNotFoundError,
     grant_session_development_tool_bundle,
+    list_pending_approval_session_ids,
     list_tool_approval_requests,
     resolve_tool_approval_request,
 )
@@ -1593,6 +1594,16 @@ def session_stop_turn(session_id: str, payload: SessionStopPayload) -> dict:
     except SessionBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ack
+
+
+@router.get("/tool-approvals/pending", response_model=list[str])
+def pending_tool_approval_sessions() -> list[str]:
+    """Only expose session IDs already visible in this workbench's directory."""
+    pending = list_pending_approval_session_ids()
+    if not pending:
+        return []
+    visible = {row["id"] for row in list_sessions(repair_collisions=False)}
+    return [session_id for session_id in pending if session_id in visible]
 
 
 @router.get(

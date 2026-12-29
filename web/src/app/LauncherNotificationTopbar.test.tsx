@@ -185,3 +185,23 @@ describe("Launcher notification topbar", () => {
     expect(panel()?.textContent).toContain("当前没有异常");
   });
 });
+
+it("keeps operation history independent of live notices, including after recovery", async () => {
+  const { recordOperationFeedback, useOperationFeedbackStore } = await import("./operationFeedback");
+  try {
+    await render([connection]);
+    await act(async () => recordOperationFeedback("未能保存", "danger", "/config"));
+    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒, 1 条未读操作");
+    await click(trigger());
+    expect(panel()?.textContent).toContain("未能保存");
+    await render([]);
+    expect(panel()?.textContent).toContain("当前没有异常");
+    expect(panel()?.textContent).toContain("未能保存");
+    await render([connection]);
+    await click(button("清空"));
+    expect(panel()?.textContent).not.toContain("未能保存");
+    expect(panel()?.textContent).toContain("聊天和任务进度没刷新");
+  } finally {
+    await act(async () => useOperationFeedbackStore.getState().clear());
+  }
+});

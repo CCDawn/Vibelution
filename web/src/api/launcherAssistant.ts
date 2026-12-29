@@ -200,6 +200,8 @@ export type LauncherAssistantRequest =
   | { operation: "teamRuns"; cursor?: string }
   | { operation: "projectTasks"; offset: number }
   | { operation: "teamSnapshot"; projectId: string; requestId: string; runId: string }
+  | { operation: "providers" }
+  | { operation: "setProviderEnabled"; providerId: string; enabled: boolean }
   | { operation: "setModel"; modelId: string }
   | { operation: "dawnControl"; text: string }
   | { operation: "budgetParameters" }
@@ -257,6 +259,33 @@ export type LauncherTaskCleanupTarget =
 
 export function launcherAssistantInvoke(payload: LauncherAssistantRequest): Promise<unknown> {
   return launcherAssistantBridge().invoke(payload);
+}
+
+export type LauncherAssistantProviderSummary = {
+  providerId: string;
+  label: string;
+  enabled: boolean;
+  serviceClass: string;
+  modelCount: number;
+};
+
+export async function getLauncherAssistantProviders(): Promise<LauncherAssistantProviderSummary[]> {
+  const result = await launcherAssistantInvoke({ operation: "providers" });
+  if (!record(result) || !Array.isArray(result.providers)) throw new Error("ASSISTANT_RESPONSE_INVALID");
+  return result.providers.map(row => {
+    if (!record(row) || typeof row.providerId !== "string" || typeof row.label !== "string"
+      || typeof row.enabled !== "boolean" || typeof row.serviceClass !== "string"
+      || typeof row.modelCount !== "number" || !Number.isSafeInteger(row.modelCount) || row.modelCount < 0)
+      throw new Error("ASSISTANT_RESPONSE_INVALID");
+    return { providerId: row.providerId, label: row.label, enabled: row.enabled,
+      serviceClass: row.serviceClass, modelCount: row.modelCount };
+  });
+}
+
+export async function setLauncherAssistantProviderEnabled(providerId: string, enabled: boolean) {
+  const result = await launcherAssistantInvoke({ operation: "setProviderEnabled", providerId, enabled });
+  if (!record(result) || result.providerId !== providerId || result.enabled !== enabled)
+    throw new Error("ASSISTANT_RESPONSE_INVALID");
 }
 
 export type LauncherAssistantUsageSummary = {

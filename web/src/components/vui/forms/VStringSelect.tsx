@@ -14,6 +14,9 @@ export type VStringSelectProps = {
   className?: string;
   /** Optional control id (label htmlFor / tests). */
   id?: string;
+  "aria-invalid"?: boolean;
+  "aria-required"?: boolean;
+  "aria-describedby"?: string;
   isDisabled?: boolean;
   onValueChange: (value: string) => void;
   options: readonly VStringSelectOption[];
@@ -40,6 +43,9 @@ export function VStringSelect({
   ariaLabel,
   className,
   id,
+  "aria-invalid": invalid,
+  "aria-required": required,
+  "aria-describedby": describedBy,
   isDisabled,
   onValueChange,
   options,
@@ -58,6 +64,9 @@ export function VStringSelect({
       aria-label={ariaLabel}
       className={className}
       id={id}
+      aria-invalid={invalid}
+      aria-required={required}
+      aria-describedby={describedBy}
       isDisabled={isDisabled}
       options={vuiOptions}
       placeholder={placeholder}

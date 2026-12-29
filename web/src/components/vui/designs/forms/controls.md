@@ -366,3 +366,7 @@ import { VFieldRow, VInput } from "@/components/vui";
 
 ### 反冗余
 - 禁止 route 复制 `label > span + input` 而不用 FieldRow（超自定义网格除外）。
+
+### 选择框与字段校验
+
+`VStringSelect` 和 `VSelect` 将 `aria-invalid`、`aria-required` 和 `aria-describedby` 传给当前可聚焦的下拉触发器。显式传入的控件 ID 优先，否则沿用 `VFieldRow` 的标签关联。业务方仍负责校验和呈现字段错误。

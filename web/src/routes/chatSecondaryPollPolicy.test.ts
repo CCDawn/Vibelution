@@ -66,3 +66,12 @@ describe("resolveChatSecondaryPollPolicy", () => {
     expect(policy.runtimeStatusPolling.foregroundMs).toBe(CHAT_RUNTIME_STATUS_POLL_MS);
   });
 });
+
+it("refreshes global indicators before the active detail settles", () => {
+  const policy = resolveChatSecondaryPollPolicy({
+    ...base, secondaryChatDataEnabled: false, globalStatusPollingEnabled: true,
+  });
+  expect(policy.runtimeRefetchInterval).toBe(false);
+  expect(policy.petRefetchInterval).toBe(CHAT_SECONDARY_PET_POLL_MS);
+  expect(policy.teamsRefetchInterval).toBe(CHAT_SECONDARY_TEAMS_POLL_MS * 2);
+});

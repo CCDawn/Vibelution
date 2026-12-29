@@ -27,6 +27,8 @@ SSE or disconnected polling reconciles the terminal state before index refresh.
 | Virtual window / history window policy | `conversationHistoryWindow.ts` |
 | Stick-bottom / follow-tail scroll | `useConversationTimelineFollow.ts`, `conversationTimelineFollowState.ts` |
 | Process / response expansion, segment cache, prewarm | `useConversationProcessExpansion.ts`, `conversationExpansionDefaults.ts`, `conversationResponseSegmentCache.ts` |
+| Copy feedback, image preview | `useConversationCopyAnswerFeedback.ts`, `useConversationImagePreview.ts`. Dialog stays lazy in the shell. |
+| Message curation | `useConversationMessageCuration.ts` owns scoped queries, optimistic decisions and dismissible feedback. The shell determines answer eligibility. |
 | Turn navigator directory / current turn | `useConversationTurnNav.ts`, `conversationTurnNavigation.ts` |
 | Scroll signals / anchor helpers | `conversationTimelineScrollSignals.ts`, `timelineScrollAnchor.ts` |
 | Timeline rows / process projection | `agentMessageTimeline*.ts`, `timelineMessageProcessProjection.ts` |

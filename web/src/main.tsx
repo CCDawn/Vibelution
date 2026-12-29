@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 
+import { recordOperationFeedback } from "./app/operationFeedback";
 import { App } from "./app/App";
 import { redirectToCanonicalWorkbenchHost } from "./app/canonicalWorkbenchHost";
 import { setBrowserTelemetryStartupPending } from "./app/browserTelemetry";
@@ -24,7 +25,7 @@ if (!redirectToCanonicalWorkbenchHost()) {
   startFrontendBuildProbe();
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-      <VuiProvider>
+      <VuiProvider onToast={recordOperationFeedback}>
         <App />
       </VuiProvider>
     </React.StrictMode>,

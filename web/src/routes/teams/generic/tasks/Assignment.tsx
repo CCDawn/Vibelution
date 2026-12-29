@@ -1,11 +1,11 @@
 import styles from "./Assignment.styles";
 import { useState } from "react";
 import { ArrowLeft, GitBranch } from "lucide-react";
-import { VButton, VNativeSelect } from "../../../../components/vui";
+import { VButton, VStringSelect } from "../../../../components/vui";
 import type { Flow } from "../workflowModel";
 import { assignmentIssue } from "./taskModel";
 import { StepEditor } from "./StepEditor";
-import { control, heading, info, line, muted, primary } from "./task.styles";
+import { control, selectControl, heading, info, line, muted, primary } from "./task.styles";
 import { IntentPicker } from "./TaskParts";
 import type { Actions } from "./TaskComposer";
 
@@ -23,6 +23,11 @@ export function Assignment({
 }: Actions & { save: (draft: Flow) => void }) {
   const [draft, setDraft] = useState(flow);
   const issue = assignmentIssue(draft, members);
+  const ownerOptions = members.map(member => ({
+    value: member.id,
+    label: member.name + (member.available ? "" : "（不可用）"),
+    disabled: !member.available,
+  }));
   function assign(id: string, owner: string) {
     setDraft({
       ...draft,
@@ -75,24 +80,14 @@ export function Assignment({
                   </div>
                 </div>
                 {s.kind === "agent" || (s.kind === "output" && s.owner) ? (
-                  <VNativeSelect
-                    className={control + styles.select}
+                  <VStringSelect
+                    className={selectControl}
                     value={s.owner}
-                    aria-label={s.label + "负责人"}
-                    onChange={(e) => assign(s.id, e.target.value)}
-                  >
-                    {!members.some((m) => m.id === s.owner) && (
-                      <option value={s.owner} disabled>
-                        请选择负责人
-                      </option>
-                    )}
-                    {members.map((m) => (
-                      <option key={m.id} value={m.id} disabled={!m.available}>
-                        {m.name}
-                        {!m.available ? "（不可用）" : ""}
-                      </option>
-                    ))}
-                  </VNativeSelect>
+                    ariaLabel={s.label + "负责人"}
+                    placeholder={ownerOptions.find(option => option.value === s.owner)?.label ?? "请选择负责人"}
+                    onValueChange={value => assign(s.id, value)}
+                    options={ownerOptions}
+                  />
                 ) : (
                   <span className={info}>{s.owner ? "你" : "系统"}</span>
                 )}

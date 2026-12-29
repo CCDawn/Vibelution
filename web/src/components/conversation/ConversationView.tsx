@@ -11,12 +11,11 @@ import {
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { measureConversationVirtualRow } from "./conversationVirtualRowMeasurement";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { conversationStreamingFrameIdentity } from "./conversationStreamingMetrics";
 
 import type {
   ConversationMessage,
-  SessionMessageCurationAction,
 } from "../../api/types";
 import type {
   AgentMessage,
@@ -24,11 +23,13 @@ import type {
 } from "../../agent-thread/types";
 import { fetchJson } from "../../api/client";
 import { fetchConfigBootstrap } from "../../api/config";
-import { fetchSessionMessageCuration, fetchSessionTurnItem, isFetchJsonHttpError, setSessionMessageCuration } from "../../api/chat";
+import { fetchSessionTurnItem } from "../../api/chat";
 import { queryKeys } from "../../api/queryKeys";
 import { VScrollRegion, VStateSurface } from "../../components/vui";
 import { useAppI18n } from "../../i18n/useAppI18n";
-import type { ConversationImagePreviewRequest } from "./ConversationImagePreviewDialog";
+import { useConversationImagePreview } from "./useConversationImagePreview";
+import { useConversationCopyAnswerFeedback } from "./useConversationCopyAnswerFeedback";
+import { useConversationMessageCuration } from "./useConversationMessageCuration";
 import { ConversationTranscriptLoadingState } from "./ConversationTranscriptLoadingState";
 import { CONVERSATION_TURN_NAV_MIN_TURNS } from "./conversationTurnNavigation";
 import { useConversationTurnNav } from "./useConversationTurnNav";
@@ -64,13 +65,7 @@ import {
   assistantTurnIsInFlight,
   assistantTurnIsStreaming,
 } from "../../routes/chatTurnProtocol";
-import {
-  applyOptimisticCuration,
-  buildMessageCurationMap,
-  isMessageCurationEligible,
-  resolveMessageCurationState,
-  type MessageCurationDecision,
-} from "./conversationMessageCuration";
+import { isMessageCurationEligible } from "./conversationMessageCuration";
 import {
   compactStreamingStatusPlaceholder,
   isInternalStreamingStatusStage,
@@ -534,29 +529,19 @@ export const ConversationView = React.memo(function ConversationView({
   const autoScrollToLatestRef = useRef(autoScrollToLatest);
   autoScrollToLatestRef.current = autoScrollToLatest;
   const [isAtBottom, setIsAtBottom] = useState(true);
-  const [previewImage, setPreviewImage] = useState<ConversationImagePreviewRequest | null>(null);
+  const {
+    previewImage,
+    openImagePreview,
+    closeImagePreview,
+  } = useConversationImagePreview();
   const streamingPaintMetricsRef = useRef({
     streamingMessageCount: 0, renderedTextLength: 0, ...conversationStreamingFrameIdentity(undefined),
   });
-  const [copiedAnswerMessageId, setCopiedAnswerMessageId] = useState("");
-  const copyAnswerFeedbackTimerRef = useRef<number | null>(null);
-  // In-chat SFT curation: server map + optimistic overlay for instant button
-  // feedback; a failed POST rolls the overlay entry back (ZCode like/dislike
-  // rollback pattern) and the result copy surfaces as a persistent, dismissible
-  // notice under the turn (a 3-second hover-only title hid both the segment
-  // summary and the conflict guidance).
-  const queryClient = useQueryClient();
-  const [curationOverrides, setCurationOverrides] = useState<Map<string, MessageCurationDecision>>(new Map());
-  const [curationFeedback, setCurationFeedback] = useState<{
-    messageId: string;
-    action: SessionMessageCurationAction;
-    message: string;
-  } | null>(null);
-  // A session switch must not inherit the previous session's optimistic writes.
-  useEffect(() => {
-    setCurationOverrides(new Map());
-    setCurationFeedback(null);
-  }, [sessionId]);
+  const { copiedAnswerMessageId, handleCopyAnswer } = useConversationCopyAnswerFeedback({
+    copyText: copyTextToClipboard,
+    onFailure: () => toast(t("copyFailed"), { tone: "danger" }),
+    sessionId,
+  });
   const {
     forkDialogMessage,
     forkScope,
@@ -1019,22 +1004,8 @@ export const ConversationView = React.memo(function ConversationView({
       return !isStandaloneNotice || Boolean(conversationCompressionDividerTone(message));
     })
   ), [canLoadMessageCuration, activeTimelineMessages, agentRenderStatesByMessageId]);
-  const messageCurationQuery = useQuery({
-    queryKey: runtimeApi ? [runtimeApi.cacheKey, "curation", sessionId] : queryKeys.sessionMessageCuration(sessionId),
-    queryFn: () => (runtimeApi?.fetchMessageCuration ?? fetchSessionMessageCuration)(sessionId),
-    // Scan the queue once the projected transcript has an answer to annotate.
-    enabled: hasCuratableAnswer,
-  });
-  const serverMessageCurationMap = useMemo(
-    () => buildMessageCurationMap(messageCurationQuery.data?.items ?? []),
-    [messageCurationQuery.data],
-  );
-  const messageCurationMap = useMemo(() => {
-    if (curationOverrides.size === 0) {
-      return serverMessageCurationMap;
-    }
-    return new Map([...serverMessageCurationMap, ...curationOverrides]);
-  }, [curationOverrides, serverMessageCurationMap]);
+  const { messageCurationMap, curationFeedback, handleCurateMessage, dismissCurationFeedback } =
+    useConversationMessageCuration({ sessionId, runtimeApi, companionMode, transcriptPending, hasCuratableAnswer, lang, t });
   const agentOperationGroupsByMessageId = useMemo(() => {
     const operationGroupsByMessageId = new Map<string, AgentMessageOperationGroups>();
     for (const agentMessage of agentThread.messages) {
@@ -1177,12 +1148,6 @@ export const ConversationView = React.memo(function ConversationView({
     return compactConversationPreview(value, maxLength);
   }
 
-  // Stable identities: the markdown renderer is content-memoized, so a fresh
-  // renderImage closure per render would force a full re-parse of every block.
-  const openImagePreview = useCallback((image: ConversationImagePreviewRequest) => {
-    setPreviewImage(image);
-  }, []);
-
   const {
     computerUseSessionResults,
     computerUseSessionPending,
@@ -1208,10 +1173,6 @@ export const ConversationView = React.memo(function ConversationView({
   const resolvedSafeGuidanceLabel =
     composerOutputs?.resolvedSafeGuidanceLabel ?? safeGuidanceLabel ?? t("safeGuidance");
 
-
-  function closeImagePreview() {
-    setPreviewImage(null);
-  }
 
   const {
     sectionExpansion,
@@ -1278,12 +1239,6 @@ export const ConversationView = React.memo(function ConversationView({
 
 
 
-  useEffect(() => () => {
-    if (copyAnswerFeedbackTimerRef.current !== null) {
-      window.clearTimeout(copyAnswerFeedbackTimerRef.current);
-    }
-  }, []);
-
   useEffect(() => {
     if (!streamingTimelineScrollSignal || !onStreamingFramePaint) {
       return;
@@ -1306,20 +1261,6 @@ export const ConversationView = React.memo(function ConversationView({
     sessionId,
     streamingTimelineScrollSignal,
   ]);
-
-  useEffect(() => {
-    if (!previewImage) {
-      return undefined;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setPreviewImage(null);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [previewImage]);
-
 
   useEffect(() => {
     readingViewportAnchorRef.current = null;
@@ -1418,86 +1359,6 @@ export const ConversationView = React.memo(function ConversationView({
     feedbackTimelineGroups,
     renderFeedbackTimelineDetails,
   });
-
-  function handleCopyAnswer(messageId: string, text: string) {
-    const trimmed = text.trim();
-    if (!trimmed) {
-      return;
-    }
-    void copyTextToClipboard(trimmed).then((copied) => {
-      if (!copied) {
-        toast(t("copyFailed"), { tone: "danger" });
-        return;
-      }
-      setCopiedAnswerMessageId(messageId);
-      if (copyAnswerFeedbackTimerRef.current !== null) {
-        window.clearTimeout(copyAnswerFeedbackTimerRef.current);
-      }
-      copyAnswerFeedbackTimerRef.current = window.setTimeout(() => {
-        copyAnswerFeedbackTimerRef.current = null;
-        setCopiedAnswerMessageId((current) => (current === messageId ? "" : current));
-      }, 1600);
-    });
-  }
-
-  /** Persistent per-turn curation result; the notice dismisses explicitly. */
-  function showCurationFeedback(messageId: string, action: SessionMessageCurationAction, message: string) {
-    setCurationFeedback({ messageId, action, message });
-  }
-
-  function dismissCurationFeedback(messageId: string) {
-    setCurationFeedback((current) => (current?.messageId === messageId ? null : current));
-  }
-
-  function handleCurateMessage(messageId: string, action: SessionMessageCurationAction) {
-    if (!sessionId || resolveMessageCurationState(messageCurationMap, messageId) === action) {
-      return;
-    }
-    // Optimistic flip; the query invalidation restores server authority on
-    // success and the overlay entry is dropped again on failure (rollback).
-    setCurationOverrides((current) => applyOptimisticCuration(current, messageId, action));
-    void (runtimeApi?.setMessageCuration ?? setSessionMessageCuration)(sessionId, messageId, action)
-      .then((result) => {
-        setCurationOverrides((current) => {
-          if (!current.has(messageId)) {
-            return current;
-          }
-          const next = new Map(current);
-          next.delete(messageId);
-          return next;
-        });
-        void queryClient.invalidateQueries({ queryKey: runtimeApi ? [runtimeApi.cacheKey, "curation", sessionId] : queryKeys.sessionMessageCuration(sessionId) });
-        // The backend names the curated unit (the multi-turn excerpt from the
-        // session start through this message); show its summary instead of
-        // silently dropping it.
-        showCurationFeedback(
-          messageId,
-          action,
-          result.summary || (lang === "zh"
-            ? "已把这条消息所在的片段纳入数据集。"
-            : "Added this message's excerpt to the dataset."),
-        );
-      })
-      .catch((error) => {
-        setCurationOverrides((current) => {
-          if (!current.has(messageId)) {
-            return current;
-          }
-          const next = new Map(current);
-          next.delete(messageId);
-          return next;
-        });
-        const base = isFetchJsonHttpError(error) && error.message ? error.message : t("curationActionFailed");
-        // A 409 means the excerpt already sits on the other side (or was
-        // discarded): switching sides must go through the review workspace.
-        const reviewHint = isFetchJsonHttpError(error) && error.status === 409
-          ? (lang === "zh"
-            ? "请在 review 工作区处理这条片段后再换边。"
-            : "Handle this excerpt in the review workspace before switching sides.")
-          : "";
-        showCurationFeedback(messageId, action, reviewHint ? `${base} ${reviewHint}` : base);
-      });
-  }
 
   const renderMarkdownImage = useCallback((alt: string, url: string, duplicateImageUrls?: Set<string>) => {
     if (!isLikelyConversationImageUrl(url)) {

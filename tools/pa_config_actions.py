@@ -344,6 +344,42 @@ def _commit(path: Path, before: dict, candidate: dict, tables: list[tuple[str, .
             "updatedPaths": [".".join(table) for table in tables], "resultHash": result["hash"]}
 
 
+def provider_summaries() -> list[dict]:
+    """Project operator providers without credentials or full URLs."""
+    rows: list[dict] = []
+    for provider_id, item in _providers(_read(_path())).items():
+        if not isinstance(item, dict):
+            continue
+        models = item.get("models", {})
+        rows.append({
+            "providerId": str(provider_id),
+            "label": str(item.get("label") or provider_id)[:120],
+            "enabled": item.get("enabled") is True,
+            "serviceClass": str(item.get("service_class") or ""),
+            "modelCount": len(models) if isinstance(models, dict) else 0,
+        })
+    return sorted(rows, key=lambda row: (not row["enabled"], row["label"].casefold()))
+
+
+def set_provider_enabled(provider_id: str, enabled: bool) -> dict:
+    """Flip one provider switch through the operator-config transaction."""
+    from config.llm_provider_registry import update_llm_provider
+
+    if not isinstance(provider_id, str) or not provider_id or provider_id != provider_id.strip():
+        return _failure("provider_required")
+    if type(enabled) is not bool:
+        return _failure("invalid_switch")
+    path = _path()
+    before = _read(path)
+    provider = _providers(before).get(provider_id)
+    if not isinstance(provider, dict):
+        return _failure("unknown_provider")
+    if provider.get("enabled") is enabled:
+        return {"ok": True, "verified": True, "status": "unchanged"}
+    candidate = update_llm_provider(before, provider_id, {**provider, "enabled": enabled})
+    return _commit(path, before, candidate, [("llm", "providers", provider_id)])
+
+
 def _provider_catalog(config: dict, args: Catalog) -> dict:
     rows = []
     for provider_id, item in _providers(config).items():

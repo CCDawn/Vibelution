@@ -1,10 +1,12 @@
-import { type Key, type ReactNode } from "react";
+import { useContext, type Key, type ReactNode } from "react";
 
 import { type VuiDensity } from "../renderers/shared/buttonVariants";
 import {
   ShadcnSelect,
   type ShadcnSelectOption,
 } from "../renderers/shadcn/ShadcnSelect";
+
+import { FieldRowIdContext } from "./fieldRowContext";
 
 export type VSelectOption = {
   id: string | number;
@@ -29,6 +31,9 @@ export type VSelectProps = {
   disabled?: boolean;
   name?: string;
   id?: string;
+  "aria-invalid"?: boolean;
+  "aria-required"?: boolean;
+  "aria-describedby"?: string;
 };
 
 /**
@@ -51,7 +56,11 @@ export function VSelect({
   disabled,
   name,
   id,
+  "aria-invalid": invalid,
+  "aria-required": required,
+  "aria-describedby": describedBy,
 }: VSelectProps) {
+  const fieldId = useContext(FieldRowIdContext);
   const shadcnOptions: ShadcnSelectOption[] = options.map((option) => ({
     id: option.id,
     label: option.label,
@@ -73,7 +82,10 @@ export function VSelect({
         data-vui={dataVui ?? "select"}
         aria-label={ariaLabel}
         name={name}
-        id={id}
+        id={id ?? fieldId}
+        aria-invalid={invalid}
+        aria-required={required}
+        aria-describedby={describedBy}
       />
     </span>
   );

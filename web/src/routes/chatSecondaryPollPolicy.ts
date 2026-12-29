@@ -21,6 +21,7 @@ export type ChatSecondaryPollPolicyInput = {
   secondaryChatDataEnabled: boolean;
   /** Running-session status; independent of the active session detail settling. */
   runtimeStatusPollingEnabled?: boolean;
+  globalStatusPollingEnabled?: boolean;
   /** True while the user is in the direct-session surface (not group/bus primary). */
   directSessionPanelActive: boolean;
   /** Group create composer or standard group room needs team picker freshness. */
@@ -45,6 +46,7 @@ export type ChatSecondaryPollPolicy = {
 
 export function resolveChatSecondaryPollPolicy(input: ChatSecondaryPollPolicyInput): ChatSecondaryPollPolicy {
   const secondaryEnabled = input.secondaryChatDataEnabled;
+  const globalStatusEnabled = input.globalStatusPollingEnabled ?? secondaryEnabled;
   const runtimeStatusEnabled = input.runtimeStatusPollingEnabled ?? secondaryEnabled;
   const background = input.chatStartupWarmupActive;
   const runtimePolling: AdaptivePollingTarget = {
@@ -54,12 +56,12 @@ export function resolveChatSecondaryPollPolicy(input: ChatSecondaryPollPolicyInp
     foregroundMs: runtimeStatusEnabled ? CHAT_RUNTIME_STATUS_POLL_MS : false,
   };
   const petPolling: AdaptivePollingTarget = {
-    foregroundMs: secondaryEnabled ? CHAT_SECONDARY_PET_POLL_MS : false,
+    foregroundMs: globalStatusEnabled ? CHAT_SECONDARY_PET_POLL_MS : false,
   };
   // Left-rail agent directory needs teams for membership partitioning; group picker
   // needs fresher data. Always poll (slower) when secondary chat data is on.
   const teamsPolling: AdaptivePollingTarget = {
-    foregroundMs: secondaryEnabled
+    foregroundMs: globalStatusEnabled
       ? (input.teamsPickerNeeded ? CHAT_SECONDARY_TEAMS_POLL_MS : CHAT_SECONDARY_TEAMS_POLL_MS * 2)
       : false,
   };

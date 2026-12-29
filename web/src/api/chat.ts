@@ -217,6 +217,10 @@ export async function resolveSessionToolApprovalExternalDecision(
   return result as SessionToolApprovalRequest;
 }
 
+export function listPendingToolApprovalSessions(): Promise<string[]> {
+  return fetchJson<string[]>("/api/tool-approvals/pending");
+}
+
 export function listPendingSessionToolApprovals(
   sessionId: string,
 ): Promise<SessionToolApprovalRequest[]> {

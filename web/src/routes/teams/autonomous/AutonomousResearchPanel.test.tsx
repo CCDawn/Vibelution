@@ -93,16 +93,26 @@ async function inputGoal(goal: string) {
 }
 
 function select(label: string) {
-  const fieldLabel = Array.from(host.querySelectorAll("label")).find((item) => item.textContent === label);
-  return fieldLabel?.control as HTMLSelectElement | undefined;
+  return host.querySelector<HTMLButtonElement>(`[role="combobox"][aria-label="${label}"]`) ?? undefined;
 }
 
-async function choose(label: string, value: string) {
+async function options(label: string) {
   const target = select(label)!;
-  await act(async () => {
-    target.value = value;
-    target.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  if (target.getAttribute("aria-expanded") !== "true") {
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    await flush();
+  }
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+}
+
+async function choose(label: string, value: string | number) {
+  const items = await options(label);
+  const item = typeof value === "number" ? items[value] : items.find(row => row.textContent === value);
+  expect(item, label).toBeDefined();
+  await act(async () => { item!.click(); });
+  await flush();
 }
 
 beforeEach(() => {
@@ -194,15 +204,16 @@ describe("autonomous research panel", () => {
     await mount();
     expect(select("Round limit")).toBeUndefined();
     await choose("Trial limit", "1");
-    await choose("Execution mode", "native");
-    expect(Array.from(select("Round limit")!.options, ({ value }) => value)).toEqual(["1", "2", "3"]);
-    expect(select("Round limit")?.value).toBe("1");
+    await choose("Execution mode", "Native models");
+    expect((await options("Round limit")).map(item => item.textContent)).toEqual(["1", "2", "3"]);
+    await choose("Round limit", "1");
+    expect(select("Round limit")?.textContent).toBe("1");
     expect(host.textContent).toContain("3 candidates in this scenario");
-    await choose("Scenario", "compression");
+    await choose("Scenario", "Lossless compression");
     expect(host.textContent).toContain("4 candidates in this scenario");
     await choose("Round limit", "3");
-    expect(select("Total candidate budget")?.value).toBe("3");
-    expect(Array.from(select("Total candidate budget")!.options).filter(({ disabled }) => disabled).map(({ value }) => value))
+    expect(select("Total candidate budget")?.textContent).toBe("3");
+    expect((await options("Total candidate budget")).filter(item => item.hasAttribute("data-disabled")).map(item => item.textContent))
       .toEqual(["1", "2"]);
     await choose("Total candidate budget", "4");
     await inputGoal(mission.goal);
@@ -211,9 +222,9 @@ describe("autonomous research panel", () => {
     expect(host.textContent).toContain("Up to 3 rounds");
     await click("Confirm and run");
     expect(postBodies("/runs")).toEqual([{ mission: nativeMission, planHash: nativePlan.planHash, requestId: expect.any(String) }]);
-    await choose("Execution mode", "local");
+    await choose("Execution mode", "Local");
     expect(select("Round limit")).toBeUndefined();
-    expect(select("Trial limit")?.value).toBe("4");
+    expect(select("Trial limit")?.textContent).toBe("4");
     await click("Preview plan");
     expect(postBodies("/preview")[1]).toEqual({ ...mission, domain: "compression", maxTrials: 4 });
   });
@@ -299,7 +310,7 @@ describe("autonomous research panel", () => {
     expect(past.textContent).toContain("Selected candidates · tf-idf");
     expect(past.textContent).toContain("0.75");
 
-    await choose("Run details", "run/1");
+    await choose("Run details", 1);
     expect(host.querySelector('[aria-current="step"]')?.textContent).toBe("Execute");
     expect(host.textContent).not.toContain("Candidate budget left");
   });

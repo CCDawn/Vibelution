@@ -134,6 +134,7 @@ import {
   ACTIVE_INDEX_POLL_MS,
   resolveChatLiveQueryPolicy,
 } from "../chatLiveQueryPolicy";
+import { usePendingApprovalSessions } from "./usePendingApprovalSessions";
 import { resolveChatSecondaryPollPolicy } from "../chatSecondaryPollPolicy";
 import {
   browserDesktopNotificationBridge,
@@ -1089,6 +1090,7 @@ export function ChatCodingRouteWorkbench() {
     chatStartupWarmupActive,
     secondaryChatDataEnabled,
     runtimeStatusPollingEnabled: chatStartupDataReady,
+    globalStatusPollingEnabled: chatStartupDataReady && !embeddedSurface,
     directSessionPanelActive,
     teamsPickerNeeded,
     projectBusActive,
@@ -2047,7 +2049,7 @@ export function ChatCodingRouteWorkbench() {
     running: detail?.status === "running",
   });
   const {
-    sessionIdsNeedingApproval,
+    sessionIdsNeedingApproval: activeApprovalIds,
     toolApproval,
   } = useChatToolApprovalBridge({
     detail,
@@ -2058,6 +2060,12 @@ export function ChatCodingRouteWorkbench() {
     resolveExternalSessionToolApprovalMutation,
     resolveToolApprovalMutation,
     trustDevelopmentToolsMutation,
+  });
+  const sessionIdsNeedingApproval = usePendingApprovalSessions({
+    activeApprovalIds,
+    activeSessionId,
+    visibleSessions: routeVisibleSessions,
+    enabled: chatStartupDataReady && chatPollingVisible && !embeddedSurface && !verifiedCompanionMode && !financeSurface,
   });
   // Rebuilt only when the running-session key changes (a status transition),
   // not on every committed streaming frame; reads the store's latest snapshot.

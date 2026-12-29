@@ -1066,3 +1066,32 @@ def test_app_without_running_code_snapshot_writes_nothing(tmp_path):
                     headers={"Authorization": "Bearer private-test-token"}) as client:
         assert client.get("/health").json()["status"] == "ok"
     assert list(profile.iterdir()) == []
+
+
+def test_provider_switch_is_private_strict_and_returns_only_verified_state():
+    import secrets
+
+    writes = []
+
+    class Owner(Native):
+        def providers(self):
+            return {"providers": []}
+
+        def set_provider_enabled(self, provider_id, enabled):
+            writes.append((provider_id, enabled))
+            return {"providerId": provider_id, "enabled": enabled}
+
+    token = secrets.token_hex(32)
+    headers = {"Authorization": f"Bearer {token}"}
+    target = "/api/assistant/provider-enabled"
+    request = {"providerId": "sample", "enabled": False}
+    with TestClient(create_app(native=Owner(), token=token), base_url="http://127.0.0.1") as client:
+        assert client.get("/api/assistant/providers").status_code == 401
+        assert client.get("/api/assistant/providers", headers=headers).json() == {"providers": []}
+        assert client.post(target, json=request).status_code == 401
+        for extra in ({"enabled": 0}, {"enabled": "false"}, {"providerId": "x/y"}, {"other": "field"}):
+            assert client.post(target, json={**request, **extra}, headers=headers).status_code == 422
+        assert client.post(target + "?providerId=x", json=request, headers=headers).status_code == 422
+        assert not writes
+        assert client.post(target, json=request, headers=headers).json() == request
+        assert writes == [("sample", False)]

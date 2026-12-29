@@ -1,7 +1,7 @@
 import styles from "./TaskComposer.styles";
 import { useState } from "react";
 import { ArrowRight, FileText, History, MessageSquareText, SlidersHorizontal, ChevronRight, GitBranch } from "lucide-react";
-import { VButton, VConfirmDialog, VInput, VNativeButton, VNativeSelect, VTextarea } from "../../../../components/vui";
+import { VButton, VConfirmDialog, VInput, VNativeButton, VStringSelect, VTextarea } from "../../../../components/vui";
 import { missingInputLabels, type Flow, type WorkflowMember } from "../workflowModel";
 import {
   assignmentIssue,
@@ -15,7 +15,7 @@ import {
   type Task,
   type Values,
 } from "./taskModel";
-import { accent, box, control, focusText, heading, info, line, muted, primary, columns } from "./task.styles";
+import { accent, box, control, selectControl, focusText, heading, info, line, muted, primary, columns } from "./task.styles";
 import { actionIcons, IntentPicker, Steps } from "./TaskParts";
 
 export type View = "start" | "history" | "members" | "design" | "detail";
@@ -214,12 +214,20 @@ export function Composer({
                         placeholder={placeholders[field.id]}
                       />
                     ) : field.kind === "select" ? (
-                      <VNativeSelect {...props} className={control + styles.input}>
-                        <option value="">请选择{field.label}</option>
-                        {field.options.map((o) => (
-                          <option key={o}>{o}</option>
-                        ))}
-                      </VNativeSelect>
+                      <VStringSelect
+                        id={id}
+                        ariaLabel={field.label}
+                        aria-required={field.required}
+                        aria-invalid={invalid}
+                        aria-describedby={props["aria-describedby"]}
+                        className={selectControl}
+                        value={props.value}
+                        onValueChange={value => change({ ...values, [field.id]: value })}
+                        options={[
+                          { value: "", label: "请选择" + field.label },
+                          ...field.options.map(value => ({ value, label: value })),
+                        ]}
+                      />
                     ) : (
                       <VInput {...props} className={control + styles.input} placeholder={placeholders[field.id]} />
                     )}

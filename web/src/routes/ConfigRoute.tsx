@@ -95,6 +95,7 @@ import {
   VSurface,
   VTextarea,
   VTabs,
+  useVToast,
 } from "../components/vui";
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
 import { safeAgentCenterReturnToPath } from "./agentCenterRoutes";
@@ -326,6 +327,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   workspaceQueryKey?: QueryKey;
 } = {}) {
   const configApi = useConfigApi();
+  const { toast } = useVToast();
   const navigate = useNavigate();
   const fromAssistant = useLocation().state?.returnToAssistant === true;
   const queryClient = useQueryClient();
@@ -1798,12 +1800,15 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
       const providers = asRecord(asRecord(editBaselineRef.current.baseConfig?.llm).providers);
       if (!Object.hasOwn(providers, providerId)) throw new Error(copy.homeProviderNeedsSave);
       await persistImmediateValues([{ path: ["llm", "providers", providerId, "enabled"], value: enabled }], copy.actionToggleEnabledBusy);
-      setProviderActionFeedback({ kind: "enabled", providerId, phase: "success", message: enabled ? copy.enabledChangeSaved : copy.disabledChangeSaved });
+      const message = enabled ? copy.enabledChangeSaved : copy.disabledChangeSaved;
+      setProviderActionFeedback({ kind: "enabled", providerId, phase: "success", message });
+      toast(message, { tone: "success" });
       return true;
     } catch (error) {
       const message = markError(error);
       setProviderActionError(message);
       setProviderActionFeedback({ kind: "enabled", providerId, phase: "error", message });
+      toast(copy.providerToggleFailed, { tone: "danger" });
       return false;
     }
   }

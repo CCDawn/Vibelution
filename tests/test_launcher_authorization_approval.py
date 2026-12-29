@@ -54,3 +54,38 @@ async def test_governed_upgrade_refuses_project_id_that_cannot_be_displayed(tmp_
             }, governed=True)
     finally:
         unbind_actions(service)
+
+def test_authorization_preview_accepts_an_already_decoded_arguments_object(monkeypatch):
+    """Host adapters may deliver arguments_json as a mapping instead of a string."""
+
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: True)
+    result = _assistant_management_summary({
+        "action": "authorization_upgrade",
+        "arguments_json": {
+            "project_id": "registered:1",
+            "request_id": "request-1",
+            "expected_scopes": ["agents:read"],
+            "add_scopes": ["tasks:read"],
+        },
+    })
+    assert result["assistantAction"] == "authorization_upgrade"
+    assert result["assistantTargets"]["project_id"] == "registered:1"
+    assert result["assistantAddedScopes"] == ["tasks:read"]
+    assert not result.get("assistantArgumentsInvalid")
+
+
+def test_agent_cleanup_preview_accepts_an_already_decoded_arguments_object(monkeypatch):
+    """The purge projection shares the same string-or-mapping decode."""
+
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: True)
+    result = _assistant_management_summary({
+        "action": "agent_purge",
+        "arguments_json": {
+            "project_id": "registered:1",
+            "request_id": "purge-1",
+            "agent_id": "agent-1",
+            "expected_config_revision": 9007199254740993,
+        },
+    })
+    assert result["assistantAction"] == "agent_purge"
+    assert not result.get("assistantArgumentsInvalid")
