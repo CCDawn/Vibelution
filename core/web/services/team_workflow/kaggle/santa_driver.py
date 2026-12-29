@@ -39,6 +39,11 @@ def _ask(run, contexts):
         for role, context in pending.items():
             view.calls += 1
             agents[role].status = "running"
+            choice = santa_native.selection(run.bindings.get(role, {}), context)
+            if choice:
+                agents[role].modelId = choice["modelSelection"]["modelId"]
+                agents[role].escalationReason = choice["escalationReason"]
+                view.model = ", ".join(dict.fromkeys(a.modelId for a in view.agents))
             task = {
                 "callNo": view.calls,
                 "role": role,
@@ -47,6 +52,8 @@ def _ask(run, contexts):
                 "status": "reserved",
                 "reservedAt": time.time(),
             }
+            if choice:
+                task.update(choice)
             if attempt:
                 task["retryOf"] = jobs_before_retry[role]["callNo"]
             run.record["calls"].append(task)

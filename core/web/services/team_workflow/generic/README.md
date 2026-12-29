@@ -355,3 +355,28 @@ cannot outlive the binding, and the flow lock is held before campaign and child
 authorization locks across final integration. Native tool approval, candidate
 validation, independent review and operator-controlled deployment remain in force.
 These contracts do not claim a successful unattended live candidate campaign.
+
+### Role models
+
+The Agent step’s **角色模型** dialog sets an optional `modelPolicy` with a library
+`modelRef` and an operator-selected stronger `escalateTo`. Unconfigured steps
+retain the member default. These decisions require text-only members without
+delegation. They use the compact native decision context and cannot be combined
+with automatic repair. The flow pins member configuration and model mapping at
+start. A change, fallback, tool call, missing usage or mismatched model blocks
+handoff. Inspect the attempt's `verifiedModelId` and `escalationReason`.
+
+For `outcome_v1`, a failed `no_progress` with evidence can trigger one new
+Session per step per run. This signal is the member's report. The stronger model
+receives the evidence for reassessment. Provider failures and malformed answers
+never trigger escalation. Set `independentReviewOf` to the previous Agent step's
+ID for a second member to review its output. Both steps require explicit models.
+The reviewer must return a successful structured verdict with evidence. Even
+upgrade targets must differ across these two roles by upstream model name.
+
+Santa accepts `roleModels` on a single start command for method, engineer,
+critic, reviewer and lead. It uses the same model choices and pins. Its signal
+is two consecutive measured arms without improvement from verified history or
+the current evaluation. The next scheduled call uses the selected upgrade while
+the stall persists. The call limit is unchanged. The reviewer must differ from
+all four other roles. No policy is persisted to member settings.

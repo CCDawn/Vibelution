@@ -226,7 +226,8 @@ def lookup(attempt, evidence):
 def submit(team_id, attempt, evidence):
     options = {"mode": "santa"} if attempt.get("mode") == "santa" else {}
     current = bind(team_id, attempt["agentId"], attempt.get("role", "lead"), **options)
-    if any(attempt[key] != value for key, value in current.items()):
+    expected = attempt.get("memberBinding", attempt)
+    if any(expected[key] != value for key, value in current.items()):
         raise NativeDecisionError("native_binding_changed")
     return native.submit_pinned(
         attempt, _checked_prompt(attempt, evidence), attempt["configHash"]
@@ -265,52 +266,13 @@ def stop(attempt):
 
 def settle(attempt, result):
     """Read exact terminal event receipts and aggregate every recovered Turn's usage."""
-    from core.web.services import session_service as sessions
+    from ..role_models import usage
 
-    events = sessions._load_session_conversation_events_cached(attempt["sessionId"])
-    turns = [attempt["originTurnId"], *attempt["recoveryTurnIds"]]
-    receipt_ids = []
-    input_tokens = output_tokens = 0
-    unknown = tools = model_changed = False
-    terminal_types = {
-        sessions.EVENT_TURN_COMPLETED,
-        sessions.EVENT_TURN_FAILED,
-        sessions.EVENT_TURN_INTERRUPTED,
-    }
-    for turn_id in turns:
-        terminal = next(
-            (
-                e
-                for e in reversed(events)
-                if e.turn_id == turn_id and e.event_type in terminal_types
-            ),
-            None,
-        )
-        if terminal is None:
-            unknown = True
-            continue
-        receipt_ids.append(terminal.event_id)
-        payload = terminal.payload or {}
-        tools |= bool(payload.get("toolReceipt"))
-        usage = payload.get("llmUsage") or {}
-        if usage.get("source") == "not_called":
-            continue
-        counts = (usage.get("inputTokens"), usage.get("outputTokens"))
-        if usage.get("source") != "provider_usage" or any(
-            type(n) is not int or n < 0 for n in counts
-        ):
-            unknown = True
-            continue
-        model_changed |= usage.get("llmModelId") != attempt["modelId"]
-        input_tokens += counts[0]
-        output_tokens += counts[1]
-    receipt = {
-        **project(attempt),
-        "terminalEventIds": receipt_ids,
-        "inputTokens": input_tokens,
-        "outputTokens": output_tokens,
-        "usageKnown": not unknown,
-    }
+    stats = usage(attempt, attempt["modelId"])
+    tools = stats.pop("tools")
+    model_changed = stats.pop("modelChanged")
+    failed = stats.pop("failed")
+    receipt = {**project(attempt), **stats}
     text = result.get("assistantText", "")
     decision = None
     if (
@@ -324,8 +286,8 @@ def settle(attempt, result):
             and result.get("terminalStatus")
             in {"failed", "failed_runtime", "failed_provider"}
             and result.get("turnId") == attempt["turnId"]
-            and len(receipt_ids) == len(turns)
-            and terminal.event_type == sessions.EVENT_TURN_FAILED
+            and len(stats["terminalEventIds"]) == 1 + len(attempt["recoveryTurnIds"])
+            and failed
             and not tools
             and not model_changed
         ):
@@ -336,7 +298,7 @@ def settle(attempt, result):
         reason = "native_tool_activity"
     elif model_changed:
         reason = "native_model_mismatch"
-    elif unknown or not output_tokens:
+    elif not stats["usageKnown"] or not stats["outputTokens"]:
         reason = "native_usage_unknown"
     elif not text or len(text.encode()) > 128 * 1024:
         reason = "native_invalid_decision"

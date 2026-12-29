@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Plus, Save, Trash2 } from "lucide-react";
 import { VButton, VCheckbox, VInput, VSelect, VSkeleton, VTextarea } from "../../../components/vui";
 import { useShellI18n } from "../../../i18n/useShellI18n";
 import { KIND_LABEL, type Flow, type InputField, type Step, type WorkflowMember } from "./workflowModel";
+import { RoleModels } from "../RoleModels";
 import styles from "./WorkflowInspector.styles";
 
 const field = styles.text1;
@@ -51,6 +52,11 @@ export function WorkflowDesignFields({ flow, step, members, loading, onStep, onF
           </div>)}
         </> : <>
           {step.kind !== "human" && <Field label="负责成员"><PendingSlot loading={loading}><VSelect aria-label={isZh ? "负责成员" : "Responsible member"} selectedKey={step.owner || "__collect__"} onSelectionChange={key => onStep({ owner: key === "__collect__" ? "" : String(key) })} options={[...(step.kind === "output" ? [{ id: "__collect__", label: "直接交付已有结果" }] : []), ...members.map(item => ({ id: item.id, label: item.available ? item.name : `${item.name}（不可用）`, disabled: !item.available }))]}/></PendingSlot></Field>}
+          {step.kind === "agent" && !flow.failureRecovery && !loading && <RoleModels key={flow.id + "/" + step.id} zh={isZh}
+            roles={[{ id: step.id, label: step.label }]} value={step.modelPolicy ? { [step.id]: step.modelPolicy } : {}}
+            previous={review && review.owner !== step.owner ? review.modelPolicy : null} independent={!!step.independentReviewOf}
+            onApply={(models, independent) => onStep({ modelPolicy: models[step.id] ?? null, independentReviewOf: independent ? review.id : "",
+              resultContract: independent || models[step.id]?.escalateTo ? "outcome_v1" : step.independentReviewOf || step.modelPolicy?.escalateTo ? "text" : step.resultContract })}/>}
           {step.kind === "human" && (step.returnTo || canReturn) && <>
             <VCheckbox isSelected={Boolean(step.returnTo)} onChange={enabled => onStep({ returnTo: enabled ? delivery.id : "" })}>
               退回负责人补做并重新复核

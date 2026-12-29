@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 
+from ..role_models import RoleModel
+
 
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -54,10 +56,18 @@ class Step(Contract):
     researchSource: ResearchSource | None = None
     sessionSource: SessionSource | None = None
     returnTo: str = Field(default="", max_length=80)
+    modelPolicy: RoleModel | None = None
+    independentReviewOf: str = Field(default="", max_length=80)
     expectedAgentConfigHash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def explicit_research_source(self):
+        if self.modelPolicy and self.kind != "agent":
+            raise ValueError("仅 Agent 步骤可以指定模型。")
+        if self.independentReviewOf and not self.modelPolicy:
+            raise ValueError("独立复核需要指定模型。")
+        if (self.independentReviewOf or (self.modelPolicy and self.modelPolicy.escalateTo)) and self.resultContract != "outcome_v1":
+            raise ValueError("升级或独立复核需要明确的业务结果和证据。")
         if self.expectedAgentConfigHash is not None and self.kind != "agent":
             raise ValueError("Only Agent steps can pin an Agent configuration")
         if self.kind == "research":
@@ -202,6 +212,13 @@ class Flow(Contract):
         if not self.name.strip() or any(not item.label.strip() for item in [*self.fields, *self.steps]):
             raise ValueError("流程名称和字段、步骤名称不能为空。")
         for index, gate in enumerate(self.steps):
+            if gate.modelPolicy and self.failureRecovery:
+                raise ValueError("角色模型策略不叠加自动修复。")
+            if gate.independentReviewOf:
+                previous = self.steps[index - 1]
+                if (not index or previous.id != gate.independentReviewOf or not previous.modelPolicy
+                        or previous.owner.strip() == gate.owner.strip()):
+                    raise ValueError("独立复核需要上一位不同成员的显式模型配置。")
             if not gate.returnTo:
                 continue
             # A targeted return can replay exactly one delivery and its independent review.
@@ -258,6 +275,9 @@ class Attempt(Contract):
     status: Literal["dispatching", "running", "completed", "failed", "stopped"]
     key: str
     promptHash: str = ""
+    modelSelection: dict[str, str] | None = None
+    verifiedModelId: str = ""
+    escalationReason: str = ""
     failureCode: str = ""
     failureOrigin: Literal["native", "result_contract"] = "native"
 

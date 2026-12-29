@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   readSantaResearch, santaResearchCommand,
-  type Competition, type SantaResearch, type SantaResearchAction,
+  type Competition, type SantaResearch, type SantaResearchAction, type SantaRoleModels,
 } from "../../api/kaggle";
-import { type ReactNode } from "react";
+import { RoleModels } from "../teams/RoleModels";
+import { useState, type ReactNode } from "react";
 import { ArrowDownRight, Check, ChevronDown, ClipboardCheck, Clock3, CodeXml, Compass, FlaskConical, Layers3, LockKeyhole, Play, ScanSearch, Square } from "lucide-react";
 import { VButton, VMetricChip, VPanel, VStatusChip } from "../../components/vui";
 import { ResearchDashboard, type ResearchMember } from "../teams/ResearchDashboard";
@@ -51,7 +52,8 @@ export function santaMembers(state: SantaResearch | undefined, t: Translate) {
       id: role, name: t(cn, en), icon: [FlaskConical, CodeXml, ScanSearch, ClipboardCheck, Compass][i],
       status: agentStatus[progress as keyof typeof agentStatus] ?? progress,
       tone: progress === "failed" ? "danger" : progress === "running" ? "accent" : progress === "done" ? "success" : "neutral",
-      note: agent?.note || task, detail: agent?.note ? task : undefined,
+      note: agent?.note || task,
+      detail: agent?.modelId ? (agent.escalationReason ? t("已升级 · ", "Upgraded · ") : "") + agent.modelId : agent?.note ? task : undefined,
     };
   });
   return members;
@@ -66,6 +68,9 @@ export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, 
   datasetVerified: boolean;
 }) {
   const t: Translate = (cn, en) => zh ? cn : en;
+  const [draft, setDraft] = useState<{ scope: string; models: SantaRoleModels }>();
+  const scope = JSON.stringify([item.teamId, item.campaignId, item.snapshotId]);
+  const models = draft?.scope === scope ? draft.models : {};
   const cache = useQueryClient();
   const queryKey = ["santa-research", item.teamId, item.researchProjectId, item.campaignId, item.snapshotId];
   const query = useQuery({
@@ -75,9 +80,9 @@ export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, 
   });
   const command = useMutation({
     mutationFn: ({ action, runId }: { action: SantaResearchAction; runId: string | null }) =>
-      santaResearchCommand(item, action, runId),
+      santaResearchCommand(item, action, runId, Object.keys(models).length ? models : undefined),
     onMutate: () => cache.cancelQueries({ queryKey, exact: true }),
-    onSuccess: data => cache.setQueryData(queryKey, data),
+    onSuccess: data => { cache.setQueryData(queryKey, data); setDraft(undefined); },
     onSettled: () => { void cache.invalidateQueries({ queryKey, exact: true }); },
   });
   const state = query.data;
@@ -151,6 +156,9 @@ export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, 
     </>}
     usage={state ? { label: t("模型调用", "Model calls"), used: state.calls, limit: state.callLimit } : undefined}
     aside={<>
+      {!active && !command.isPending && <RoleModels key={scope} zh={zh} value={models}
+        roles={roles.map(([id, cn, en]) => ({ id, label: t(cn, en) }))}
+        onApply={next => setDraft({ scope, models: next })}/>}
       {files}
       {!active && <VButton variant="secondary" onPress={() => send("start_dataset")} isDisabled={!canStart || !datasetVerified}
         disabledReason={!datasetVerified ? t("题集实验需要先核验 ZIP。", "Verify the ZIP first.") : undefined}>

@@ -34,6 +34,8 @@ _ACTIVE = ("running", "stopping")
 
 class Agent(BaseModel):
     role: str
+    modelId: str = ""
+    escalationReason: str = ""
     status: Literal["waiting", "running", "done", "failed"] = "waiting"
     note: str = ""
 
@@ -209,6 +211,10 @@ class Run:
             runId=uuid4().hex,
             model=", ".join(dict.fromkeys(row["modelId"] for row in bindings.values())),
         )
+        if bindings and all("routes" in row for row in bindings.values()):
+            for agent in self.view.agents:
+                agent.modelId = bindings[agent.role]["routes"]["base"]["modelId"]
+            self.view.model = ", ".join(dict.fromkeys(a.modelId for a in self.view.agents))
         self.scope = scope
         self.ds = ds
         self.bindings = bindings
@@ -331,7 +337,7 @@ def _schedule(run):
     ).start()
 
 
-def command(scope, action, snapshot_id, run_id):
+def command(scope, action, snapshot_id, run_id, *, role_models=None):
     home, _ = _location(scope)
     home.mkdir(mode=0o700, exist_ok=True)
     with (
@@ -354,7 +360,18 @@ def command(scope, action, snapshot_id, run_id):
             raise campaigns.CampaignConflict("研究任务已在运行或操作无效")
         ds = _dataset(scope, view) if action == "start_dataset" else None
         bindings = santa_native.bindings(scope.teamId)
+        if role_models is not None:
+            try:
+                bindings = santa_native.configure(bindings, role_models)
+            except ValueError as exc:
+                raise campaigns.CampaignConflict(str(exc)) from exc
         run = Run(home, scope, view.snapshotId, ds, bindings)
+        if role_models is not None:
+            run.record["roleModels"] = {
+                key: {"modelRef": row["routes"]["base"]["modelId"],
+                      "escalateTo": row["routes"].get("upgrade", {}).get("modelId")}
+                for key, row in bindings.items()
+            }
         run.save()
         try:
             _schedule(run)

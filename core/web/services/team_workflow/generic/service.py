@@ -6,7 +6,7 @@ import json
 import re
 from datetime import datetime, timezone
 
-from . import native, store
+from . import native, routing, store
 from .models import Command, Flow, Run, StartRun
 from core.web.services.team import team_admission
 
@@ -161,6 +161,8 @@ def _start_run(team_id: str, flow_id: str, payload: dict, *, source_hint=None, s
                 status="running", current=0, revision=1, messages=["流程已创建。"],
                 createdAt=timestamp, updatedAt=timestamp,
             ).model_dump()
+            if routes := routing.freeze(record["flow"]):
+                record["_roleModels"] = routes
             record["_createFingerprint"] = fingerprint
             record["_taskRosterVersion"] = 1
             if supervised(record):
@@ -467,12 +469,24 @@ def _prompt(record: dict, step: dict, *, recovery_source: dict | None = None) ->
                     data["reviewSource"] = source
                 else:
                     data["reviewFeedback"] = _verified_output(review)[:12000]
+    if step.get("modelPolicy") and _current_attempt(record).get("escalationReason"):
+        previous = record["attempts"][-2]
+        from .result_contract import evaluate_result
+        blocked = evaluate_result("outcome_v1", _verified_output(previous))
+        if blocked["failureCode"] != "no_progress":
+            raise store.WorkflowError("原始停滞证据不可复核。")
+        data["stalledEvidence"] = blocked["evidenceRefs"]
     context = json.dumps(data, ensure_ascii=False)
     revision_request = "用户要求修改上次结果，请根据步骤要求复核并改进。\n" if data["previousVersion"] else ""
     result_instruction = ("\n最终必须只输出JSON：{\"taskStatus\":\"succeeded或failed\","
         "\"problemCode\":\"失败时的稳定问题码，成功时空串\",\"evidenceRefs\":[\"证据引用\"]}。"
         "工具报错或目标未达成时返回failed，不能把正常结束回答当成任务成功。\n"
         if step.get("resultContract") == "outcome_v1" else "")
+    if step.get("independentReviewOf"):
+        result_instruction += "请独立复核上一步交付，检查原始依据和反例。错误或无法核实时返回 failed。\n"
+    if (step.get("modelPolicy") or {}).get("escalateTo"):
+        result_instruction += ("你是升级复核者，请依据 stalledEvidence 尝试不同方法，仍未解决须返回 failed。\n"
+                               if "stalledEvidence" in data else "确认无进展时返回 failed 和 no_progress，并列明可复核证据。\n")
     return (f"团队流程：{record['flow']['name']}\n步骤：{step['label']}\n"
             f"步骤要求：\n{step['instruction']}\n{revision_request}{result_instruction}"
             + (prompt_context(record, step, source=recovery_source)
@@ -597,6 +611,8 @@ def _reconcile_run(team_id: str, run_id: str, *, recovery_source: dict | None = 
                            "sessionId": "", "turnId": "", "status": "dispatching",
                            "key": "gw-" + digest([str(target), run_id, step["id"], number])[:48],
                            "promptHash": ""}
+                if step.get("modelPolicy"):
+                    routing.reserve(record, step, attempt)
                 record["attempts"].append(attempt)
                 record.pop("_repeat", None)
                 _changed(target, record, f"准备执行：{step['label']}。")
@@ -661,6 +677,8 @@ def _reconcile_run(team_id: str, run_id: str, *, recovery_source: dict | None = 
                 _changed(target, record, "原生会话已结束，流程已停止。")
             elif snapshot.get("terminalStatus") in SUCCESS and snapshot.get("assistantTurnId") == attempt["turnId"] and snapshot.get("assistantText"):
                 from .result_contract import evaluate_result
+                if step.get("modelPolicy"):
+                    routing.verify(attempt, snapshot)
                 result = evaluate_result(step.get("resultContract", "text"), snapshot["assistantText"])
                 if result["succeeded"]:
                     attempt["status"] = "completed"
@@ -673,6 +691,9 @@ def _reconcile_run(team_id: str, run_id: str, *, recovery_source: dict | None = 
                     _changed(target, record, f"已完成：{step['label']}。")
                 else:
                     attempt.update(status="failed", failureOrigin="result_contract", failureCode=result["failureCode"])
+                    if len(record["attempts"]) < MAX_ATTEMPTS and routing.escalate(record, step, result):
+                        _changed(target, record, "本步报告无进展，按配置升级模型复核一次。")
+                        return
                     record.update(status="failed", error="步骤业务结果未通过，请查看原生会话证据。")
                     _changed(target, record, "原生回答已结束，步骤业务结果仍失败。")
             else:

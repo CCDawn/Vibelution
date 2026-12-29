@@ -7,7 +7,9 @@ from collections.abc import Callable
 from sqlite3 import Error as SQLiteError
 
 from core.infrastructure.canonical_json import sha256_hex
+from core.research.autonomy.exploration import stalled
 
+from .. import role_models
 from . import native_run
 
 _CALL_TIMEOUT = 240.0
@@ -30,6 +32,25 @@ def bindings(team_id: str) -> dict:
     return roster
 
 
+def configure(roster: dict, policies: dict) -> dict:
+    if set(policies) != set(native_run.ROLES):
+        raise ValueError("请完整指定科研团队五个角色的模型。")
+    routes = {key: role_models.freeze(value) for key, value in policies.items()}
+    role_models.require_independent(routes["reviewer"], [v for k, v in routes.items() if k != "reviewer"])
+    return {key: {**row, "routes": routes[key]} for key, row in roster.items()}
+
+
+def selection(binding: dict, context: dict) -> dict:
+    if "routes" not in binding:
+        return {}
+    # Only the evaluator and verified recall populate these fields.
+    observations = list(context.get("history", []))
+    stats = context.get("results", {})
+    for key in stats.get("unique", {}):
+        observations.append({"gain": stats["before"] - stats[key.lower()]})
+    return role_models.choose(binding["routes"], "measured_stall" if stalled(observations) else "")
+
+
 def _cancellation(stopped: Callable[[], bool], deadline: float) -> str:
     if stopped():
         return "native_stopped"
@@ -50,6 +71,8 @@ def _finish(attempt, reason, *, decision=None, receipt=None, usage_known=False):
         else receipt
     )
     result["callNo"] = attempt["callNo"]
+    if "modelSelection" in attempt:
+        result["escalationReason"] = attempt["escalationReason"]
     if "modelName" in attempt:
         result["modelName"] = attempt["modelName"]
     result["status"] = "failed" if reason else "completed"
@@ -131,6 +154,9 @@ def ask(
     attempt.update({field: binding[field] for field in _BINDING_FIELDS})
     if not isinstance(context, dict):
         return _finish(attempt, "santa_invalid_context", usage_known=True)
+    if choice := selection(binding, context):
+        attempt["memberBinding"] = {field: binding[field] for field in _BINDING_FIELDS}
+        attempt.update(**choice, **choice["modelSelection"])
     attempt["recheck"] = role == "reviewer" and "disputed" in context
     evidence = {
         "id": key,

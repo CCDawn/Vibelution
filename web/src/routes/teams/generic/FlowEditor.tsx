@@ -34,6 +34,7 @@ export function FlowEditor({ loading, flow, selectedId, mode, run, members, onSe
         const state = states[stateKey];
         const Icon = kindIcons[step.kind];
         const Status = state.icon;
+        const attempt = mode === "run" ? run?.attempts?.filter(a => a.nodeId === step.id).at(-1) : undefined;
         const selected = (selectedId || flow.steps[0]?.id) === step.id;
         return <li key={step.id} className={styles.part3}>
           {index < flow.steps.length - 1 && <span aria-hidden="true" className={styles.part4}><ArrowDown size={12} className={styles.part5}/></span>}
@@ -42,6 +43,7 @@ export function FlowEditor({ loading, flow, selectedId, mode, run, members, onSe
             {loading && <div className={styles.pendingOverlay}><VSkeleton className={styles.pendingTitle}/><VSkeleton className={styles.pendingInstruction}/><VSkeleton className={styles.pendingMeta}/></div>}
             <span className={styles.part6}><span className={"flex h-7 w-7 shrink-0 items-center justify-center rounded-lg " + (step.kind === "human" ? "bg-[var(--vui-status-warning-bg)] text-[var(--vui-status-warning-fg)]" : selected ? "bg-[var(--vui-status-info-bg)] text-[var(--accent-cool)]" : "bg-[var(--vui-surface-row)] text-[var(--fg-secondary)]")}><Icon size={15}/></span><span className={styles.part7} title={step.label}>{step.label || "未命名步骤"}</span><span className={styles.part8}>{KIND_LABEL[step.kind]}</span></span>
             <span className={styles.part9}>{step.instruction || "点击配置这一步的执行要求。"}</span>
+            {attempt?.verifiedModelId && <span className={styles.part9}>{attempt.escalationReason ? "升级后核实" : "实际模型"} · {attempt.verifiedModelId}</span>}
             <span className={styles.part10}><span className={styles.part11}><UserRound size={11}/><span className={styles.ownerName} title={ownerName(step.owner)}>{ownerName(step.owner) || "未分配"}</span></span><span className={styles.statusLabel+" "+state.color}><Status size={11} className={stateKey === "running" ? "animate-spin motion-reduce:animate-none" : ""}/>{state.label}</span></span>
           </VNativeButton>
         </li>;

@@ -203,6 +203,7 @@ export function santaDataCommand({teamId,researchProjectId,campaignId,snapshotId
   return post<SantaData>(root+"/"+encodeURIComponent(campaignId)+"/santa-data",{teamId,researchProjectId,snapshotId,action});
 }
 
+export type SantaRoleModels = Record<string, import("./types/genericTeamWorkflow").RoleModel>;
 export type SantaResearchAction = "start_proxy" | "start_dataset" | "stop";
 export type SantaResearch = {
   status: "idle" | "running" | "stopping" | "stopped" | "completed" | "failed";
@@ -226,7 +227,7 @@ export type SantaResearch = {
   bronzeAt: string;
   reason: string | null;
   submissionEligible: false;
-  agents: Array<{ role: string; status: string; note: string }>;
+  agents: Array<{ role: string; status: string; note: string; modelId?: string; escalationReason?: string }>;
   rounds: Array<{
     round: number;
     a: number | null;
@@ -254,9 +255,10 @@ export function santaResearchCommand(
   { teamId, researchProjectId, campaignId, snapshotId }: Competition,
   action: SantaResearchAction,
   runId: string | null,
+  roleModels?: SantaRoleModels,
 ) {
   const path = root + "/" + encodeURIComponent(campaignId) + "/santa-research";
-  return post<SantaResearch>(path, { teamId, researchProjectId, snapshotId, action, runId });
+  return post<SantaResearch>(path, { teamId, researchProjectId, snapshotId, action, runId, ...(roleModels && action !== "stop" ? { roleModels } : {}) });
 }
 
 export type PuzzleLayout = {

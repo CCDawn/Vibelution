@@ -35,6 +35,8 @@ def freeze_repair_template(team_id: str, flow: dict) -> dict | None:
     template = Flow.model_validate(store.read(store.path(team_id, "flows", policy["repairFlowId"]))).model_dump()
     steps = [step for step in template["steps"] if service.executable(step)]
     fields = template["fields"]
+    if any(step.get("modelPolicy") for step in steps):
+        raise store.WorkflowError("自动修复模板不支持角色模型策略。")
     if (template.get("failureRecovery") or len(steps) < 3
             or steps[0]["owner"] != policy["directorAgentId"]
             or steps[-1]["owner"] != policy["reviewerAgentId"]

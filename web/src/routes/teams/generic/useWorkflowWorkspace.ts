@@ -18,6 +18,8 @@ function sameSubmittedFlow(a: Flow, b: Flow) {
   const content = ({ revision: _revision, updatedAt: _updatedAt, ...flow }: Flow) => ({ ...flow,
     failureRecovery: flow.failureRecovery ?? null,
     steps: flow.steps.map(step => ({ ...step, returnTo: step.returnTo ?? "", resultContract: step.resultContract ?? "text",
+      modelPolicy: step.modelPolicy ? { ...step.modelPolicy, escalateTo: step.modelPolicy.escalateTo ?? null } : null,
+      independentReviewOf: step.independentReviewOf ?? "", expectedAgentConfigHash: step.expectedAgentConfigHash ?? null,
       researchSource: step.researchSource ?? null, sessionSource: step.sessionSource ?? null })),
   });
   const encode = (flow: Flow) => JSON.stringify(content(flow), (_key, value) =>

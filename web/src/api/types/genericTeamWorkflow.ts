@@ -6,7 +6,12 @@ export type WorkflowInput = {
   options: string[];
 };
 
+export type RoleModel = { modelRef: string; escalateTo?: string | null };
+
 export type WorkflowStep = {
+  modelPolicy?: RoleModel | null;
+  independentReviewOf?: string;
+  expectedAgentConfigHash?: string | null;
   id: string;
   label: string;
   kind: "input" | "agent" | "human" | "output" | "research" | "session";
@@ -95,6 +100,8 @@ export type TeamFlowRun = {
     turnId: string;
     status: string;
     key: string;
+    verifiedModelId?: string;
+    escalationReason?: string;
     failureCode?: string;
     failureOrigin?: "native" | "result_contract";
   }[];

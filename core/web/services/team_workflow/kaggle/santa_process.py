@@ -97,6 +97,8 @@ def execute(scope: santa_data.Scope, run_id: str) -> None:
     try:
         run.check()
         run.bindings = santa_native.bindings(scope.teamId)
+        if "roleModels" in run.record:
+            run.bindings = santa_native.configure(run.bindings, run.record["roleModels"])
         if sha256_hex(run.bindings) != run.record["bindingHash"]:
             raise ValueError("member_changed")
         if run.view.source == "dataset":

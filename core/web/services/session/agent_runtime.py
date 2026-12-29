@@ -1118,6 +1118,11 @@ def _create_chat_agent_for_session(
             }.items()
             if value
         }
+        # Agent construction reloads the directory. Carry the already resolved
+        # slot so a per-turn selection cannot revert to the member default.
+        model_ref = str(getattr(resolved_llm, "model_ref", "") or "").strip()
+        if model_ref:
+            runtime_agent_binding["llmBindings"] = {runtime_agent_binding["llmSlot"]: {"modelId": model_ref}}
     runtime_agent = s.call_agent_factory_with_supported_kwargs(
         s.create_chat_agent,
         mode=mode,

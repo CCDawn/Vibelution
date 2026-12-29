@@ -28,6 +28,7 @@ from core.web.services.team_workflow.kaggle import (
     workspace,
 )
 from core.web.services.team_workflow.kaggle.jobs import KaggleJobs
+from core.web.services.team_workflow.role_models import RoleModel
 from core.web.services.team_workflow.research_projects import (
     ResearchProjectNotFoundError,
 )
@@ -314,6 +315,7 @@ class SantaResearchCommand(BaseModel):
     researchProjectId: str = Field(min_length=1, max_length=160)
     snapshotId: str = Field(pattern="^[a-f0-9]{64}$")
     action: santa_research.Action
+    roleModels: dict[str, RoleModel] | None = Field(default=None, max_length=5)
     runId: str | None = Field(pattern="^[a-f0-9]{32}$")
 
 
@@ -347,7 +349,8 @@ def kaggle_santa_research_command(
             campaignId=campaign_id,
         )
         return santa_research.command(
-            scope, payload.action, payload.snapshotId, payload.runId
+            scope, payload.action, payload.snapshotId, payload.runId,
+            **({"role_models": payload.roleModels} if payload.roleModels is not None else {}),
         )
 
 

@@ -89,8 +89,14 @@ def submit(attempt: dict, prompt: str) -> str:
 def _research_metadata(attempt):
     # Only pinned, text-only research turns opt in. This is part of the
     # admission fingerprint, including recovery from a lost acknowledgement.
-    if attempt.get("compactResearch") is True:
+    if attempt.get("compactResearch") is True or attempt.get("modelSelection"):
         return {"kind": "research_decision_v1"}
+    return None
+
+
+def _selection(attempt: dict) -> dict | None:
+    if route := attempt.get("modelSelection"):
+        return {"modelId": route["modelId"], "modelRef": route["modelId"], "providerId": route["providerId"]}
     return None
 
 
@@ -102,6 +108,7 @@ def _submit(attempt: dict, prompt: str, *, read_only: bool = False) -> str:
         attempt["sessionId"], prompt, client_submission_id=attempt["key"],
         message_source="generic_team_workflow", lightweight_response=True,
         include_started_turn_id=True, message_metadata=_research_metadata(attempt),
+        **({"model_selection": _selection(attempt)} if attempt.get("modelSelection") else {}),
     )
     turn_id = str(result.get("turnId") or result.get("startedTurnId") or "")
     if not turn_id:
@@ -109,9 +116,24 @@ def _submit(attempt: dict, prompt: str, *, read_only: bool = False) -> str:
     return turn_id
 
 
+def live_config(agent_id: str) -> dict:
+    from core.web.services import session_service as sessions
+    from core.web.services.agent_config_authority import canonical_agent_config_payload
+    from core.web.services.external_management.native import NativeAgentGateway
+
+    gateway = NativeAgentGateway(sessions.PROJECT_ROOT)
+    directory = gateway._owners()
+    with directory._STATE_LOCK:
+        rows = [row for row in directory.load_state().get("agents", [])
+                if row.get("agentId") == agent_id]
+        config = canonical_agent_config_payload(rows[0]) if len(rows) == 1 else {}
+        live = ({**config, "toolPolicy": directory._effective_agent_tool_policy(
+            config["toolPolicy"], config["delegationPolicy"])} if config else {})
+    return live
+
+
 def submit_pinned(attempt: dict, prompt: str, expected_hash: str) -> str:
     """Recover an accepted Turn, or validate the live config before first submit."""
-    from core.web.services.agent_config_authority import canonical_agent_config_payload
     from core.web.services import session_service as sessions
     from core.web.services.external_management.native import NativeAgentGateway
     from core.web.services.external_management.store import digest
@@ -123,18 +145,16 @@ def submit_pinned(attempt: dict, prompt: str, expected_hash: str) -> str:
         if accepted := _accepted_pinned_turn(attempt, prompt):
             return accepted
         gateway = NativeAgentGateway(sessions.PROJECT_ROOT)
-        directory = gateway._owners()
-        with directory._STATE_LOCK:
-            rows = [row for row in directory.load_state().get("agents", [])
-                    if row.get("agentId") == attempt["agentId"]]
-            config = canonical_agent_config_payload(rows[0]) if len(rows) == 1 else {}
-            live = ({**config, "toolPolicy": directory._effective_agent_tool_policy(
-                config["toolPolicy"], config["delegationPolicy"])} if config else {})
+        live = live_config(attempt["agentId"])
         current = gateway.current_compiled(attempt["agentId"])
         compiled = gateway.compiled(attempt["agentId"], attempt["sessionId"])
         if (not live or digest(live) != expected_hash or not current or not compiled
                 or digest(current) != expected_hash or digest(compiled) != expected_hash):
             raise WorkflowError("Agent执行配置与原团队计划不一致；已保留原任务，停止派发。")
+        if route := attempt.get("modelSelection"):
+            from ..role_models import resolve
+            if route != resolve(route["modelId"]):
+                raise WorkflowError("角色模型映射已变化，停止派发。")
         if _research_metadata(attempt) and (
             live["toolPolicy"].get("allowedTools") != []
             or live["delegationPolicy"].get("allowSubagents")
@@ -160,7 +180,7 @@ def _accepted_pinned_turn(attempt: dict, prompt: str) -> str:
     options = {"content": prompt, "attachment_ids": None, "references": None,
                "mental_model_enabled": None, "runtime_status_enabled": None, "turn_mode": "",
                "write_intent": None, "message_metadata": _research_metadata(attempt), "message_source": "generic_team_workflow",
-               "turn_status_tail": None, "model_selection": None}
+               "turn_status_tail": None, "model_selection": _selection(attempt)}
     fingerprint = admission._session_submission_fingerprint(**options)
     for event in events:
         admission._validate_submission_event_fingerprint(
