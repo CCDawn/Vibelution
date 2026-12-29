@@ -1,5 +1,6 @@
 """One team-scoped Workflow Ledger stream. GET never initializes a store."""
 
+import json
 import time
 from contextlib import closing
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.infrastructure.canonical_json import sha256_hex
-from core.research.autonomy.contracts import RunView
+from core.research.autonomy.contracts import Plan, RunView
 from core.research.workflow.ledger import EventRecord, RunRecord, WorkflowLedgerStore
 from core.research.workflow.ledger.repository import WorkflowLedgerRepository
 from core.research.workflow.ledger.runtime import open_ledger_connection
@@ -19,6 +20,14 @@ WORKFLOW = "autonomous-research"
 VERSION = "1"
 STAGES = ("plan", "propose", "execute", "review", "decide", "done")
 STRUCTURE = sha256_hex([WORKFLOW, VERSION, STAGES])
+
+
+def structure(version):
+    if version == 1:
+        return STRUCTURE
+    return sha256_hex(
+        [WORKFLOW, str(version), (*STAGES[:2], "challenge", "allocate", *STAGES[2:])]
+    )
 
 
 class Checkpoint(BaseModel):
@@ -64,7 +73,7 @@ def _load(repo, team_id: str, run_id: str):
     if not row or row.team_id != team_id or row.workflow_id != WORKFLOW:
         raise store.NotFound("找不到该团队的研究记录。")
     event = repo.get_event_by_id(f"{run_id}:{row.run_version}")
-    if row.structure_hash != STRUCTURE or not event or event.run_id != run_id:
+    if not event or event.run_id != run_id:
         raise store.Conflict("缺少匹配的科研流程版本或检查点。")
     state = Checkpoint.model_validate_json(event.payload_json)
     view = state.view
@@ -72,7 +81,11 @@ def _load(repo, team_id: str, run_id: str):
         view.runId != run_id
         or view.revision != row.run_version
         or view.plan.teamId != team_id
-        or sha256_hex(view.plan.model_dump()) != row.input_snapshot_hash
+        or row.structure_hash != structure(view.plan.version)
+        or row.workflow_version_id != str(view.plan.version)
+        # Verify the original bytes as data before adding defaults to legacy plans.
+        or sha256_hex(json.loads(row.input_snapshot_json)) != row.input_snapshot_hash
+        or Plan.model_validate_json(row.input_snapshot_json) != view.plan
     ):
         raise store.Conflict("研究记录与已冻结任务书不一致。")
     return state
@@ -135,7 +148,7 @@ def append(state: Checkpoint, *, new=False):
                     run_id=run_id,
                     team_id=team_id,
                     workflow_id=WORKFLOW,
-                    workflow_version_id=VERSION,
+                    workflow_version_id=str(view.plan.version),
                     thread_id=run_id,
                     project_id=view.projectId,
                     question_id=run_id,
@@ -155,7 +168,7 @@ def append(state: Checkpoint, *, new=False):
                     created_at_ms=now,
                     updated_at_ms=now,
                     completed_at_ms=None,
-                    structure_hash=STRUCTURE,
+                    structure_hash=structure(view.plan.version),
                 )
             )
         else:

@@ -22,10 +22,9 @@ def pins(plan: Plan) -> dict[str, str]:
 
     directory = NativeAgentGateway(sessions.PROJECT_ROOT)._owners()
     hashes = {}
-    for binding in plan.members:
+    for binding in plan.members + plan.pool:
         if binding.role == "executor":
             continue  # The CPU adapter executes, never a model-generated shell.
-        native.validate_owner(plan.teamId, binding.agentId)
         with directory._STATE_LOCK:
             agent = directory._find_agent(directory.load_state(), binding.agentId)
             if not agent:
@@ -54,8 +53,9 @@ def pins(plan: Plan) -> dict[str, str]:
             or route.config.llm.get_profile(profile_id="primary").fallback
         ):
             raise store.WorkflowError("原生科研需要启用成员模型，并关闭自动回退。")
-        hashes[binding.role] = digest(config)
-        hashes[binding.role + "-route"] = digest(
+        key = binding.role if plan.version == 1 else binding.agentId
+        hashes[key] = digest(config)
+        hashes[key + "-route"] = digest(
             [
                 route.provider_id,
                 route.model_id,
@@ -71,7 +71,7 @@ def _request(state: Checkpoint, role: str) -> str:
     view = state.view
     mission = view.plan.mission
     facts = {
-        "task": mission.model_dump(),
+        "task": mission.model_dump(exclude={"maxRounds"}),
         "available": benchmarks.candidates(mission.domain),
     }
     if role == "proposer":
@@ -98,51 +98,9 @@ def ask(state: Checkpoint, role: str) -> dict | None:
     view = state.view
     member = next(m for m in view.plan.members if m.role == role)
     prompt = _request(state, role)
-    attempt = state.turns.setdefault(
-        role,
-        {
-            "agentId": member.agentId,
-            "key": "gw-" + sha256_hex([view.runId, role])[:48],
-            "sessionId": "",
-            "turnId": "",
-            "promptHash": sha256_hex(prompt),
-            "since": time.time(),
-        },
-    )
-    if attempt["promptHash"] != sha256_hex(prompt):
-        raise store.Conflict("原生请求已变更，请保留原任务。")
-    if not attempt["sessionId"]:
-        attempt["sessionId"] = native.create(
-            attempt, {"flow": {"name": "自主科研"}}, {"label": role}
-        )
+    reply = request(state, role, member.agentId, prompt, role)
+    if reply is None:
         return None
-    if not attempt["turnId"]:
-        attempt["turnId"] = native.submit_pinned(attempt, prompt, state.pins[role])
-        return None
-    result = native.snapshot(attempt)
-    if not result.get("terminal"):
-        if time.time() - attempt["since"] > 300:
-            raise store.Conflict("原生会话仍在等待回执，请核对后恢复。")
-        return None
-    if (
-        result.get("completionSource") != "turn_journal"
-        or result.get("terminalStatus")
-        not in {"ready", "completed", "done", "success", "succeeded"}
-        or not result.get("assistantTurnId")
-        or result["assistantTurnId"] != result.get("turnId")
-    ):
-        raise store.Conflict("原生会话没有可核验的完成回执。")
-    attempt["verifiedTurnId"] = result["turnId"]
-    text = result.get("assistantText") or ""
-    if len(text) > 4096:
-        raise ValueError("response exceeds contract")
-    reply = json.loads(text)
-    if (
-        not isinstance(reply, dict)
-        or not isinstance(reply.get("reason"), str)
-        or not 0 < len(reply["reason"].strip()) <= 160
-    ):
-        raise ValueError("reason missing")
     if role == "proposer":
         options = reply.get("options")
         if (
@@ -162,12 +120,87 @@ def ask(state: Checkpoint, role: str) -> dict | None:
     return reply
 
 
+def request(
+    state: Checkpoint, role: str, agent_id: str, prompt: str, pin: str
+) -> dict | None:
+    view = state.view
+    if (
+        view.plan.version == 2
+        and role not in state.turns
+        and len(state.turns) >= view.modelLimit
+    ):
+        raise store.Conflict("本次科研的原生会话额度已用完。")
+    attempt = state.turns.setdefault(
+        role,
+        {
+            "agentId": agent_id,
+            "key": "gw-" + sha256_hex([view.runId, role])[:48],
+            "sessionId": "",
+            "turnId": "",
+            "promptHash": sha256_hex(prompt),
+            "since": time.time(),
+        },
+    )
+    if attempt["agentId"] != agent_id or attempt["promptHash"] != sha256_hex(prompt):
+        raise store.Conflict("原生请求已变更，请保留原任务。")
+    if not attempt["sessionId"]:
+        attempt["sessionId"] = native.create(
+            attempt, {"flow": {"name": "自主科研"}}, {"label": role}
+        )
+        return None
+    if not attempt["turnId"]:
+        attempt["turnId"] = native.submit_pinned(attempt, prompt, state.pins[pin])
+        return None
+    result = native.snapshot(attempt)
+    if not result.get("terminal"):
+        if time.time() - attempt["since"] > 300:
+            raise store.Conflict("原生会话仍在等待回执，请核对后恢复。")
+        return None
+    if (
+        result.get("completionSource") != "turn_journal"
+        or result.get("terminalStatus")
+        not in {"ready", "completed", "done", "success", "succeeded"}
+        or not result.get("assistantTurnId")
+        or result["assistantTurnId"] != result.get("turnId")
+    ):
+        if (
+            result.get("completionSource") == "turn_journal"
+            and result.get("terminalStatus") == "failed_runtime"
+        ):
+            # Never surface the provider payload. The projection may be for a newer turn.
+            error = native._detail(attempt, read_only=True).get("lastTurnError") or {}
+            if error.get("turnId") == result.get("turnId") and (
+                error.get("httpStatus") == 402
+                or "quota_error" in str(error.get("message", ""))
+            ):
+                raise store.Conflict(
+                    "模型额度不足或计费受限。请停止本次运行，恢复额度后重新启动。"
+                )
+        raise store.Conflict("原生会话没有可核验的完成回执。")
+    attempt["verifiedTurnId"] = result["turnId"]
+    text = result.get("assistantText") or ""
+    if len(text) > 4096:
+        raise ValueError("response exceeds contract")
+    text = text.strip()
+    if text.startswith("```json") and text.endswith("```"):
+        text = text[7:-3]
+    reply = json.loads(text)
+    if (
+        not isinstance(reply, dict)
+        or not isinstance(reply.get("reason"), str)
+        or not 0 < len(reply["reason"].strip()) <= 160
+    ):
+        raise ValueError("reason missing")
+    return reply
+
+
 def cancel(state: Checkpoint):
+    settled = True
     for attempt in state.turns.values():
         if not attempt.get("sessionId") or attempt.get("verifiedTurnId"):
             continue
         attempt["turnId"] = attempt["turnId"] or native.lookup_turn(attempt)
         if attempt["turnId"] and not native.snapshot(attempt).get("terminal"):
             native.stop(attempt)
-            return False
-    return True
+            settled = False
+    return settled

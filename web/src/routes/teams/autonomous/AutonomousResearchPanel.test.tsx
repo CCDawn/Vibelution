@@ -4,7 +4,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Mission, Plan, RunView } from "../../../api/autonomousResearch";
+import type { Mission, Plan, RoundView, RunView } from "../../../api/autonomousResearch";
 import { FetchJsonHttpError, fetchJson } from "../../../api/client";
 import { AutonomousResearchPanel } from "./AutonomousResearchPanel";
 
@@ -92,6 +92,19 @@ async function inputGoal(goal: string) {
   });
 }
 
+function select(label: string) {
+  const fieldLabel = Array.from(host.querySelectorAll("label")).find((item) => item.textContent === label);
+  return fieldLabel?.control as HTMLSelectElement | undefined;
+}
+
+async function choose(label: string, value: string) {
+  const target = select(label)!;
+  await act(async () => {
+    target.value = value;
+    target.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   api.mockReset();
@@ -167,6 +180,128 @@ describe("autonomous research panel", () => {
     const [first, second] = postBodies("/runs");
     expect(second).toMatchObject({ mission: newPlan.mission, planHash: newPlan.planHash });
     expect(second.requestId).not.toEqual(first.requestId);
+  });
+
+  it("sends the native round limit and total budget, then returns to the local single-round form", async () => {
+    const nativeMission: Mission = { ...mission, mode: "native", domain: "compression", maxRounds: 3, maxTrials: 4 };
+    const nativePlan: Plan = { ...plan, version: 2, mission: nativeMission };
+    api.mockImplementation(async (url, init) => {
+      if (url === path + "/preview") return nativePlan;
+      if (url === path + "/runs" && init?.method === "POST") return { ...running, plan: nativePlan };
+      return { runs: [] };
+    });
+
+    await mount();
+    expect(select("Round limit")).toBeUndefined();
+    await choose("Trial limit", "1");
+    await choose("Execution mode", "native");
+    expect(Array.from(select("Round limit")!.options, ({ value }) => value)).toEqual(["1", "2", "3"]);
+    expect(select("Round limit")?.value).toBe("1");
+    expect(host.textContent).toContain("3 candidates in this scenario");
+    await choose("Scenario", "compression");
+    expect(host.textContent).toContain("4 candidates in this scenario");
+    await choose("Round limit", "3");
+    expect(select("Total candidate budget")?.value).toBe("3");
+    expect(Array.from(select("Total candidate budget")!.options).filter(({ disabled }) => disabled).map(({ value }) => value))
+      .toEqual(["1", "2"]);
+    await choose("Total candidate budget", "4");
+    await inputGoal(mission.goal);
+    await click("Preview plan");
+    expect(postBodies("/preview")).toEqual([nativeMission]);
+    expect(host.textContent).toContain("Up to 3 rounds");
+    await click("Confirm and run");
+    expect(postBodies("/runs")).toEqual([{ mission: nativeMission, planHash: nativePlan.planHash, requestId: expect.any(String) }]);
+    await choose("Execution mode", "local");
+    expect(select("Round limit")).toBeUndefined();
+    expect(select("Trial limit")?.value).toBe("4");
+    await click("Preview plan");
+    expect(postBodies("/preview")[1]).toEqual({ ...mission, domain: "compression", maxTrials: 4 });
+  });
+
+  it("shows independent V2 progress and compares trials by round while keeping V1 history readable", async () => {
+    const critic = { role: "critic", agentId: "e", name: "Eli" } as const;
+    const trial: RunView["trials"][number] = {
+      candidate: "tf-idf",
+      evidence: {
+        source: "round fixture",
+        scope: "synthetic",
+        samples: 12,
+        digest: "c".repeat(64),
+        readOnly: true,
+        metrics: [{ name: "Recall", direction: "maximize", baseline: 0, value: 0.75, unit: "" }],
+      },
+    };
+    const first: RoundView = {
+      number: 1,
+      proposals: [
+        { agentId: "b", name: "Bruno", candidate: "tf-idf", reason: "Exact terms", error: "" },
+        { agentId: "f", name: "Fran", candidate: "bm25", reason: "Length normalization", error: "" },
+      ],
+      critic,
+      challenge: "Check short documents",
+      allocation: "Run tf-idf first",
+      options: ["tf-idf"],
+      trials: [trial],
+      review: "Recall increased in the fixture",
+      decision: "promote",
+      reason: "Keep for this sample",
+      roundId: "r1",
+      experimentId: "e1",
+    };
+    const multiRound: RunView = {
+      ...running,
+      runId: "run/2",
+      stage: "challenge",
+      plan: {
+        ...plan,
+        version: 2,
+        mission: { ...mission, mode: "native", maxRounds: 3 },
+        pool: [critic, { role: "proposer", agentId: "f", name: "Fran" }],
+      },
+      rounds: [first, {
+        ...first,
+        number: 2,
+        proposals: [
+          { agentId: "f", name: "Fran", candidate: "term-overlap", reason: "", error: "" },
+          { agentId: "b", name: "Bruno", candidate: "", reason: "", error: "" },
+        ],
+        challenge: "Check ties",
+        allocation: "",
+        options: [],
+        trials: [],
+        review: "",
+        decision: "",
+        reason: "",
+        roundId: "r2",
+        experimentId: "",
+      }],
+      trials: [trial],
+      modelCalls: 6,
+      modelLimit: 15,
+    };
+    api.mockResolvedValue({ runs: [multiRound, running] });
+    await mount();
+
+    expect(host.querySelector('[aria-current="step"]')?.textContent).toBe("Challenge");
+    expect(host.textContent).toContain("Round 2/3");
+    expect(host.textContent).toContain("Candidate budget left 2/3");
+    expect(host.textContent).toContain("Model calls left 9/15");
+    const [current, past] = Array.from(host.querySelectorAll("article details"))
+      .filter((item) => item.firstElementChild?.textContent?.match(/^Round [12]/));
+    expect(current.hasAttribute("open")).toBe(true);
+    expect(current.textContent).toContain("Franterm-overlap");
+    expect(current.textContent).toContain("BrunoAwaiting proposal");
+    expect(current.textContent).toContain("Challenger · Eli");
+    expect(current.textContent).toContain("Check ties");
+    expect(current.textContent).not.toContain("Trial comparison");
+    expect(past.hasAttribute("open")).toBe(false);
+    expect(past.querySelector("summary")?.textContent).toBe("Round 1 · Keep the local candidate");
+    expect(past.textContent).toContain("Selected candidates · tf-idf");
+    expect(past.textContent).toContain("0.75");
+
+    await choose("Run details", "run/1");
+    expect(host.querySelector('[aria-current="step"]')?.textContent).toBe("Execute");
+    expect(host.textContent).not.toContain("Candidate budget left");
   });
 
   it("shows scope and metric values, surfaces revision conflicts, and stops or resumes only on explicit clicks", async () => {

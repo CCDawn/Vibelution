@@ -11,6 +11,7 @@ import {
   stopAutonomousResearch,
   type Mission,
   type Plan,
+  type RoundView,
   type RunView,
 } from "../../../api/autonomousResearch";
 import { VButton, VChip, VFieldRow, VNativeSelect, VSurface, VTextarea } from "../../../components/vui";
@@ -18,7 +19,10 @@ import { ResearchComparison } from "./ResearchComparison";
 import { researchCopy, type ResearchCopy } from "./researchCopy";
 
 const initialMission: Mission = { goal: "", domain: "retrieval", mode: "local", maxTrials: 3 };
-const stages = ["plan", "propose", "execute", "review", "decide", "done"] as const;
+const singleRoundStages: RunView["stage"][] = ["plan", "propose", "execute", "review", "decide", "done"];
+const multiRoundStages: RunView["stage"][] = ["plan", "propose", "challenge", "allocate", "execute", "review", "decide", "done"];
+const trialLimits = [1, 2, 3, 4];
+const scenarioCandidates = { retrieval: 3, compression: 4 };
 const statusTones = {
   running: "info",
   completed: "success",
@@ -42,27 +46,132 @@ function newRequestId() {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function PlanSummary({ plan, copy }: { plan: Plan; copy: ResearchCopy }) {
+function PlanSummary({ plan, copy, compact }: { plan: Plan; copy: ResearchCopy; compact?: boolean }) {
+  const members = [...plan.members, ...(plan.pool ?? [])];
   return (
     <>
       <p className={styles.goal}>{plan.mission.goal}</p>
       <p className={styles.meta}>
         {copy.domains[plan.mission.domain]} · {copy.modes[plan.mission.mode]} · {copy.trialLimit(plan.mission.maxTrials)}
+        {plan.version === 2 && ` · ${copy.roundLimit(plan.mission.maxRounds ?? 1)}`}
       </p>
-      <dl className={styles.members}>
-        {plan.members.map(({ role, name }) => (
-          <div className={styles.member} key={role}>
+      {!compact && <dl className={styles.members}>
+        {members.map(({ role, name, agentId }) => (
+          <div className={styles.member} key={agentId}>
             <dt className={styles.muted}>{copy.roles[role]}</dt>
             <dd className={styles.name}>{name}</dd>
           </div>
         ))}
-      </dl>
+      </dl>}
     </>
   );
 }
 
 function RunStatus({ run, copy }: { run: RunView; copy: ResearchCopy }) {
   return <VChip tone={statusTones[run.status]}>{copy.statuses[run.status]}</VChip>;
+}
+
+function decisionLabel(decision: string, copy: ResearchCopy) {
+  return decision === "promote" || decision === "retain" || decision === "reject" ? copy.decisions[decision] : decision;
+}
+
+function RoundDetails({ round, copy, locale }: { round: RoundView; copy: ResearchCopy; locale: string }) {
+  const notes = [
+    { label: copy.allocation, text: round.allocation },
+    { label: copy.review, text: round.review },
+    { label: round.decision ? copy.conclusion : copy.assignment, text: round.reason },
+  ].filter(({ text }) => text);
+
+  return (
+    <div className={styles.roundBody}>
+      <ul aria-label={copy.roles.proposer} className={styles.proposals}>
+        {round.proposals.map(({ agentId, name, candidate, reason, error }) => (
+          <li key={agentId} className={styles.member}>
+            <VSurface tone="inset" className={styles.section}>
+              <p className={styles.name}>{name}</p>
+              <p className={styles.wrap}>{error ? copy.proposalFailed : candidate || copy.proposalPending}</p>
+              {(error || reason) && (
+                <details>
+                  <summary className={styles.summary}>{copy.roundDetails}</summary>
+                  <p className={styles.message}>{error || reason}</p>
+                </details>
+              )}
+            </VSurface>
+          </li>
+        ))}
+      </ul>
+      {round.challenge ? (
+        <details open={round.challenge.length <= 160}>
+          <summary className={styles.summary}>{copy.roles.critic} · {round.critic.name}</summary>
+          <p className={styles.message}>{round.challenge}</p>
+        </details>
+      ) : (
+        <p className={styles.meta}>{copy.roles.critic} · {round.critic.name}</p>
+      )}
+      {round.options.length > 0 && (
+        <p className={styles.wrap}><strong>{copy.acceptedCandidates}</strong> · {round.options.join(" · ")}</p>
+      )}
+      {round.trials.length > 0 && <ResearchComparison trials={round.trials} copy={copy} locale={locale} />}
+      {round.sampleResults && Object.keys(round.sampleResults).length > 0 && (
+        <details>
+          <summary className={styles.summary}>{round.trials[0]?.evidence.metrics[0]?.unit === "bytes" ? copy.sampleBytes : copy.sampleRanks}</summary>
+          {Object.entries(round.sampleResults).map(([name, values]) => (
+            <p key={name} className={styles.wrap}><strong>{name}</strong> · {values.join(" / ")}</p>
+          ))}
+        </details>
+      )}
+      {notes.length > 0 && (
+        <details>
+          <summary className={styles.summary}>{copy.roundDetails}</summary>
+          <dl className={styles.verdict}>
+            {notes.map(({ label, text }) => (
+              <div key={label}><dt className={styles.title}>{label}</dt><dd className={styles.message}>{text}</dd></div>
+            ))}
+          </dl>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function MultiRoundProgress({ run, copy, locale }: { run: RunView; copy: ResearchCopy; locale: string }) {
+  const rounds = run.rounds ?? [];
+  const latest = rounds.at(-1);
+  const { maxRounds, maxTrials } = run.plan.mission;
+  const activeRole = run.stage === "review" ? "reviewer"
+    : run.stage === "allocate" || run.stage === "decide" ? "lead"
+    : run.stage === "execute" ? "executor" : null;
+  const activeName = run.stage === "propose" ? latest?.proposals.filter((p) => !p.candidate && !p.error).map((p) => p.name).join(" · ")
+    : run.stage === "challenge" ? latest?.critic.name
+    : run.plan.members.find((member) => member.role === activeRole)?.name;
+  const { modelCalls = 0, modelLimit = 0 } = run;
+  return (
+    <div className={styles.section}>
+      <div className={styles.controls}>
+        {activeName && run.status === "running" && <strong>{copy.stages[run.stage]} · {activeName}</strong>}
+        <VChip tone="info">{copy.roundProgress(latest?.number ?? 0, maxRounds ?? 1)}</VChip>
+        <VChip>{copy.trialsLeft(Math.max(0, maxTrials - run.trials.length), maxTrials)}</VChip>
+        {modelLimit > 0 && <VChip>{copy.modelsLeft(Math.max(0, modelLimit - modelCalls), modelLimit)}</VChip>}
+      </div>
+      {run.status === "completed" && (
+        <div className={styles.section}>
+          <strong>{copy.decision} · {decisionLabel(run.decision, copy)}</strong>
+          <ResearchComparison trials={run.trials} copy={copy} locale={locale} />
+        </div>
+      )}
+      {!latest && run.status === "running" && <p className={styles.muted}>{copy.awaitingRound}</p>}
+      {rounds.slice().reverse().map((round) => (
+        <VSurface as="div" tone="row" key={round.number}>
+          <details open={round === latest && run.status !== "completed"}>
+            <summary className={styles.summary}>
+              {copy.round(round.number)}{round.decision && ` · ${decisionLabel(round.decision, copy)}`}
+            </summary>
+            <RoundDetails round={round} copy={copy} locale={locale} />
+          </details>
+        </VSurface>
+      ))}
+    </div>
+  );
 }
 
 function RunDetails({ run, pending, copy, locale, onTransition }: {
@@ -74,10 +183,9 @@ function RunDetails({ run, pending, copy, locale, onTransition }: {
 }) {
   const canResume = run.status === "blocked" && !run.stopping;
   const canStop = run.status === "running" || run.status === "blocked";
-  const { decision } = run;
-  const decisionText = decision === "promote" || decision === "retain" || decision === "reject"
-    ? copy.decisions[decision]
-    : decision;
+  const multiRound = run.plan.version === 2;
+  const stages = multiRound ? multiRoundStages : singleRoundStages;
+  const decisionText = decisionLabel(run.decision, copy);
   return (
     <VSurface as="article" tone="card" padding="normal" className={styles.group}>
       <header className={styles.header}>
@@ -96,8 +204,8 @@ function RunDetails({ run, pending, copy, locale, onTransition }: {
           )}
         </div>
       </header>
-      <PlanSummary plan={run.plan} copy={copy} />
-      <ol className={styles.stages}>
+      <PlanSummary plan={run.plan} copy={copy} compact={multiRound} />
+      <ol className={multiRound ? styles.multiRoundStages : styles.stages}>
         {stages.map((stage, index) => (
           <li key={stage} aria-current={run.stage === stage ? "step" : undefined}>
             <div aria-hidden="true" className={index < stages.indexOf(run.stage) || run.status === "completed"
@@ -109,16 +217,22 @@ function RunDetails({ run, pending, copy, locale, onTransition }: {
       </ol>
       {run.reason && (
         <VSurface as="div" tone="inset" className={styles.wrap}>
-          <h4 className={styles.title}>{run.status === "completed" ? copy.nextStep : copy.failure}</h4>
+          <h4 className={styles.title}>
+            {multiRound && !canStop ? copy.endReason : run.status === "completed" ? copy.nextStep : copy.failure}
+          </h4>
           <p className={styles.message}>{run.reason}</p>
         </VSurface>
       )}
-      <ResearchComparison trials={run.trials} copy={copy} locale={locale} />
-      {(run.review || decisionText) && (
-        <dl className={styles.verdict}>
-          {run.review && <div><dt className={styles.title}>{copy.review}</dt><dd className={styles.message}>{run.review}</dd></div>}
-          {decisionText && <div><dt className={styles.title}>{copy.decision}</dt><dd className={styles.message}>{decisionText}</dd></div>}
-        </dl>
+      {multiRound ? <MultiRoundProgress run={run} copy={copy} locale={locale} /> : (
+        <>
+          <ResearchComparison trials={run.trials} copy={copy} locale={locale} />
+          {(run.review || decisionText) && (
+            <dl className={styles.verdict}>
+              {run.review && <div><dt className={styles.title}>{copy.review}</dt><dd className={styles.message}>{run.review}</dd></div>}
+              {decisionText && <div><dt className={styles.title}>{copy.decision}</dt><dd className={styles.message}>{decisionText}</dd></div>}
+            </dl>
+          )}
+        </>
       )}
     </VSurface>
   );
@@ -150,10 +264,16 @@ function TeamResearchContent({ teamId, lang, onBack }: PanelProps) {
   const selectedRun = runs.find(({ runId }) => runId === selectedRunId) ?? runs[0];
   const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short" });
   const goal = mission.goal.trim();
+  const native = mission.mode === "native";
+  const maxRounds = mission.maxRounds ?? 1;
 
   function editMission(change: Partial<Mission>) {
     if (busy.current) return;
-    setMission((current) => ({ ...current, ...change }));
+    setMission((current) => {
+      const next = { ...current, ...change };
+      next.maxTrials = Math.min(next.maxTrials, scenarioCandidates[next.domain]);
+      return next;
+    });
     setPlan(null);
     intent.current = null;
     setActionError(null);
@@ -240,7 +360,7 @@ function TeamResearchContent({ teamId, lang, onBack }: PanelProps) {
               <VTextarea value={mission.goal} maxLength={500} rows={2} disabled={pending !== null}
                 onChange={(event) => editMission({ goal: event.currentTarget.value })} />
             </VFieldRow>
-            <div className={styles.fields}>
+            <div className={native ? styles.nativeFields : styles.fields}>
               <VFieldRow label={copy.domain}>
                 <VNativeSelect value={mission.domain} disabled={pending !== null}
                   onChange={(event) => editMission({ domain: event.currentTarget.value as Mission["domain"] })}>
@@ -250,19 +370,35 @@ function TeamResearchContent({ teamId, lang, onBack }: PanelProps) {
               </VFieldRow>
               <VFieldRow label={copy.mode}>
                 <VNativeSelect value={mission.mode} disabled={pending !== null}
-                  onChange={(event) => editMission({ mode: event.currentTarget.value as Mission["mode"] })}>
+                  onChange={(event) => {
+                    const mode = event.currentTarget.value as Mission["mode"];
+                    editMission({ mode, maxRounds: undefined });
+                  }}>
                   <option value="local">{copy.modes.local}</option>
                   <option value="native">{copy.modes.native}</option>
                 </VNativeSelect>
               </VFieldRow>
-              <VFieldRow label={copy.maxTrials}>
+              {native && (
+                <VFieldRow label={copy.maxRounds}>
+                  <VNativeSelect value={maxRounds} disabled={pending !== null}
+                    onChange={(event) => {
+                      const rounds = Number(event.currentTarget.value);
+                      editMission({ maxRounds: rounds === 1 ? undefined : rounds, maxTrials: Math.max(rounds, mission.maxTrials) });
+                    }}>
+                    {[1, 2, 3].map((count) => <option key={count} value={count}>{count}</option>)}
+                  </VNativeSelect>
+                </VFieldRow>
+              )}
+              <VFieldRow label={native ? copy.candidateBudget : copy.maxTrials}>
                 <VNativeSelect value={mission.maxTrials} disabled={pending !== null}
                   onChange={(event) => editMission({ maxTrials: Number(event.currentTarget.value) })}>
-                  {[1, 2, 3, 4, 5, 6].map((count) => <option key={count} value={count}>{count}</option>)}
+                  {trialLimits.slice(0, scenarioCandidates[mission.domain]).map((count) => <option key={count} value={count} disabled={count < maxRounds}>{count}</option>)}
                 </VNativeSelect>
               </VFieldRow>
             </div>
-            <p className={styles.muted}>{copy.modeHints[mission.mode]}</p>
+            <p className={styles.muted}>
+              {copy.modeHints[mission.mode]}{native && ` · ${copy.availableCandidates(scenarioCandidates[mission.domain])}`}
+            </p>
             <div>
               <VButton isDisabled={pending !== null || goal.length < 2} isPending={pending === "preview"} onClick={preview}>
                 {copy.preview}
@@ -287,35 +423,39 @@ function TeamResearchContent({ teamId, lang, onBack }: PanelProps) {
             )}
           </VSurface>
           <VSurface tone="card" padding="normal" className={styles.section}>
-            <header className={styles.header}>
-              <h3 className={styles.title}>{copy.history}</h3>
-              <VButton isPending={history.isPending} onClick={() => void history.refetch()}>{copy.refresh}</VButton>
-            </header>
+            <details open>
+              <summary className={styles.summary}>{copy.history}</summary>
+              <div className={styles.roundBody}>
+                <div>
+                  <VButton isPending={history.isPending} onClick={() => void history.refetch()}>{copy.refresh}</VButton>
+                </div>
+                {history.isPending && <p role="status">{copy.loading}</p>}
+                {history.isError && <p role="alert">{copy.readError}{history.error.message && ` · ${history.error.message}`}</p>}
+                {history.isSuccess && runs.length === 0 && <p className={styles.muted}>{copy.noRuns}</p>}
+                {runs.length > 0 && (
+                  <VFieldRow label={copy.run}>
+                    <VNativeSelect value={selectedRun?.runId} disabled={pending !== null}
+                      onChange={(event) => { setSelectedRunId(event.currentTarget.value); setActionError(null); }}>
+                      {runs.map((run) => {
+                        const date = new Date(run.createdAt);
+                        const time = Number.isNaN(date.getTime()) ? run.createdAt : dateFormat.format(date);
+                        return (
+                          <option key={run.runId} value={run.runId}>
+                            {time} · {copy.statuses[run.status]} · {run.plan.mission.goal}
+                          </option>
+                        );
+                      })}
+                    </VNativeSelect>
+                  </VFieldRow>
+                )}
+              </div>
+            </details>
             {actionError && (actionError.action === "resume" || actionError.action === "stop") && (
               <ActionAlert error={actionError} copy={copy} />
             )}
-            {history.isPending && <p role="status">{copy.loading}</p>}
-            {history.isError && <p role="alert">{copy.readError}{history.error.message && ` · ${history.error.message}`}</p>}
-            {history.isSuccess && runs.length === 0 && <p className={styles.muted}>{copy.noRuns}</p>}
-            {runs.length > 0 && (
-              <VFieldRow label={copy.run}>
-                <VNativeSelect value={selectedRun?.runId} disabled={pending !== null}
-                  onChange={(event) => { setSelectedRunId(event.currentTarget.value); setActionError(null); }}>
-                  {runs.map((run) => {
-                    const date = new Date(run.createdAt);
-                    const time = Number.isNaN(date.getTime()) ? run.createdAt : dateFormat.format(date);
-                    return (
-                      <option key={run.runId} value={run.runId}>
-                        {time} · {copy.statuses[run.status]} · {run.plan.mission.goal}
-                      </option>
-                    );
-                  })}
-                </VNativeSelect>
-              </VFieldRow>
-            )}
           </VSurface>
         </div>
-        {selectedRun && <RunDetails run={selectedRun} pending={pending} copy={copy} locale={locale} onTransition={transition} />}
+        {selectedRun && <RunDetails key={selectedRun.runId} run={selectedRun} pending={pending} copy={copy} locale={locale} onTransition={transition} />}
       </div>
     </section>
   );
