@@ -3224,7 +3224,8 @@ class RuntimeManagerDaemon:
         args: dict[str, Any],
     ) -> dict[str, Any] | None:
         try:
-            active_work_runs = _runtime_manager_active_work_runs()
+            from .research_work import workbench_blockers
+            active_work_runs = workbench_blockers(_runtime_manager_active_work_runs())
         except ActiveWorkProbeFailed as exc:
             event_verb = {
                 "close_workbench": "close",

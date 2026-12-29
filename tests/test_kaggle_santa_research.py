@@ -287,3 +287,32 @@ def test_proxy_comparison_scoped_and_optional(project, monkeypatch):
     )
     assert api.get(url, params=scope).json()["proxyHistory"] == []
     assert not (home / "current.json").exists()
+
+
+@pytest.mark.parametrize("mutate", [False, True])
+def test_scope_claim_exactly_once_with_admitted_owner_and_pinned_bindings(project, monkeypatch, mutate):
+    from core.infrastructure.canonical_json import sha256_hex
+    from core.web.services.team_workflow.kaggle import santa_process
+    from core.web.services.team_workflow.research_runtime.operator_authorization import server_operator_scope
+
+    api, url, scope, body = project
+    runs = []
+    monkeypatch.setattr(santa_research, "_schedule", runs.append)
+    assert api.post(url, json=body).status_code == 200
+    run = runs[0]
+    run.record["bindingHash"] = sha256_hex(run.bindings) if not mutate else "changed"
+    run.save()
+    dispatched = []
+    monkeypatch.setattr(santa_research.Run, "drive", lambda self: dispatched.append(self))
+    with server_operator_scope("unrelated", roles=("operator",)):
+        with pytest.raises(PermissionError):
+            santa_process.execute(run.scope, run.view.runId)
+    with server_operator_scope(run.record["owner"], roles=("operator",)):
+        with pytest.raises(PermissionError):
+            santa_process.execute(run.scope, "different")
+        santa_process.execute(run.scope, run.view.runId)
+        with pytest.raises(PermissionError):
+            santa_process.execute(run.scope, run.view.runId)
+    assert len(dispatched) == (0 if mutate else 1)
+    if mutate:
+        assert api.get(url, params=scope).json()["reason"] == "worker_validation_failed"

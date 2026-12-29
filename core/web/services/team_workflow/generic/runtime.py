@@ -9,40 +9,60 @@ from core.web.services.team import team_store
 
 from . import service, store
 
-_EXECUTOR = OwnedThreadPoolExecutor(max_workers=1, thread_name_prefix="generic-team-workflow")
+# One poller and up to four independent teams. Shared shutdown deadline.
+_EXECUTOR = OwnedThreadPoolExecutor(max_workers=5, thread_name_prefix="generic-team-workflow")
 _LOCK = threading.RLock()
 _STOP = threading.Event()
 _WAKE = threading.Event()
 _FUTURE = None
+_TEAMS = {}
 # Lifecycle opens this only after the canonical Session startup sweep settles.
 _ADMITTING = False
 
 
+def _reconcile_team(team_id: str) -> None:
+    try:
+        folder = store.root(team_id) / "runs"
+        for path in folder.glob("*.json"):
+            if _STOP.is_set():
+                return
+            try:
+                target = store.path(team_id, "runs", path.stem)
+                record = store.read(target)
+                if record.get("status") == "running" or service.supervised(record):
+                    service.reconcile_run(team_id, path.stem)
+                from .recovery import reconcile_recovery
+                reconcile_recovery(team_id, path.stem)
+            except Exception as exc:
+                logger.warning(f"Generic workflow recovery skipped a run ({type(exc).__name__})")
+        if (folder.parent / "autonomous-research" / "workflow.sqlite3").is_file():
+            from ..autonomous.service import reconcile
+            reconcile(team_id)
+    except Exception as exc:
+        logger.warning(f"Generic workflow recovery skipped a team ({type(exc).__name__})")
+
+
 def reconcile_all() -> None:
+    # The poller never waits for a team's I/O. Repeated ticks coalesce while
+    # that team is queued or executing. Maintenance callers retain one sync pass.
     index = team_store._load_index()
+    with _LOCK:
+        for key in [k for k, task in _TEAMS.items() if task.done()]:
+            del _TEAMS[key]
     for team in index.get("teams", []):
-        if _STOP.is_set():
-            return
         team_id = str(team.get("teamId") or "")
-        try:
-            folder = store.root(team_id) / "runs"
-            for path in folder.glob("*.json"):
-                if _STOP.is_set():
-                    return
-                try:
-                    target = store.path(team_id, "runs", path.stem)
-                    record = store.read(target)
-                    if record.get("status") == "running" or service.supervised(record):
-                        service.reconcile_run(team_id, path.stem)
-                    from .recovery import reconcile_recovery
-                    reconcile_recovery(team_id, path.stem)
-                except Exception as exc:
-                    logger.warning(f"Generic workflow recovery skipped a run ({type(exc).__name__})")
-            if (folder.parent / "autonomous-research" / "workflow.sqlite3").is_file():
-                from ..autonomous.service import reconcile
-                reconcile(team_id)
-        except Exception as exc:
-            logger.warning(f"Generic workflow recovery skipped a team ({type(exc).__name__})")
+        if not team_id:
+            continue
+        with _LOCK:
+            if _STOP.is_set():
+                return
+            pending = _TEAMS.get(team_id)
+            if pending is not None and not pending.done():
+                continue
+            if _ADMITTING and _FUTURE is not None and not _FUTURE.done():
+                _TEAMS[team_id] = _EXECUTOR.submit(_reconcile_team, team_id)
+                continue
+        _reconcile_team(team_id)
 
 
 def _loop() -> None:

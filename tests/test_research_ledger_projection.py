@@ -1193,3 +1193,35 @@ def test_workflow_does_not_seed_a_cold_development_workspace(env, monkeypatch):
     response = env.client.get(f"/api/teams/{env.team_id}/research-r3/workflow")
     assert response.status_code == 404
     assert not env.db_path.exists()
+
+
+def test_restart_exempts_only_proven_external_executions(env, monkeypatch):
+    from core.runtime_manager.research_work import research_activity, workbench_blockers
+
+    ledger = _ledger(env)
+    project = _create_project(ledger, env.team_id, title="External")
+    rid = _create_round(ledger, env.team_id, project, title="Research")
+    eid = _propose_experiment(ledger, env.team_id, rid, title="Execution")
+    ledger.approve_experiment(team_id=env.team_id, experiment_id=eid, actor=LEAD,
+                              idempotency_key=_key("approve"), expected_revision=1)
+    ledger.start_round(team_id=env.team_id, round_id=rid, actor=EXECUTOR,
+                       idempotency_key=_key("start"), expected_revision=2)
+    ledger.start_experiment(team_id=env.team_id, experiment_id=eid, actor=EXECUTOR,
+                            idempotency_key=_key("execute"), expected_revision=2)
+    activity = research_activity()
+    assert len(activity) == 1
+    other = [{"kind": "chat_turn"}, {"kind": "research_unavailable"},
+             {"kind": "research_round", "runId": "unrelated"}]
+    key = "VIBELUTION_EXTERNAL_RESEARCH_EXECUTORS"
+    for settings in ("", "{", json.dumps({env.team_id: "different"})):
+        monkeypatch.setenv(key, settings)
+        assert workbench_blockers(activity + other) == activity + other
+    monkeypatch.setenv(key, json.dumps({env.team_id: "executor-projection"}))
+    assert workbench_blockers(activity + other) == other
+    assert research_activity() == activity
+    with monkeypatch.context() as patch:
+        patch.setattr(research_r3_runtime, "get_active_research_r3_runtime", lambda: object())
+        assert workbench_blockers(activity) == activity
+    with sqlite3.connect(env.db_path) as db:
+        db.execute("UPDATE experiment_specs SET status='awaiting_review'")
+    assert workbench_blockers(activity) == activity

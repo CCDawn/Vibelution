@@ -230,6 +230,20 @@ class Run:
             "history": [],
         }
 
+    @classmethod
+    def restore(cls, home, scope, view, record):
+        """Reattach only the worker pinned at admission, never a replacement."""
+        run = cls.__new__(cls)
+        run.view, run.record = view, record
+        run.scope, run.home = scope, home
+        run.ds, run.bindings = None, {}
+        run.folder = home / view.runId
+        santa_data._unlinked(run.folder)
+        run.snapshot, run.stop = record["snapshotId"], run.folder / "stop"
+        elapsed = max(0.0, time.time() - record["startedAt"])
+        run.deadline = time.monotonic() + 3600 - elapsed
+        return run
+
     def save(self):
         self.view.elapsedSeconds = max(0, int(time.time() - self.record["startedAt"]))
         self.view.tokens = sum(
@@ -299,6 +313,10 @@ class Run:
 
 
 def _schedule(run):
+    if os.getenv("VIBELUTION_RESEARCH_WORKER_MODE") == "systemd":
+        from .santa_process import launch
+        launch(run)
+        return
     Thread(
         target=copy_context().run,
         args=(run.drive,),

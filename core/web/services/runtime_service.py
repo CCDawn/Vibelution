@@ -1284,7 +1284,10 @@ def _restart_guard_active_work_runs() -> list[dict[str, str]]:
     except Exception:
         active = []
     if active:
-        return active
+        from core.runtime_manager.research_work import workbench_blockers
+        active = workbench_blockers(active)
+        if active:
+            return active
 
     try:
         chat_runs = list_active_session_work_runs()

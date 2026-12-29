@@ -443,7 +443,9 @@ def migrate_launcher_branch_workspaces() -> dict[str, Any]:
 
 def get_launcher_active_work_status() -> dict[str, Any]:
     """Read the canonical work guard without scanning diagnostic history."""
+    from core.runtime_manager.research_work import workbench_blockers
     runs, recoverable_chat_owners = _read_launcher_work_run_activity()
+    runs = workbench_blockers(runs)
     return {"lifecycleProof": {
         "activeWorkRuns": {
             "count": len(runs),

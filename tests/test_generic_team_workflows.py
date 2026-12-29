@@ -713,3 +713,32 @@ def test_optional_reason_not_reused_when_next_revision_has_no_reason(env):
     run = tick(run, 2)
     tick(command(run, "revise"))
     assert "first-request" not in env.sessions.submitted[-1][1]
+
+
+def test_poller_keeps_other_teams_moving_and_coalesces_repeated_ticks(monkeypatch):
+    entered, release, other = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    def step(team_id):
+        calls.append(team_id)
+        if team_id == "slow":
+            entered.set()
+            release.wait(5)
+        else:
+            other.set()
+
+    monkeypatch.setattr(runtime.team_store, "_load_index", lambda: {
+        "teams": [{"teamId": "slow"}, {"teamId": "fast"}],
+    })
+    monkeypatch.setattr(runtime, "_reconcile_team", step)
+    assert runtime.begin_generic_workflow_lifecycle()["opened"]
+    try:
+        assert entered.wait(2) and other.wait(2)
+        other.clear()
+        runtime.wake()
+        assert other.wait(2)
+        assert calls.count("slow") == 1
+    finally:
+        release.set()
+        assert runtime.shutdown_generic_workflow_executor(deadline=time.monotonic() + 3)["closed"]
+        runtime._STOP.clear()
