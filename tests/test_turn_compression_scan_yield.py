@@ -183,6 +183,21 @@ def test_budget_window_small_input_yields_little(monkeypatch: pytest.MonkeyPatch
     assert len(yields) <= 4  # per-group scheduling only, no fixed tax
 
 
+def test_token_scan_coalesces_fast_yields_but_hands_off_when_slice_expires(monkeypatch):
+    from types import SimpleNamespace
+
+    now = 1.0
+    sleeps = []
+    monkeypatch.setattr(token_manager, "_scan_schedule", SimpleNamespace())
+    monkeypatch.setattr(token_manager, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleeps.append))
+    messages = [{"content": "一"}] * 128
+    first = estimate_messages_tokens_uncached(messages)
+    assert sleeps == [0]
+    now += token_manager._SCAN_SLICE_SECONDS * 2
+    assert estimate_messages_tokens_uncached(messages) == first
+    assert sleeps == [0, 0]
+
+
 def test_token_scan_yields_inside_estimator(monkeypatch: pytest.MonkeyPatch) -> None:
     yields: list[int] = []
     monkeypatch.setattr(token_manager, "_cooperative_yield", lambda: yields.append(1))

@@ -58,6 +58,7 @@ from .turn_journal import (
     EVENT_ASSISTANT_MESSAGE,
     EVENT_ASSISTANT_PARTIAL,
     EVENT_CLI_SESSION_LIFECYCLE,
+    EVENT_COMPACTION_CHECKPOINT,
     EVENT_CLI_TASK_RESULT,
     EVENT_CLI_TASK_SENT,
     EVENT_TOOL_CALL_STARTED,
@@ -619,6 +620,34 @@ def _canonical_messages_memoized(
         },
     )
     return messages
+
+
+def cached_canonical_history_for_seed(
+    events: list[ConversationLedgerEvent], *, current_turn_id: str,
+) -> list[dict[str, Any]] | None:
+    """Borrow the independent canonical replay for a read-only provenance check.
+
+    The worker omits the open turn during assembly, then reads the live journal
+    again before seeding. Only the same immutable prefix plus safe excluded
+    rows can use this snapshot. Never attest the transformed agent history.
+    """
+    if not events or not current_turn_id:
+        return None
+    session_id = getattr(events[0], "session_id", "")
+    entry = _ASSEMBLY_MEMO.entry(("canonical_conversation_messages", session_id))
+    if entry is None or entry.extra["turnId"] != current_turn_id:
+        return None
+    guard = _prefix_append_guard(
+        entry.items, events, known_turn_ids=entry.extra["knownTurnIds"],
+        excluded_turn_id=current_turn_id,
+    )
+    if guard is None or guard[1]:
+        return None
+    # The standalone fingerprint path reapplies checkpoint coverage. Leave
+    # that boundary to the full ledger reconstruction whenever it can matter.
+    if any(event.event_type == EVENT_COMPACTION_CHECKPOINT for event in entry.extra["replayInput"]):
+        return None
+    return entry.value
 
 
 def _identity_value_memoized(scope: tuple[Any, ...], items: list[Any], compute) -> Any:

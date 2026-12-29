@@ -625,15 +625,20 @@ def _history_summary_notice_payload(message: Any) -> str:
 
 # 分片协作让出（GIL 减负）：precise 扫描对非 ASCII 内容走逐字符 Python 循环，
 # 18.6 万 token 量级的历史一次全量扫可占用单核数百毫秒到数秒（compressionGate
-# 预检 + 微压缩计量都走这里）。每 N 条消息让出一次 GIL（sleep(0) 无就绪线程时
-# 立即返回），把长扫切成几十片，交互轮的小 CPU 段得以插入。仅调度不变更任何
+# 预检 + 微压缩计量都走这里）。每 N 条消息检查时间片，累计约 1 ms 后再让出
+# GIL，避免缓存命中的短循环反复排队。仅调度不变更任何
 # 估算算术：各函数均为逐消息可加求和，分片求和与整表求和逐位相同。
 _SCAN_YIELD_EVERY_MESSAGES = 16
+_SCAN_SLICE_SECONDS = 0.001
+_scan_schedule = threading.local()
 
 
 def _cooperative_yield() -> None:
-    """释放 GIL 一个调度量子；无就绪线程时 sleep(0) 立即返回，开销可忽略。"""
+    """Bound time between yields independently for each scanning thread."""
+    if time.monotonic() < getattr(_scan_schedule, "next_yield", 0.0):
+        return
     time.sleep(0)
+    _scan_schedule.next_yield = time.monotonic() + _SCAN_SLICE_SECONDS
 
 
 def _estimate_message_content_tokens(content: Any) -> int:
@@ -829,7 +834,7 @@ def _scan_messages_tokens(messages: list) -> tuple[int, int]:
     """One pass over contents returning (precise_tokens, rough_upper_bound).
 
     rough 与 precise 共享这次遍历：需要 precise 时 rough 免费得到，避免
-    同一列表在一次判定里被完整走两遍。每 N 条消息做一次协作让出（见
+    同一列表在一次判定里被完整走两遍。每 N 条消息检查是否需要协作让出（见
     ``_SCAN_YIELD_EVERY_MESSAGES``），求和算术与整表扫描逐位相同。
     历史消息的贡献走 ``_message_token_cost`` 增量复用，求和顺序与逐字符
     扫描完全一致，因此结果与未优化版本逐位相同。

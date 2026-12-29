@@ -732,10 +732,13 @@ def ledger_seeded_history_fingerprint(
     )
     if memoized is not _MISS:
         return memoized
-    historical = canonical_conversation_messages_from_events(
-        event_list,
-        current_turn_id=normalized_turn_id,
-    )
+    from core.chat.context_assembler import cached_canonical_history_for_seed
+
+    historical = cached_canonical_history_for_seed(event_list, current_turn_id=normalized_turn_id)
+    if historical is None:
+        historical = canonical_conversation_messages_from_events(
+            event_list, current_turn_id=normalized_turn_id,
+        )
     value = _chat_seeded_history_fingerprint(historical)
     _SEEDED_HISTORY_FINGERPRINT_MEMO.store(
         event_list,
