@@ -38,6 +38,9 @@ def reconcile_all() -> None:
                     reconcile_recovery(team_id, path.stem)
                 except Exception as exc:
                     logger.warning(f"Generic workflow recovery skipped a run ({type(exc).__name__})")
+            if (folder.parent / "autonomous-research" / "workflow.sqlite3").is_file():
+                from ..autonomous.service import reconcile
+                reconcile(team_id)
         except Exception as exc:
             logger.warning(f"Generic workflow recovery skipped a team ({type(exc).__name__})")
 
