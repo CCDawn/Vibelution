@@ -31,7 +31,7 @@ _FIELDS = {
 _INSTRUCTIONS = {
     "method": "独立选择基数与目标顺序，提出一个可用指令数检验的假设。",
     "engineer": "独立选择配方，关注跨目标复用和顺序对总指令数的影响。",
-    "critic": "比较 A、B，challenge 指出更可能失败的一份并给出可检验的反例。splice 和 relink 的 radices 是候选支点，不能假设一定使用。",
+    "critic": "选择更可能失败的方案。可检验的反例只写在 note 中，指出一种可观测的失败条件。splice 和 relink 的 radices 是候选支点，不能假设一定使用。",
     "reviewer": "在复算之前独立决定准入。合法且互补的方案可以并行实测，不能因还没有分数而否决。verdict 填 A、B、both 或 none，简述依据。",
     "lead": "质疑是未验证的猜测，tested 只表示该方案已复算。仅据实测收益和剩余预算决策。nextDirections 是可选的后续方向，有新检验价值时继续，缺乏依据时停止。choice 填 continue 或 stop。",
 }
@@ -142,13 +142,20 @@ def prompt(role: str, context: dict) -> str:
     elif role in _PROPOSERS:
         shape = _RECIPE
     else:
-        field, _ = _CHOICES[role]
-        shape = f"仅填写 {field} 和 note。"
+        field, choices = _CHOICES[role]
+        options = " 或 ".join(json.dumps(choice) for choice in choices)
+        shape = f"仅填写 {field} 和 note。{field} 只能填 {options}，不得附加任何解释。"
     if isinstance(profile, dict) and profile.get("jointSearch"):
         instruction += (
             "本轮仅测试129至320步的程序。joint 在原有值中重连全图，bridge 还探索新中间值。"
-            "radices 控制同时扰动的节点数，bridge 也优先尝试这些值。validRewrites 包含同长度合法改写，仅 shorter 算得分改善。"
+            "radices 是计算节点的扰动窗口宽度，可超过目标数。order 只影响目标遍历顺序。"
+            "目标出现一次即可，无需长期占用寄存器。bridge 也优先尝试这些值。validRewrites 包含同长度合法改写，仅 shorter 算得分改善。"
         )
+        if role == "lead":
+            instruction += (
+                "若只测过一对方案且存在等长替换，可考虑改变共享保护和遍历顺序。"
+                "明确下一次实验可证伪的假设，避免重复消耗。"
+            )
     if role in ("critic", "reviewer") and synthesis:
         instruction += "四个 x 是独立变量 a,b,c,d，允许取值重复，x-x 不能假定为零；仅匹配中间结果合法的实例。"
     if role == "critic" and synthesis:

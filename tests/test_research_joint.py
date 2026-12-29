@@ -73,3 +73,22 @@ def test_ties_are_visible_but_never_promoted(monkeypatch):
     merged, stats = santa_trials.compare(puzzles, baseline, {"A": arm})
     assert merged == baseline and stats["improved"] == 0
     assert not any(santa_joint.eligible(n) for n in (0, 128, 321))
+
+
+def test_critique_places_counterexample_only_in_note():
+    from core.research.autonomy import quality
+
+    for repair in ("", quality.REPAIR):
+        text = santa_protocol.prompt(
+            "critic", {"profile": {"jointSearch": True}, "repair": repair}
+        )
+        assert 'challenge 只能填 "A" 或 "B"' in text
+        assert "反例只写在 note" in text
+        assert "计算节点" in text
+    with pytest.raises(ValueError):
+        santa_protocol.parse(
+            "critic", '{"challenge":"A，因为可能无改进","note":"需复算"}'
+        )
+    for key in ("A", "B"):
+        valid = {"challenge": key, "note": "若只有等长改写则没有节省"}
+        assert santa_protocol.parse("critic", json.dumps(valid)) == valid
