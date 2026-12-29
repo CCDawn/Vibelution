@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import gc
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ import re
 import sys
 import threading
 import webbrowser
+from contextlib import contextmanager
 from pathlib import Path
 
 import uvicorn
@@ -28,6 +30,28 @@ from core.web.server_shutdown import own_server, signal_server_shutdown  # noqa:
 
 DEFER_RUNTIME_SCENE_RETENTION_ENV = "VIBELUTION_DEFER_RUNTIME_SCENE_RETENTION"
 HTTP_GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = 2
+
+
+@contextmanager
+def workbench_gc_budget():
+    """Batch short-lived allocations only in the standalone workbench."""
+    previous = gc.get_threshold()
+    # Measured on CPython 3.12. Leave other collectors, host overrides,
+    # disabled collection and older generations alone.
+    adjust = (
+        sys.implementation.name == "cpython"
+        and sys.version_info[:2] == (3, 12)
+        and gc.isenabled()
+        and previous == (700, 10, 10)
+    )
+    batched = (4096, *previous[1:])
+    if adjust:
+        gc.set_threshold(*batched)
+    try:
+        yield
+    finally:
+        if adjust and gc.get_threshold() == batched:
+            gc.set_threshold(*previous)
 
 
 class WorkbenchServer(uvicorn.Server):
@@ -241,7 +265,7 @@ def main() -> None:
             uvicorn.run("core.web.app:app", host=args.host, port=args.port, reload=True)
         else:
             server = create_workbench_server("core.web.app:app", host=args.host, port=args.port)
-            with own_server(server):
+            with own_server(server), workbench_gc_budget():
                 server.run()
     finally:
         if previous_retention_flag is None:
