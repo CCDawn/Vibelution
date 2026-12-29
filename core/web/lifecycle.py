@@ -472,7 +472,7 @@ async def _run_runtime_scene_retention_after_routes_ready(
 # Aligns with wait_for_web_routes / WaitForWebRoutesMiddleware (route_bootstrap).
 _ROUTES_READY_WAIT_TIMEOUT_SECONDS = 120.0
 _DEFAULT_STARTUP_PREWARM_STAGGER_SECONDS = 12.0
-_PRIMARY_SDK_GRACE_SECONDS = 1.0
+_PRIMARY_SDK_GRACE_SECONDS = 2.25
 
 
 def _startup_cache_prewarm_gate_enabled() -> bool:
@@ -744,17 +744,10 @@ def _chat_import_budget():
         return
 
     batched = (10000, *previous[1:])
-    interval = sys.getswitchinterval()
-    # File writes release the GIL repeatedly. Let those writers regain it
-    # promptly while the concurrent import worker is CPU-bound.
     gc.set_threshold(*batched)
     try:
-        if interval == 0.005:
-            sys.setswitchinterval(0.00035)
         yield
     finally:
-        if interval == 0.005 and sys.getswitchinterval() == 0.00035:
-            sys.setswitchinterval(interval)
         if gc.get_threshold() == batched:
             gc.set_threshold(*previous)
 
@@ -781,10 +774,16 @@ async def _run_llm_warmup_after_routes_ready(
             )
             if imports is None:
                 return None
-            # Leave the prewarm lane free for static tools and let immediate
-            # submits get ahead of the CPU-heavy import. Foreground calls never
-            # wait on this timer and can still load the SDK on demand.
-            await asyncio.sleep(min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds()))
+            # Give a cold submit the CPU until its durable acknowledgement.
+            # A message accepted during local imports also wakes this wait.
+            # Foreground calls still load on demand, independently of this gate.
+            grace = min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds())
+            accepted = getattr(getattr(app, "state", None), "web_chat_accepted_event", None)
+            if accepted is None:
+                await asyncio.sleep(grace)
+            elif grace > 0:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(accepted.wait(), timeout=grace)
             if startup_jobs is None:
                 sdk = await asyncio.to_thread(preload_primary_provider_sdk)
             else:
@@ -902,6 +901,7 @@ async def web_workbench_lifespan(app: FastAPI | None):
         app.state.web_startup_routes_ready_event = asyncio.Event()
         app.state.web_bootstrap_routes_ready_event = asyncio.Event()
         app.state.web_feature_routes_requested_event = asyncio.Event()
+        app.state.web_chat_accepted_event = asyncio.Event()
         # Route import/mount is the cold-start bulk cost — do not await before yield so
         # /api/health can pass and Launcher can open the window early.
         startup_routes_task = startup_jobs.start_async(

@@ -148,6 +148,7 @@ def test_local_imports_serialize_agent_after_transport_without_advancing_probes(
         app.state.web_routes_ready_event = asyncio.Event()
         app.state.web_bootstrap_routes_ready_event = asyncio.Event()
         app.state.web_bootstrap_routes_ready_event.set()
+        app.state.web_chat_accepted_event = asyncio.Event()
         task = asyncio.create_task(lifecycle._run_llm_warmup_after_routes_ready(app, startup_jobs=StartupJobGroup()))
         assert await asyncio.to_thread(loaded.wait, 2)
         # Bootstrap is ready, but the Agent group waits for the transport group
@@ -167,6 +168,36 @@ def test_local_imports_serialize_agent_after_transport_without_advancing_probes(
         **imports, "agent": {"ok": True, "ms": 2}, "litellm.completion": {"ok": True, "ms": 3},
     }
     assert events[3]["gate_timings"]["staggerMs"] == 60
+
+
+def test_accepted_chat_wakes_local_sdk_without_advancing_provider_probes(monkeypatch):
+    monkeypatch.setattr("core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest", lambda: False)
+    monkeypatch.setattr(lifecycle, "_PRIMARY_SDK_GRACE_SECONDS", 60)
+    monkeypatch.setenv("VIBELUTION_STARTUP_PREWARM_STAGGER_SECONDS", "60")
+    sdk_ready = threading.Event()
+    probes = []
+    monkeypatch.setattr(warmup, "preload_primary_provider_sdk", lambda: sdk_ready.set() or {})
+    monkeypatch.setattr(warmup, "run_llm_startup_warmup", lambda **kwargs: probes.append(kwargs))
+
+    async def run():
+        app = FastAPI()
+        app.state.web_routes_ready_event = asyncio.Event()
+        app.state.web_chat_accepted_event = asyncio.Event()
+        local = asyncio.create_task(asyncio.sleep(0, result={}))
+        worker = asyncio.create_task(lifecycle._run_llm_warmup_after_routes_ready(app, local_imports=local))
+        try:
+            await local
+            assert not sdk_ready.is_set()
+            app.state.web_chat_accepted_event.set()
+            assert await asyncio.to_thread(sdk_ready.wait, 2)
+            assert probes == []
+            assert not worker.done()
+        finally:
+            worker.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await worker
+
+    asyncio.run(run())
 
 
 def test_early_imports_honor_both_switches(monkeypatch):
@@ -722,33 +753,27 @@ def test_knowledge_warmup_waits_for_routes_and_uses_background_worker(monkeypatc
 )
 def test_chat_import_budget_restores_on_cancellation_and_respects_host_changes():
     import gc
-    import sys
 
     original = gc.get_threshold()
     enabled = gc.isenabled()
-    interval = sys.getswitchinterval()
     try:
         gc.enable()
         gc.set_threshold(4096, 10, 10)
-        sys.setswitchinterval(0.005)
         with pytest.raises(asyncio.CancelledError), lifecycle._chat_import_budget():
             assert gc.get_threshold()[0] > 4096
-            assert sys.getswitchinterval() < 0.005
             raise asyncio.CancelledError
         assert gc.get_threshold() == (4096, 10, 10)
-        assert sys.getswitchinterval() == 0.005
 
-        sys.setswitchinterval(0.002)
+        gc.disable()
         with lifecycle._chat_import_budget():
-            assert sys.getswitchinterval() == 0.002
+            assert gc.get_threshold() == (4096, 10, 10)
+        gc.enable()
+        with lifecycle._chat_import_budget():
             gc.set_threshold(7654, 11, 12)
-            sys.setswitchinterval(0.003)
         assert gc.get_threshold() == (7654, 11, 12)
-        assert sys.getswitchinterval() == 0.003
         with lifecycle._chat_import_budget():
             assert gc.get_threshold() == (7654, 11, 12)
     finally:
         gc.set_threshold(*original)
-        sys.setswitchinterval(interval)
         if not enabled:
             gc.disable()
