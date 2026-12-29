@@ -743,7 +743,7 @@ def _chat_import_budget():
         yield
         return
 
-    batched = (10000, *previous[1:])
+    batched = (16_384, *previous[1:])
     gc.set_threshold(*batched)
     try:
         yield
@@ -767,30 +767,33 @@ async def _run_llm_warmup_after_routes_ready(
 
         # This optional import must not extend first-message readiness or the
         # restart marker's dependency on the local transport and Agent imports.
-        with _chat_import_budget():
-            imports = (
-                await asyncio.shield(local_imports) if local_imports is not None
-                else await _preload_chat_imports(app, startup_jobs)
-            )
-            if imports is None:
-                return None
-            # Use the existing idle grace, ending early on a durable acknowledgement.
-            # A message accepted during local imports also wakes this wait.
-            # Foreground calls still load on demand, independently of this gate.
-            grace = min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds())
-            accepted = getattr(getattr(app, "state", None), "web_chat_accepted_event", None)
-            if accepted is None:
-                await asyncio.sleep(grace)
-            elif grace > 0:
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(accepted.wait(), timeout=grace)
-            if startup_jobs is None:
-                sdk = await asyncio.to_thread(preload_primary_provider_sdk)
-            else:
-                sdk = await startup_jobs.run_prewarm("primary-sdk-import", preload_primary_provider_sdk)
+        imports = (
+            await asyncio.shield(local_imports) if local_imports is not None
+            else await _preload_chat_imports(app, startup_jobs)
+        )
+        if imports is None:
+            return None
+        # Use the existing idle grace, ending early on a durable acknowledgement.
+        # A message accepted during local imports also wakes this wait.
+        # Foreground calls still load on demand, independently of this gate.
+        grace = min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds())
+        accepted = getattr(getattr(app, "state", None), "web_chat_accepted_event", None)
+        if accepted is None:
+            await asyncio.sleep(grace)
+        elif grace > 0:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(accepted.wait(), timeout=grace)
+        if startup_jobs is None:
+            sdk = await asyncio.to_thread(preload_primary_provider_sdk)
+        else:
+            sdk = await startup_jobs.run_prewarm("primary-sdk-import", preload_primary_provider_sdk)
         return {**imports, **sdk}
 
-    gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload_sdk())
+    # Feature routes import a second large module graph. Restoring the
+    # normal threshold after the SDK alone moved a full scan into the next
+    # submit. Cover both startup jobs, restoring before any provider probe.
+    with _chat_import_budget():
+        gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload_sdk())
     timings = {**gate, "imports": imports}
     if startup_jobs is None:
         return await asyncio.to_thread(_llm_startup_warmup_worker, timings)
