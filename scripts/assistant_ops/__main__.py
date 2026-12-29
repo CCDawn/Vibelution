@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -40,6 +41,8 @@ def arguments():
         "flows team",
         "team-config team",
         "handoff team cycle receipt",
+        "inbox team",
+        "received team id",
         "member-receipt team agent session turn",
         "assign key agent",
         "team-run key team flow revision",
@@ -58,6 +61,11 @@ def arguments():
         sub = commands.add_parser(name)
         for field in fields:
             sub.add_argument(field)
+        if name == "inbox":
+            sub.add_argument("--cycle", help="只查指定轮次")
+            sub.add_argument(
+                "--wait", type=int, default=0, help="最多等待秒数，0 到 600"
+            )
         if name == "assign":
             sub.add_argument("--replaces", help="明确补做的原任务键，验收通过才关联")
         if name == "reconcile":
@@ -208,6 +216,10 @@ def operate(a, store, api):
 
 def execute(a, store):
     cmd = a.cmd
+    if cmd in ("inbox", "received"):
+        from .notice import inbox
+
+        return inbox(a, store)
     if cmd in ("notes", "tasks"):
         return store.rows(cmd[:-1])
     if cmd == "note":
@@ -230,7 +242,10 @@ def execute(a, store):
             "alerts": [e for e in store.rows("event") if not e["acknowledged"]],
         }
         if cmd == "report":
+            from .notice import pending
+
             result.update(
+                pendingHandoffs=len(pending(store)),
                 active=[e for e in store.rows("watch") if e["issue"]],
                 tasks=store.rows("task"),
                 notes=store.rows("note"),
@@ -272,7 +287,16 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         store = Ledger(db)
         try:
+            if a.cmd == "inbox":
+                check(0 <= a.wait <= 600, "invalid_wait")
+                deadline = time.monotonic() + a.wait
             result = execute(a, store)
+            while a.cmd == "inbox" and not result and time.monotonic() < deadline:
+                # Do not hold the writer lock while a peer is delivering a receipt.
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                time.sleep(max(0, min(1, deadline - time.monotonic())))
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                result = execute(a, store)
         except (
             ValueError,
             TypeError,
