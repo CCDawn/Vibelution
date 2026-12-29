@@ -26,6 +26,16 @@ and organization admission. The native Turn receipt remains the step result
 authority even if another message wakes a historical Session. Existing runs keep
 their old prompt format so persisted dispatch hashes remain recoverable.
 
+New runs freeze the handoff format at creation. Each step receives the latest
+verified results for up to eight preceding executable steps in workflow order.
+Each result identifies its step, owner, attempt, Session and Turn. A missing or
+mismatched receipt in this window blocks dispatch. Earlier steps are listed in
+`omittedNodeIds` without reading their Sessions. Results over 12,000 characters
+retain both ends within that limit, with a gap marker and `omittedChars`. The
+same bounds apply to previous drafts and review feedback (`reviewSource`).
+Only the native Session keeps the complete text. Existing runs retain their
+original prompt bytes for recovery.
+
 ## Opt-in failure recovery
 
 New code-repair delegations resolve the source flow's director/developer/reviewer
