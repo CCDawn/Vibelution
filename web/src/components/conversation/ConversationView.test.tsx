@@ -21,6 +21,7 @@ import conversationStreamingResponseContentStyles from "./ConversationStreamingR
 import conversationTurnAvatarContentSource from "./ConversationTurnAvatarContent.tsx?raw";
 import navigatorSource from "./ConversationTurnNavigator.tsx?raw";
 import navigatorStylesSource from "./ConversationTurnNavigator.styles.ts?raw";
+import curationSource from "./useConversationMessageCuration.ts?raw";
 import conversationViewSource from "./ConversationView.tsx?raw";
 import conversationComposerIslandSource from "./ConversationComposerIsland.tsx?raw";
 import conversationOperationGroupsSource from "./conversationOperationGroups.tsx?raw";
@@ -1324,7 +1325,7 @@ it("anchors the back-to-bottom control to the timeline area corner as a floating
     // Paint effect must not depend on Map/array identities that change every render.
     const paintBlock = conversationViewSource.slice(
       conversationViewSource.indexOf("if (!streamingTimelineScrollSignal || !onStreamingFramePaint)"),
-      conversationViewSource.indexOf("if (!previewImage)"),
+      conversationViewSource.indexOf("readingViewportAnchorRef.current", conversationViewSource.indexOf("if (!streamingTimelineScrollSignal || !onStreamingFramePaint)")),
     );
     expect(paintBlock).toContain("streamingTimelineScrollSignal");
     expect(paintBlock).not.toContain("agentRenderStatesByMessageId");
@@ -1652,7 +1653,8 @@ it("anchors the back-to-bottom control to the timeline area corner as a floating
     // excerpt summaries and conflict guidance must outlive a hover.
     expect(conversationViewSource).not.toContain("curationFeedbackTimerRef");
     expect(conversationViewSource).toContain("dismissCurationFeedback");
-    expect(conversationViewSource).toContain("result.summary");
+    expect(curationSource).toContain("result.summary");
+    expect(curationSource).not.toContain("curationFeedbackTimerRef");
   });
 
   it("shows the measured token usage on settled turns and stays quiet without wire facts", () => {

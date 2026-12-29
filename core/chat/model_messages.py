@@ -316,9 +316,13 @@ class ProviderChainNormalizer:
             previous_key = key if stable_identity else None
         carry.adjacent_prev_key = previous_key
 
-        # Stage 4: tool-chain repair over the window, with the deterministic
-        # tail demote folded in at the window end.
-        repaired = _repair_provider_tool_chain_resumable(
+        # Stage 2 has already normalized all tool aliases. Plain dialogue has
+        # no chain to repair or rename. Keep semantic dedupe and its carry.
+        plain = all(
+            isinstance(row, dict) and row.get("role") in ("user", "assistant") and not row.get("tool_calls")
+            for row in deduped
+        )
+        repaired = deduped if plain else _repair_provider_tool_chain_resumable(
             deduped, index_base=carry.repair_output_base
         )
         # Stage 5: semantic adjacent dedupe with the carried previous key.
@@ -342,8 +346,16 @@ class ProviderChainNormalizer:
         carry.semantic_prev_key = previous_key
 
         # Stage 6: chain-wide tool-call-id dedupe with the carried id tables.
-        carry.chain_known_ids.update(_collect_chain_tool_call_ids(semantically_deduped))
-        output = _dedupe_chain_tool_call_ids_resumable(semantically_deduped, carry)
+        if plain:
+            output = semantically_deduped
+            if output:
+                # As in the full walk, a non-tool row ends the previous
+                # result mapping but does not free globally used call ids.
+                carry.chain_turn_final_ids = {}
+                carry.chain_turn_result_seen = {}
+        else:
+            carry.chain_known_ids.update(_collect_chain_tool_call_ids(semantically_deduped))
+            output = _dedupe_chain_tool_call_ids_resumable(semantically_deduped, carry)
         carry.repair_output_base += len(output)
         return output
 
@@ -374,6 +386,13 @@ def _coalesce_ledger_tool_result_messages_resumable(
             continue
         role = _normalize_role(raw.get("role"))
         entries = _tool_entries(raw) if role == "assistant" else []
+        if not entries and role != "tool":
+            coalesced.append(raw)
+            pending_ids = set()
+            pending_turn_identity = ""
+            carry.coalesce_pending_ids = pending_ids
+            carry.coalesce_pending_turn = pending_turn_identity
+            continue
         result_entries = [
             entry
             for entry in entries
@@ -705,11 +724,6 @@ def _assistant_history_messages(
 def _assistant_provider_messages(message: dict[str, Any], *, source_index: int) -> list[dict[str, Any]]:
     content = _content_value(message.get("content"))
     tool_entries = _tool_entries(message)
-    interrupted_tool_call_ids = _interrupted_tool_call_ids(
-        message,
-        tool_entries,
-        source_index=source_index,
-    )
     if not tool_entries:
         if not _visible_text(content) and not _visible_text(message.get("reasoning_content")):
             return []
@@ -717,6 +731,9 @@ def _assistant_provider_messages(message: dict[str, Any], *, source_index: int) 
         _copy_optional(message, assistant, ("metadata", "reasoning_content", "mental_snapshot", "mentalSnapshot"))
         return [assistant]
 
+    interrupted_tool_call_ids = _interrupted_tool_call_ids(
+        message, tool_entries, source_index=source_index,
+    )
     # Keep completed and incomplete tools as provider tool_calls + tool messages.
     # Do not collapse them into truncated "历史工具结果" assistant prose.
     tool_calls: list[dict[str, Any]] = []

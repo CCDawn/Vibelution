@@ -14,6 +14,30 @@ from core.llm.payload_validator import validate_tool_result_pairing
 from core.llm.semantic_projector import SemanticProjectionError
 
 
+def test_plain_dialogue_skips_chain_repair_without_losing_carry(monkeypatch):
+    from core.chat import model_messages
+
+    chain = model_messages.ProviderChainNormalizer()
+    call = {"role": "assistant", "tool_calls": [{"id": "used", "name": "lookup", "arguments": "{}"}]}
+    result = {"role": "tool", "tool_call_id": "used", "content": "found"}
+    chain.feed([call, result])
+    user = {"role": "user", "content": "question", "metadata": {"turnId": "turn-2"}}
+    answer = {"role": "assistant", "content": "answer", "metadata": {"turnId": "turn-2"}}
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            model_messages, "_repair_provider_tool_chain_resumable",
+            lambda *a, **kw: pytest.fail("plain dialogue has no tool chain to repair"),
+        )
+        assert [m["content"] for m in chain.feed([user, answer])] == ["question", "answer"]
+        assert chain.feed([answer]) == []
+        assert chain.carry.coalesce_pending_ids == set()
+        assert chain.carry.chain_turn_final_ids == {}
+    replay = chain.feed([call, result])
+    renamed_id = replay[0]["tool_calls"][0]["id"]
+    assert renamed_id != "used"
+    assert replay[1]["tool_call_id"] == renamed_id
+
+
 def test_history_tool_calls_keep_provider_tool_chain():
     messages = normalize_model_history_messages(
         [

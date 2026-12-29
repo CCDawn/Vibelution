@@ -1,11 +1,13 @@
 import pytest
 
+from core.chat import conversation_branches
 from core.chat.conversation_branches import (
     BranchNode,
     analyze_conversation_branches,
     resolve_active_user_node_id,
     resolve_head_target,
     sibling_node_ids,
+    stamp_branch_metadata,
     visible_messages_with_branch_info,
 )
 from core.chat.turn_journal import (
@@ -14,6 +16,7 @@ from core.chat.turn_journal import (
     EVENT_USER_MESSAGE,
     TurnJournalEvent,
     fold_active_events,
+    model_visible_messages_from_events,
 )
 
 
@@ -340,6 +343,47 @@ def test_visible_messages_without_rebase_keep_single_siblings():
     assert all(message["branch"]["siblingCount"] == 1 for message in messages)
 
 
+@pytest.mark.parametrize("events", [
+    [],
+    _main_fixture(),
+    _edit_branch_fixture(),
+    _regenerate_branch_fixture(),
+    _double_regenerate_fixture(),
+    [*_main_fixture(), _rebase("pick", 5, "event-a1", operation="head_select")],
+    [*_main_fixture(), _rebase("unknown", 5, "bad", operation="future")],
+    [*_main_fixture(), _event("", "t", 5, EVENT_USER_MESSAGE, payload={"content": "missing id"})],
+    [*_main_fixture(), _event("event-a1", "t", 5, EVENT_USER_MESSAGE, payload={"content": "duplicate"})],
+    [
+        _event("start", "a", 1, "turn_started"),
+        _event("pending", "a", 2, "assistant_partial", payload={"content": "still running"}),
+        _event("hidden", "b", 3, "tool_call_started"),
+        _event("next", "b", 4, EVENT_USER_MESSAGE, payload={"content": "question"}),
+    ],
+])
+def test_visible_messages_match_full_branch_view(events):
+    view = analyze_conversation_branches(events)
+    expected = stamp_branch_metadata(model_visible_messages_from_events(events), view)
+    assert visible_messages_with_branch_info(iter(events)) == (expected, view.active_leaf_id, view.active_branch_id)
+
+
+def test_linear_history_replays_once_without_building_branch_nodes(monkeypatch):
+    from core.chat import turn_journal
+
+    replay = turn_journal._model_visible_messages_from_events
+    calls = []
+
+    def count_replay(events, **kwargs):
+        calls.append(len(events))
+        return replay(events, **kwargs)
+
+    monkeypatch.setattr(turn_journal, "_model_visible_messages_from_events", count_replay)
+    monkeypatch.setattr(conversation_branches, "BranchNode", lambda **kw: pytest.fail("unexpected branch graph"))
+    messages, leaf, branch = visible_messages_with_branch_info(_main_fixture())
+    assert calls == [4]
+    assert (leaf, branch) == ("event-a2", "main")
+    assert [m["branch"]["parentNodeId"] for m in messages] == ["", "event-u1", "event-a1", "event-u2"]
+
+
 def test_branch_view_tolerates_empty_and_unknown_events():
     assert analyze_conversation_branches([]).active_leaf_id == ""
 
@@ -371,6 +415,7 @@ def test_long_linear_session_does_not_overflow_recursion():
         # RecursionError there and failed the whole turn projection.
         sys.setrecursionlimit(1000)
         try:
+            holder["view"] = analyze_conversation_branches(events)
             holder["messages"], holder["leaf"], _ = visible_messages_with_branch_info(events)
         finally:
             sys.setrecursionlimit(previous_limit)
@@ -380,4 +425,5 @@ def test_long_linear_session_does_not_overflow_recursion():
     thread.join()
 
     assert holder["leaf"] == f"event-a{800 + 2}"
+    assert holder["view"].active_leaf_id == holder["leaf"]
     assert len(holder["messages"]) == 1604

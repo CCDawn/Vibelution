@@ -82,6 +82,8 @@ export type AssistantHostRequest =
   | { operation: "teamRuns"; cursor?: string }
   | { operation: "projectTasks"; offset: number }
   | { operation: "teamSnapshot"; projectId: string; requestId: string; runId: string }
+  | { operation: "providers" }
+  | { operation: "setProviderEnabled"; providerId: string; enabled: boolean }
   | { operation: "setModel"; modelId: string }
   | { operation: "dawnControl"; text: string }
   | { operation: "budgetParameters" }
@@ -118,7 +120,7 @@ export type AssistantHostRequest =
 
 /** Read-only requests still drain with migration, but cannot submit new work. */
 const LIFECYCLE_READ_OPERATIONS: ReadonlySet<AssistantHostRequest["operation"]> = new Set([
-  "status", "detail", "dispatches", "teamRuns", "projectTasks", "teamSnapshot", "config", "approvals", "curation",
+  "status", "detail", "dispatches", "teamRuns", "projectTasks", "teamSnapshot", "providers", "config", "approvals", "curation",
   "operatorAsset", "assistantAvatar", "computerState", "readAttachment", "budgetParameters", "usageSummary"
 ]);
 
@@ -1172,7 +1174,7 @@ export class AssistantHost {
       // acknowledgePatrolDelivery is a patrol-ledger-only write: it never
       // reaches the native Session, so the banner exit stays live while a
       // migration fence holds ordinary writers.
-      const safeWhileWaiting = ["status", "detail", "dispatches", "teamRuns", "projectTasks", "teamSnapshot", "config", "approvals", "curation", "operatorAsset", "assistantAvatar", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "acknowledgePatrolDelivery", "stop", "computerState"]
+      const safeWhileWaiting = ["status", "detail", "dispatches", "teamRuns", "projectTasks", "teamSnapshot", "providers", "config", "approvals", "curation", "operatorAsset", "assistantAvatar", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "acknowledgePatrolDelivery", "stop", "computerState"]
         .includes(captured.operation);
       // Confirmation only settles an existing native waiter; it remains a
       // counted writer in the host barrier even after admission is sealed.
@@ -1260,6 +1262,30 @@ export class AssistantHost {
         if (!object(result) || Object.keys(result).length !== 2 || !ownKeys(result, ["preset", "revision"])
           || result.preset !== payload.preset || !Number.isSafeInteger(result.revision)
           || (result.revision !== payload.expectedRevision && (result.revision as number) - payload.expectedRevision !== 1))
+          throw new HostError("ASSISTANT_RESPONSE_INVALID");
+        return result;
+      }
+      case "providers": {
+        if (!ownKeys(payload, ["operation"])) throw new HostError("ASSISTANT_REQUEST_INVALID");
+        const result = await this.rpc(generation, "/api/assistant/providers", "GET", undefined, READ_MS);
+        if (!object(result) || !ownKeys(result, ["providers"]) || !Array.isArray(result.providers)
+          || !result.providers.every(row => object(row)
+            && ownKeys(row, ["providerId", "label", "enabled", "modelCount", "serviceClass"])
+            && typeof row.providerId === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(row.providerId)
+            && typeof row.label === "string" && row.label.length <= 120
+            && typeof row.enabled === "boolean" && typeof row.serviceClass === "string"
+            && Number.isSafeInteger(row.modelCount) && Number(row.modelCount) >= 0))
+          throw new HostError("ASSISTANT_RESPONSE_INVALID");
+        return result;
+      }
+      case "setProviderEnabled": {
+        if (!ownKeys(payload, ["operation", "providerId", "enabled"])
+          || typeof payload.providerId !== "string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(payload.providerId)
+          || typeof payload.enabled !== "boolean") throw new HostError("ASSISTANT_REQUEST_INVALID");
+        const { providerId, enabled } = payload;
+        const result = await this.rpc(generation, "/api/assistant/provider-enabled", "POST", { providerId, enabled });
+        if (!object(result) || !ownKeys(result, ["providerId", "enabled"])
+          || result.providerId !== providerId || result.enabled !== enabled)
           throw new HostError("ASSISTANT_RESPONSE_INVALID");
         return result;
       }

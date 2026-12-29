@@ -64,3 +64,15 @@ describe("VStringSelect selected-key mapping", () => {
     expect(markup).toContain('data-placeholder="true"');
   });
 });
+
+it("keeps the form label and validation description on the interactive trigger", () => {
+  const markup = renderToStaticMarkup(
+    <VStringSelect ariaLabel="Type" id="type" aria-invalid aria-required aria-describedby="type-error"
+      options={options} value="safe" onValueChange={() => undefined} />,
+  );
+  const trigger = markup.match(/<button[^>]*>/)?.[0];
+  expect(trigger).toContain('id="type"');
+  expect(trigger).toContain('aria-invalid="true"');
+  expect(trigger).toContain('aria-required="true"');
+  expect(trigger).toContain('aria-describedby="type-error"');
+});

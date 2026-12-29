@@ -328,6 +328,76 @@ def test_next_turn_replays_compression_from_its_own_ledger(monkeypatch, tmp_path
     assert "original history of s1" in str(ledger.conversation_model_messages_from_events(other_events))
 
 
+@pytest.mark.parametrize("scenario", ["overlap", "read_failed", "start_failed", "manual", "disabled", "no_trace"])
+def test_automatic_summary_overlaps_only_read_only_replay(monkeypatch, tmp_path, scenario):
+    from threading import Event, get_ident
+    from core.chat import context_compression_ledger as ledger
+    from core.chat.conversation_ledger import EVENT_USER_MESSAGE, append_conversation_event
+    from core.orchestration import turn_compression
+    from tests.test_compression_summary_retention import _compressor
+
+    compressor = _compressor(monkeypatch, llm=True)
+    monkeypatch.setenv("VIBELUTION_CONTEXT_PARALLEL_STAGES", "0" if scenario == "disabled" else "1")
+    event = append_conversation_event(
+        tmp_path, "s1", "old", EVENT_USER_MESSAGE, status="completed", payload={"content": "old 0"},
+    )
+    messages = [m for i in range(70) for m in (HumanMessage(content=f"old {i}"), AIMessage(content="a" * 100))]
+    messages.append(HumanMessage(content="current"))
+    reading, invoked = Event(), Event()
+    reads, writes, overlap = [], [], []
+    caller = get_ident()
+    prepare = ledger.prepare_checkpoint_projection
+    append = ledger.append_turn_event
+
+    def prefetch(root, session):
+        reads.append((root, session, get_ident()))
+        reading.set()
+        overlap.append(invoked.wait(3))
+        if scenario == "read_failed":
+            raise OSError("speculative read failed")
+        return prepare(root, session)
+
+    def invoke(*args, **kwargs):
+        from core.llm.stream_http_timing import current_stream_http_timings
+
+        invoked.set()
+        timings = current_stream_http_timings()
+        if timings is not None and scenario != "no_trace":
+            timings.observe_trace("http11.send_request_body.complete", {})
+            timings.observe_trace("http11.send_request_body.complete", {})
+        if scenario in ("overlap", "read_failed"):
+            overlap.append(reading.wait(3))
+        return AIMessage(content="model summary")
+
+    def commit(*args, **kwargs):
+        writes.append((invoked.is_set(), get_ident()))
+        return append(*args, **kwargs)
+
+    def unavailable(*args):
+        raise RuntimeError("no worker available")
+
+    monkeypatch.setattr(ledger, "prepare_checkpoint_projection", prefetch)
+    monkeypatch.setattr(ledger, "append_turn_event", commit)
+    monkeypatch.setattr("core.llm.invoke_llm", invoke)
+    if scenario == "start_failed":
+        monkeypatch.setattr(turn_compression, "_start_checkpoint_projection", unavailable)
+    result = _run(
+        messages=messages, compressor=compressor, config=_feature_config(), project_root=str(tmp_path),
+        compression_strategy=_FakeStrategy(CompressionLevel.DEEP),
+        trigger_source="manual" if scenario == "manual" else "auto",
+    )
+    assert result[1:3] == (False, True)
+    if scenario in ("overlap", "read_failed"):
+        assert overlap == [True, True]
+        assert len(reads) == 1 and reads[0][:2] == (tmp_path, "s1") and reads[0][2] != caller
+    else:
+        assert not reads
+    assert writes == [(True, caller)]
+    checkpoint = ledger.load_turn_events(tmp_path, "s1")[-1]
+    assert checkpoint.payload["coveredEventIds"] == [event.event_id]
+    assert "model summary" in checkpoint.payload["summary"]
+
+
 def test_checkpoint_receives_exact_summarized_boundary(monkeypatch, tmp_path):
     """F2 接线：checkpoint 必须拿到压缩真正折叠的消息集；无法证明边界时保持旧行为。"""
     from core.chat import conversation_ledger

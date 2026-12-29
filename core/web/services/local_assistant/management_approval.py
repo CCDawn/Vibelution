@@ -1,6 +1,7 @@
 """Native-only management consent; project ACLs and execution remain authoritative."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 
 from pydantic import ValidationError
@@ -23,7 +24,19 @@ _READS = frozenset({"delegation_goal_get", "delegation_goal_list", "branch_clean
                     "task_cleanup_preview", "task_session_cleanup_preview"})
 
 
-def parse_arguments(raw: str) -> dict:
+def management_arguments_json(raw: object) -> str:
+    """Normalize decoded host calls without skipping size or schema checks."""
+    if isinstance(raw, str):
+        return raw
+    if not isinstance(raw, Mapping) or not all(isinstance(key, str) for key in raw):
+        raise ValueError("Invalid management arguments")
+    try:
+        return json.dumps(dict(raw), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("Invalid management arguments") from exc
+
+
+def parse_arguments(raw: object) -> dict:
     """Use the same unambiguous object for consent and native execution."""
     def unique(pairs):
         result = {}
@@ -36,7 +49,8 @@ def parse_arguments(raw: str) -> dict:
     def invalid_constant(_value):
         raise ValueError("Non-finite management argument")
 
-    if not isinstance(raw, str) or len(raw) > 16000:
+    raw = management_arguments_json(raw)
+    if len(raw) > 16000:
         raise ValueError("Invalid management arguments")
     try:
         value = json.loads(raw, object_pairs_hook=unique, parse_constant=invalid_constant)

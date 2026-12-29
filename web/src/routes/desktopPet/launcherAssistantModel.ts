@@ -501,6 +501,7 @@ const LAUNCHER_ASSISTANT_ERROR_COPY: Record<string, LauncherAssistantErrorCopy> 
   ASSISTANT_EXITED: { zh: "个人助理进程已退出，请重试启动。", en: "The assistant process exited. Try starting it again." },
   ASSISTANT_STARTUP_TIMEOUT: { zh: "个人助理启动超时，请重试。", en: "The assistant timed out while starting. Try again." },
   ASSISTANT_STOPPED: { zh: "个人助理已停止，请重试。", en: "The assistant stopped. Try again." },
+  ASSISTANT_LAUNCHER_UNAVAILABLE: { zh: "窗口未能打开，请再点一次重试。", en: "The window did not open. Click again to retry." },
   ASSISTANT_WINDOW_UNAVAILABLE: { zh: "个人助理窗口暂不可用，请从系统托盘重新打开。", en: "The assistant window is unavailable. Reopen it from the system tray." },
   ASSISTANT_REGISTRY_UNCONFIRMED: { zh: "无法确认个人助理的注册状态，请重试。", en: "The assistant registration could not be confirmed. Try again." },
   ASSISTANT_SENDER_FORBIDDEN: { zh: "当前窗口无权操作个人助理。", en: "This window is not allowed to control the assistant." },

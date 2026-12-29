@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -28,7 +29,7 @@ from core.orchestration.agent_runtime_bindings import (
 from core.ui.cli_ui import get_ui
 from tools.compression_strategy import CompressionLevel, get_compression_strategy
 from tools.compression_summary_retention import MAX_RETAINED_SUMMARY_CHARS
-from tools.token_manager import estimate_messages_tokens
+from tools.token_manager import EnhancedTokenCompressor, estimate_messages_tokens
 
 
 # Zero-diagnosis guard: an unconfigured (<= 0) context input hard limit used to
@@ -462,6 +463,16 @@ def evaluate_context_budget_preflight(
     }
 
 
+def _start_checkpoint_projection(project_root: Path, session_id: str) -> Any:
+    """Overlap only the read-only journal replay with the summary request."""
+    from core.chat.context_compression_ledger import prepare_checkpoint_projection
+    from core.orchestration.context_engine import _context_stage_parallel_enabled, _submit_context_stage
+
+    if not _context_stage_parallel_enabled():
+        return None
+    return _submit_context_stage(lambda: prepare_checkpoint_projection(project_root, session_id))
+
+
 def compress_turn_messages(
     *,
     messages: List[Any],
@@ -703,16 +714,34 @@ def compress_turn_messages(
         )
         if retained_summary_cap > comp_config.summary_max_chars:
             retention_budget["max_retained_summary_chars"] = retained_summary_cap
-    compression_output = token_compressor.compress(
-        messages_for_compression,
-        max_chars=comp_config.summary_max_chars,
-        reason=combined_reason,
-        keep_count=keep_ai_messages,
-        preserve_errors=comp_config.preserve_errors,
-        use_llm_summary=use_llm,
-        llm_summary_reporter=summary_reporter,
-        **retention_budget,
-    )
+    pending_projection = None
+    summary_scope = nullcontext()
+    if (
+        use_llm and resolved_trigger_source == "auto" and mode_text == AgentMode.CHAT
+        and project_root and session_id and len(messages_for_compression) >= 128
+        and isinstance(token_compressor, EnhancedTokenCompressor) and token_compressor.compression_llm
+    ):
+        from core.llm.stream_http_timing import capture_stream_http_timings
+
+        def start_projection() -> None:
+            nonlocal pending_projection
+            pending_projection = _start_checkpoint_projection(Path(project_root), session_id)
+
+        # Earlier work competes with prompt construction for the GIL. A
+        # transport without this milestone simply keeps the serial path.
+        summary_scope = capture_stream_http_timings(on_request_body_sent=start_projection)
+
+    with summary_scope:
+        compression_output = token_compressor.compress(
+            messages_for_compression,
+            max_chars=comp_config.summary_max_chars,
+            reason=combined_reason,
+            keep_count=keep_ai_messages,
+            preserve_errors=comp_config.preserve_errors,
+            use_llm_summary=use_llm,
+            llm_summary_reporter=summary_reporter,
+            **retention_budget,
+        )
     compressed, summary = compression_output[0], compression_output[1]
     # The exact set of messages the summary folded (None for compressors that
     # predate the field): the ledger checkpoint needs it to cover only the
@@ -1080,6 +1109,13 @@ def compress_turn_messages(
                         # really entered the summary. Kept-window / error-
                         # preserved events must stay replayable.
                         checkpoint_kwargs["summarized_messages"] = summarized_messages
+                    if pending_projection is not None:
+                        try:
+                            projection, _ = pending_projection.result()
+                        except Exception:
+                            projection = None  # Retry inline against the live journal.
+                        if projection is not None:
+                            checkpoint_kwargs["prepared_projection"] = projection
                     event = append_context_compression_checkpoint(
                         Path(project_root),
                         session_id,

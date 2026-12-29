@@ -5,6 +5,7 @@
 @source "../../routes/desktopPet/LauncherAssistantQuestionCard.styles.ts";
 @source "../../routes/desktopPet/LauncherManagementPermissionControl.styles.ts";
 @source "../../routes/desktopPet/LauncherAssistantModelControl.styles.ts";
+@source "../../routes/desktopPet/LauncherProviderSwitches.styles.ts";
 @source "../../routes/desktopPet/LauncherAssistantWorkspaceRoute.tsx";
 @source "../../routes/desktopPet/LauncherAssistantWorkspaceRoute.styles.ts";
 @source "../../routes/desktopPet/LauncherAssistantBrowserWorkspace.tsx";

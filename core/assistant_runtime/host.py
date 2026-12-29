@@ -221,6 +221,12 @@ class SetModel(BaseModel):
     modelId: str = Field(min_length=1, max_length=200, pattern=r"^[^\s\x00-\x1f\x7f]+$")
 
 
+class SetProviderEnabled(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    providerId: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    enabled: bool
+
+
 class SetManagementPermission(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     preset: Literal["request_approval", "auto_review", "full_access"]
@@ -636,6 +642,18 @@ class NativeFacade:
         profile = _operator_profile()
         if profile is not None:
             result["operatorProfile"] = profile
+        return result
+
+    def providers(self):
+        from tools.pa_config_actions import provider_summaries
+        return {"providers": provider_summaries()}
+
+    def set_provider_enabled(self, provider_id, enabled):
+        from . import native
+        result = native.set_provider_enabled(provider_id, enabled)
+        with self._snapshot_lock:
+            self._identity_generation += 1
+            self._identity_snapshot = None
         return result
 
     def set_model(self, model_id):
@@ -1831,6 +1849,19 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                     **({"conversationSubscriptionsVersion": 1, "conversations": conversation_status}
                        if isinstance(native, NativeFacade) and dispatch is not None else {})}
         return result
+
+    @app.get("/api/assistant/providers")
+    def providers(request: Request, response: Response):
+        if request.query_params:
+            raise HTTPException(422, detail="Invalid provider request")
+        response.headers["Cache-Control"] = "no-store"
+        return native.providers()
+
+    @app.post("/api/assistant/provider-enabled", response_model=SetProviderEnabled)
+    def set_provider_enabled(payload: SetProviderEnabled, request: Request):
+        if request.query_params:
+            raise HTTPException(422, detail="Invalid provider request")
+        return native.set_provider_enabled(payload.providerId, payload.enabled)
 
     @app.post("/api/assistant/model")
     def set_model(payload: SetModel, request: Request):

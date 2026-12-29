@@ -38,6 +38,9 @@ export type ShadcnSelectProps = {
   "aria-label"?: string;
   name?: string;
   id?: string;
+  "aria-invalid"?: boolean;
+  "aria-required"?: boolean;
+  "aria-describedby"?: string;
 };
 
 function optionText(option: ShadcnSelectOption): string {
@@ -89,6 +92,9 @@ export const ShadcnSelect = forwardRef<HTMLButtonElement, ShadcnSelectProps>(
       "aria-label": ariaLabel,
       name,
       id,
+      "aria-invalid": invalid,
+      "aria-required": required,
+      "aria-describedby": describedBy,
     },
     ref,
   ) {
@@ -165,6 +171,9 @@ export const ShadcnSelect = forwardRef<HTMLButtonElement, ShadcnSelectProps>(
           <SelectPrimitive.Trigger
             ref={ref}
             id={id}
+            aria-invalid={invalid}
+            aria-required={required}
+            aria-describedby={describedBy}
             aria-label={ariaLabel}
             data-vui={dataVui ?? "select"}
             data-vui-select-trigger="true"

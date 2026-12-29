@@ -9,7 +9,7 @@ import type { AssistantHostRequest } from "../src/assistant/assistantHost.js";
  * member missing from this list, so a new host verb cannot land silently.
  */
 const HOST_REQUEST_OPERATIONS: readonly AssistantHostRequest["operation"][] = [
-  "previewTaskCleanup", "executeTaskCleanup", "teamRuns", "projectTasks", "teamSnapshot", "setModel", "setManagementPermissionPreset", "dawnControl", "budgetParameters", "setBudgetParameters", "usageSummary",
+  "previewTaskCleanup", "executeTaskCleanup", "teamRuns", "projectTasks", "teamSnapshot", "providers", "setProviderEnabled", "setModel", "setManagementPermissionPreset", "dawnControl", "budgetParameters", "setBudgetParameters", "usageSummary",
   "detail", "submissionReceipt", "status", "dispatches", "config", "approvals", "assistantAvatar", "readConversationReports",
   "resolveApproval", "previewDispatchApproval", "declineDispatchApproval", "decideDispatchApproval",
   "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance",
@@ -153,6 +153,15 @@ describe("Launcher assistant private bridge", () => {
     expect(owner.host.request).toHaveBeenCalledTimes(2);
   });
 
+  it("accepts only a provider id and boolean from the assistant window", async () => {
+    const { event, owner } = setup();
+    const input = { operation: "setProviderEnabled", providerId: "local", enabled: false };
+    for (const change of [{ enabled: "false" }, { providerId: "bad/id" }, { modelId: "other" }])
+      await expect(invokeAssistant(event, { ...input, ...change }, owner)).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    expect(owner.host.request).not.toHaveBeenCalled();
+    await invokeAssistant(event, input, owner);
+    expect(owner.host.request).toHaveBeenCalledExactlyOnceWith(input);
+  });
   it("admits a closed model change from the float and rejects identity injection before host start", async () => {
     const { owner, event } = setup();
     for (const payload of [{ operation: "setModel", modelId: "" }, { operation: "setModel", modelId: "local/model\n" },

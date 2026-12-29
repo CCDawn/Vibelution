@@ -2264,3 +2264,41 @@ async def test_authored_read_only_recovery_uses_real_fixed_journal_tool_argument
     assert task not in json.dumps(result, ensure_ascii=False)
     assert task not in restarted._path("journal-recovery").read_text(encoding="utf-8")
     assert "SECRET_RESULT" not in str(result)
+
+
+def test_provider_switch_end_to_end_uses_the_idle_owner_and_refreshes_catalogue(tmp_path):
+    _run(tmp_path, """
+        import secrets
+        from fastapi.testclient import TestClient
+        from core.assistant_runtime.host import NativeFacade, create_app
+        from core.infrastructure.native_runtime import assistant_native_root
+        from core.web.services import session_service as sessions
+
+        owner = NativeFacade(assistant_native_root())
+        token = secrets.token_hex(32)
+        app = create_app(native=owner, token=token)
+        with TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": "Bearer " + token}) as client:
+            sid = owner.assistant["directSessionId"]
+            def enabled():
+                response = client.get("/api/assistant/providers")
+                assert response.status_code == 200
+                return response.json()["providers"][0]["enabled"]
+
+            def update(value):
+                return client.post("/api/assistant/provider-enabled", json={"providerId": "local", "enabled": value})
+
+            assert enabled() is True
+            assert owner.identity()["settings"]["modelChoices"][0]["providerEnabled"] is True
+            with sessions._RUNNING_SESSIONS_LOCK:
+                sessions._SESSION_ACTIVE_TURN_IDS[sid] = "busy"
+            try:
+                assert update(False).status_code == 409
+                assert enabled() is True
+            finally:
+                with sessions._RUNNING_SESSIONS_LOCK:
+                    sessions._SESSION_ACTIVE_TURN_IDS.pop(sid)
+            assert update(False).status_code == 200 and enabled() is False
+            assert not any(item["providerEnabled"] for item in owner.identity()["settings"]["modelChoices"])
+            assert update(True).status_code == 200 and enabled() is True
+            assert owner.identity()["settings"]["modelChoices"][0]["providerEnabled"] is True
+    """, config_text=TEST_MODEL_CONFIG)

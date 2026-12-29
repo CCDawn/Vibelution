@@ -3,6 +3,8 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { VButton, VErrorSummary, VIconButton, VPopover } from "../components/vui";
 import { useLauncherNotices, type LauncherNotice, type LauncherNoticeAction, type LauncherNoticeFeature } from "./LauncherNotifications";
+import { OperationNotificationsList } from "./OperationNotificationsList";
+import { useUnreadOperations } from "./operationFeedback";
 import styles from "./LauncherNotificationTopbar.styles";
 
 type NoticeAction = { notice: LauncherNotice; action: LauncherNoticeAction };
@@ -52,6 +54,8 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
   const zh = lang === "zh";
   const notices = useLauncherNotices();
   const groups = groupNotices(notices);
+  const unread = useUnreadOperations();
+  const unreadLabel = unread ? (zh ? `${unread} 条未读操作` : `${unread} unread actions`) : "";
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(new Set<string>());
   const detailsId = useId();
@@ -74,6 +78,7 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
     : taskProgress ? taskProgress.title
     : warning ? (zh ? "有异常" : "Attention needed")
       : notices.length ? heading : (zh ? "暂无异常" : "No issues reported"));
+  const triggerLabel = !notices.length && unread ? (zh ? "近期操作" : "Recent actions") : label;
   const countLabel = zh ? `${groups.length} 项提醒` : `${groups.length} ${groups.length === 1 ? "notice" : "notices"}`;
   const actionKey = ({ notice, action }: NoticeAction) => JSON.stringify([notice.id, action.id]);
 
@@ -97,10 +102,11 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
       contentClassName={styles.panel}
       trigger={<VButton ref={triggerRef} variant="ghost" density="compact" contentLayout="plain"
         className={[styles.trigger, warning ? styles.triggerWarning : styles.triggerQuiet].join(" ")}
-        aria-label={`${label}, ${countLabel}, ${zh ? "查看详情" : "View details"}`}
+        aria-label={`${triggerLabel}, ${countLabel}, ${unreadLabel ? unreadLabel + ", " : ""}${zh ? "查看详情" : "View details"}`}
         icon={warning ? <TriangleAlert size={15} aria-hidden="true" /> : <Bell size={15} aria-hidden="true" />}
         trailingIcon={<ChevronDown size={12} aria-hidden="true" />}>
-        <span className={styles.triggerLabel}>{label}</span>
+        <span className={styles.triggerLabel}>{triggerLabel}</span>
+        {unread ? <span aria-hidden="true">{unread}</span> : null}
       </VButton>}>
       {groups.length ? <ul className={styles.list} aria-label={heading}>
         {groups.map((group, index) => {
@@ -160,6 +166,7 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
         <VIconButton label={zh ? "关闭运行提醒" : "Close runtime notices"} variant="ghost" className={styles.close}
           icon={<X size={14} aria-hidden="true" />} onPress={() => setOpen(false)} />
       </div>}
+      <OperationNotificationsList lang={lang} onNavigate={() => setOpen(false)} />
     </VPopover>
   </div>;
 }

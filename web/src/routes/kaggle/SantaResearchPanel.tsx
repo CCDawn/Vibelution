@@ -82,7 +82,7 @@ export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, 
   });
   const state = query.data;
   const active = isActive(state?.status);
-  const canStart = !!state && state.importedReference != null && state.submissionEligible === false && !active && !command.isPending && !query.isError;
+  const canStart = !!state && state.submissionEligible === false && !active && !command.isPending && !query.isError;
   const send = (action: SantaResearchAction) => command.mutate({ action, runId: state?.runId ?? null });
   const { trend, records } = useSantaResults(state, t);
   const status = {
@@ -110,9 +110,6 @@ export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, 
       <span><Layers3/>{dataset ? t("本地题集", "Local dataset") : t("合成题集", "Synthetic")}
         {state && (state.rows || !dataset) ? " · " + num(state.rows || 1000) + t(" 题", " puzzles") : ""}</span>
       <span><ArrowDownRight/>{t("总步数越低越好", "Lower is better")}</span>
-      {state && state.importedReference == null && !active && <span>
-        {t("等待工作台空闲后切换模型，暂停新实验", "New runs paused until the model can change at idle")}
-      </span>}
       <span><LockKeyhole/>{t("不提交", "Submissions off")}</span>
     </>}
     actions={<>

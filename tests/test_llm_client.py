@@ -8667,11 +8667,30 @@ def test_stream_without_ttft_chain_context_records_no_breakdown(monkeypatch):
     assert [item for item in recorded if item[0][1] == "llm.stream.ttft_breakdown"] == []
 
 
-def test_deepseek_default_backend_streams_without_litellm(monkeypatch):
+def local_chat_config(model="org/chat-model"):
+    config = make_config(**{
+        "llm.providers.default.kind": "local",
+        "llm.providers.default.base_url": "http://127.0.0.1:9001/v1",
+        "llm.profiles.primary.provider_id": "default",
+        "llm.profiles.primary.model": model,
+    })
+    provider = config.llm.get_provider()
+    provider.service_class = "local_runtime"
+    provider.compat_mode = "openai"
+    provider.auth_kind = "none"
+    provider.requires_credential = provider.requires_api_key = False
+    provider.enabled = True
+    config.llm.get_profile().protocol = "openai_chat_tools"
+    return config
+
+
+@pytest.mark.parametrize("kind", ["local", "deepseek"])
+def test_direct_chat_default_backend_streams_without_litellm(monkeypatch, kind):
     import httpx
     from core.llm import client as llm
 
-    config = make_config(**{
+    monkeypatch.setenv("OPENAI_API_KEY", "ambient-not-for-local")
+    config = local_chat_config() if kind == "local" else make_config(**{
         "llm.providers.default.kind": "deepseek",
         "llm.providers.default.api_key": "unit-only",
         "llm.providers.default.base_url": "https://example.invalid/v1/chat/completions",
@@ -8684,16 +8703,20 @@ def test_deepseek_default_backend_streams_without_litellm(monkeypatch):
     clients = []
 
     def serve(request):
-        assert str(request.url) == "https://example.invalid/v1/chat/completions"
-        assert request.headers["Authorization"] == "Bearer unit-only"
+        if kind == "local":
+            assert str(request.url) == "http://127.0.0.1:9001/v1/chat/completions"
+            assert "Authorization" not in request.headers
+        else:
+            assert str(request.url) == "https://example.invalid/v1/chat/completions"
+            assert request.headers["Authorization"] == "Bearer unit-only"
         body = json.loads(request.content)
         requests.append(body)
-        assert body["model"] == "deepseek-flash"
+        assert body["model"] == config.llm.get_profile().model
         assert not {"api_key", "base_url", "timeout", "client", "ssl_verify", "extra_body", "extra_headers"} & body.keys()
         usage = dict(prompt_tokens=120, completion_tokens=10, total_tokens=130,
                      prompt_cache_hit_tokens=80, prompt_cache_miss_tokens=40)
         base = dict(id="ds-test", created=1, model="deepseek-flash")
-        if body["stream"]:
+        if body.get("stream"):
             chunks = [
                 dict(base, object="chat.completion.chunk", choices=[dict(index=0, delta={"reasoning_content": "plan"})]),
                 dict(base, object="chat.completion.chunk", usage=usage,
@@ -8734,9 +8757,61 @@ def test_deepseek_default_backend_streams_without_litellm(monkeypatch):
         assert requests[-1]["messages"] == history
         assert requests[-1]["tools"] == payload["tools"]
         assert requests[-1]["thinking"] == {"type": "enabled"}
-        assert client._cancellable_completion_http_handler is not None
+        handler = client._cancellable_completion_http_handler
+        assert handler is not None
+        assert client.invoke(messages).content == "title"
+        assert client._cancellable_completion_http_handler is handler
     client.close()
     assert clients[-1].is_closed
+
+
+def test_local_chat_preserves_configured_key_and_extra_headers(monkeypatch):
+    import httpx
+    from core.llm import client as llm
+
+    config = local_chat_config("openai/org/chat-model")
+    provider = config.llm.get_provider()
+    provider.auth_kind = "api_key"
+    provider.api_key = "local-unit-only"
+    provider.extra_headers = {"X-Route": "test"}
+    requests = []
+
+    def serve(request):
+        requests.append(request)
+        return httpx.Response(200, json={
+            "id": "local", "object": "chat.completion", "model": "org/chat-model", "created": 1,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(llm, "_llm_new_httpx_client", lambda **kw: httpx.Client(transport=httpx.MockTransport(serve)))
+    client = LLMClient(config=config)
+    assert client.invoke([{"role": "user", "content": "ping"}]).content == "ok"
+    request, = requests
+    assert request.headers["Authorization"] == "Bearer local-unit-only"
+    assert request.headers["X-Route"] == "test"
+    assert json.loads(request.content)["model"] == "org/chat-model"
+    assert "stream" not in json.loads(request.content)
+
+
+@pytest.mark.parametrize("override", ["vendor_prefix", "responses", "relay", "fallback", "injected"])
+def test_local_direct_chat_requires_resolved_standard_wire(override):
+    config = local_chat_config()
+    provider, profile = config.llm.get_provider(), config.llm.get_profile()
+    backend = None
+    if override == "vendor_prefix":
+        profile.model = "azure/chat"
+    elif override == "responses":
+        profile.protocol = "openai_responses"
+        profile.transport = "responses"
+    elif override == "relay":
+        provider.service_class = "relay"
+    elif override == "fallback":
+        profile.protocol = ""
+        provider.compat_mode = "native"
+    elif override == "injected":
+        backend = lambda payload: payload
+    client = LLMClient(config=config, backend=backend)
+    assert client._backend is (backend or _default_completion_backend)
 
 
 def test_deepseek_backend_closes_owned_client_after_error(monkeypatch):

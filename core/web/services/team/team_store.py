@@ -99,6 +99,16 @@ def _teams_index_path(*, seed: bool = True) -> Path:
     return (s._teams_root() if seed else s._teams_root(seed=False)) / "teams.json"
 
 
+def require_existing_team_workspace() -> None:
+    """A monitor must not create a developer sandbox or seed its team directory."""
+    if not developer_sandbox.is_developer_mode_enabled():
+        return
+    s = _service()
+    root = developer_sandbox.sandbox_root(s._project_root(), ensure=False)
+    if root is None or not (root / "workspace" / "teams" / "teams.json").is_file():
+        raise s.TeamNotFoundError("Team workspace not initialized.")
+
+
 def read_index_snapshot(*, project_root: Path) -> dict[str, Any]:
     """Read existing roster authority without seeding, repair, or empty fallback.
 

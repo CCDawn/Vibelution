@@ -13,7 +13,7 @@ from core.llm import warmup
 from core.web import lifecycle
 from core.web.startup_jobs import StartupJobGroup
 
-from tests.test_llm_client import make_config
+from tests.test_llm_client import local_chat_config, make_config
 
 
 def _disable_developer_mode(monkeypatch) -> None:
@@ -242,6 +242,34 @@ def test_primary_sdk_import_skips_native_and_disabled_routes(monkeypatch, route)
     monkeypatch.setattr("config.get_config", lambda: config)
     monkeypatch.setattr(warmup, "_preload_litellm_dependencies", lambda: pytest.fail("unexpected preload"))
     assert warmup.preload_primary_provider_sdk() == {}
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_local_chat_skips_both_sdk_imports_without_changing_probe_policy(monkeypatch, enabled):
+    config = local_chat_config()
+    config.llm.get_provider().enabled = enabled
+    monkeypatch.setattr("config.get_config", lambda: config)
+    monkeypatch.setattr(warmup, "_preload_litellm_dependencies", lambda: pytest.fail("unexpected preload"))
+    probes = []
+    monkeypatch.setattr(warmup, "warmup_provider", lambda pid, profile, **kw: probes.append(profile))
+    assert warmup.preload_primary_provider_sdk() == {}
+    warmup.run_llm_startup_warmup(config=config, preload={"openai": {"ok": True}})
+    assert probes == (["primary"] if enabled else [])
+
+
+def test_another_wire_on_the_same_local_provider_keeps_deferred_sdk_import(monkeypatch):
+    config = local_chat_config()
+    config.llm.profiles["secondary"] = config.llm.get_profile().model_copy(
+        update={"protocol": "openai_responses", "transport": "responses"},
+    )
+    calls = []
+    monkeypatch.setattr("config.get_config", lambda: config)
+    monkeypatch.setattr(warmup, "_preload_litellm_dependencies", lambda: calls.append("sdk") or {})
+    monkeypatch.setattr(warmup, "_active_provider_profile_pairs", lambda config: [])
+    assert warmup.preload_primary_provider_sdk() == {}
+    assert calls == []
+    warmup.run_llm_startup_warmup(config=config, preload={})
+    assert calls == ["sdk"]
 
 
 def test_llm_warmup_never_probes_under_pytest(monkeypatch):

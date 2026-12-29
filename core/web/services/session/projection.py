@@ -19,7 +19,7 @@ import logging
 import pickle
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from copy import deepcopy
@@ -465,9 +465,10 @@ _TURN_ITEM_CACHE_MAX_ENTRIES = 4096
 _TURN_ITEM_CACHE_MAX_BYTES = 128 * 1024 * 1024
 _TURN_ITEM_CACHE_LOCK = threading.Lock()
 _TurnItemCacheKey = tuple[str, str, str]
-_TURN_ITEM_CACHE: dict[_TurnItemCacheKey, tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]] = {}
-_TURN_ITEM_CACHE_ORDER: list[_TurnItemCacheKey] = []
-_TURN_ITEM_CACHE_WEIGHTS: dict[_TurnItemCacheKey, int] = {}
+_TurnProjection = tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]
+# Recency and byte cost belong to the same entry. Refreshing a hot turn must
+# never scan every other session's keys while holding the shared lock.
+_TURN_ITEM_CACHE: OrderedDict[_TurnItemCacheKey, tuple[_TurnProjection, int]] = OrderedDict()
 _TURN_ITEM_CACHE_TOTAL_BYTES = 0
 
 
@@ -482,25 +483,6 @@ def _turn_item_entry_weight(
     )
 
 
-def _reset_turn_item_cache_accounting_locked() -> None:
-    global _TURN_ITEM_CACHE_TOTAL_BYTES
-
-    known = set(_TURN_ITEM_CACHE)
-    for key in [key for key in _TURN_ITEM_CACHE_WEIGHTS if key not in known]:
-        _TURN_ITEM_CACHE_WEIGHTS.pop(key, None)
-    if len(_TURN_ITEM_CACHE_WEIGHTS) != len(_TURN_ITEM_CACHE):
-        for key, entry in _TURN_ITEM_CACHE.items():
-            if key not in _TURN_ITEM_CACHE_WEIGHTS:
-                items, order = entry
-                _TURN_ITEM_CACHE_WEIGHTS[key] = _turn_item_entry_weight(items, order)
-    _TURN_ITEM_CACHE_ORDER[:] = [key for key in _TURN_ITEM_CACHE_ORDER if key in known]
-    ordered = set(_TURN_ITEM_CACHE_ORDER)
-    for key in _TURN_ITEM_CACHE:
-        if key not in ordered:
-            _TURN_ITEM_CACHE_ORDER.append(key)
-    _TURN_ITEM_CACHE_TOTAL_BYTES = sum(_TURN_ITEM_CACHE_WEIGHTS.values())
-
-
 def _turn_item_cache_get(
     key: _TurnItemCacheKey,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]] | None:
@@ -508,12 +490,8 @@ def _turn_item_cache_get(
         entry = _TURN_ITEM_CACHE.get(key)
         if entry is None:
             return None
-        try:
-            _TURN_ITEM_CACHE_ORDER.remove(key)
-        except ValueError:
-            pass
-        _TURN_ITEM_CACHE_ORDER.append(key)
-        items, order = entry
+        _TURN_ITEM_CACHE.move_to_end(key)
+        (items, order), _ = entry
     # Deep copies happen outside the global lock so one large response cannot
     # stall another session's turn-item lookup.
     return _clone_projection_value(items), _clone_projection_value(order)
@@ -527,50 +505,24 @@ def _turn_item_cache_put(
     global _TURN_ITEM_CACHE_TOTAL_BYTES
 
     weight = _turn_item_entry_weight(items, order)
-    if weight > _TURN_ITEM_CACHE_MAX_BYTES:
-        # Graceful skip: do not store an entry larger than the whole budget.
-        with _TURN_ITEM_CACHE_LOCK:
-            if (
-                len(_TURN_ITEM_CACHE_WEIGHTS) != len(_TURN_ITEM_CACHE)
-                or len(_TURN_ITEM_CACHE_ORDER) != len(_TURN_ITEM_CACHE)
-            ):
-                _reset_turn_item_cache_accounting_locked()
-            removed = _TURN_ITEM_CACHE.pop(key, None)
-            removed_weight = _TURN_ITEM_CACHE_WEIGHTS.pop(key, 0)
-            if removed is not None:
-                _TURN_ITEM_CACHE_TOTAL_BYTES -= removed_weight
-            try:
-                _TURN_ITEM_CACHE_ORDER.remove(key)
-            except ValueError:
-                pass
-        return
-    snapshot_items = _clone_projection_value(items)
-    snapshot_order = _clone_projection_value(order)
+    snapshot = None
+    if weight <= _TURN_ITEM_CACHE_MAX_BYTES:
+        snapshot = (_clone_projection_value(items), _clone_projection_value(order))
     with _TURN_ITEM_CACHE_LOCK:
-        if (
-            len(_TURN_ITEM_CACHE_WEIGHTS) != len(_TURN_ITEM_CACHE)
-            or len(_TURN_ITEM_CACHE_ORDER) != len(_TURN_ITEM_CACHE)
-        ):
-            _reset_turn_item_cache_accounting_locked()
-        previous_weight = _TURN_ITEM_CACHE_WEIGHTS.get(key, 0)
-        if key in _TURN_ITEM_CACHE:
-            try:
-                _TURN_ITEM_CACHE_ORDER.remove(key)
-            except ValueError:
-                pass
-            _TURN_ITEM_CACHE_TOTAL_BYTES -= previous_weight
-        _TURN_ITEM_CACHE_ORDER.append(key)
-        _TURN_ITEM_CACHE[key] = (snapshot_items, snapshot_order)
-        _TURN_ITEM_CACHE_WEIGHTS[key] = weight
+        previous = _TURN_ITEM_CACHE.pop(key, None)
+        if previous is not None:
+            _TURN_ITEM_CACHE_TOTAL_BYTES -= previous[1]
+        if snapshot is None:
+            # An oversized replacement must invalidate the previous entry.
+            return
+        _TURN_ITEM_CACHE[key] = (snapshot, weight)
         _TURN_ITEM_CACHE_TOTAL_BYTES += weight
-        while _TURN_ITEM_CACHE_ORDER and (
-            len(_TURN_ITEM_CACHE_ORDER) > _TURN_ITEM_CACHE_MAX_ENTRIES
+        while _TURN_ITEM_CACHE and (
+            len(_TURN_ITEM_CACHE) > _TURN_ITEM_CACHE_MAX_ENTRIES
             or _TURN_ITEM_CACHE_TOTAL_BYTES > _TURN_ITEM_CACHE_MAX_BYTES
         ):
-            victim = _TURN_ITEM_CACHE_ORDER.pop(0)
-            removed = _TURN_ITEM_CACHE.pop(victim, None)
-            if removed is not None:
-                _TURN_ITEM_CACHE_TOTAL_BYTES -= _TURN_ITEM_CACHE_WEIGHTS.pop(victim, 0)
+            _, (_, victim_weight) = _TURN_ITEM_CACHE.popitem(last=False)
+            _TURN_ITEM_CACHE_TOTAL_BYTES -= victim_weight
 
 
 def _clear_turn_item_cache() -> None:
@@ -578,8 +530,6 @@ def _clear_turn_item_cache() -> None:
 
     with _TURN_ITEM_CACHE_LOCK:
         _TURN_ITEM_CACHE.clear()
-        _TURN_ITEM_CACHE_ORDER.clear()
-        _TURN_ITEM_CACHE_WEIGHTS.clear()
         _TURN_ITEM_CACHE_TOTAL_BYTES = 0
 
 
@@ -2679,6 +2629,7 @@ def _normalize_messages(
             if turn_id
         }
     guidance_metadata: dict[str, dict[str, Any]] | None = None
+    header_index: dict[str, tuple[str, str, str]] | None = None
     # Startup-recovery supersede marks (display-only): turns whose interrupted
     # partial was superseded by an auto-resume get metadata.recoverySuperseded
     # so the display layer can drop the stale partial. The journal keeps both
@@ -3090,11 +3041,16 @@ def _normalize_messages(
                 **({"usageStats": usage_stats} if usage_stats else {}),
             }
             if include_display_metadata:
+                # Even an index cache hit checks the journal revision. Do it
+                # once per batch, including when the journal has no headers.
+                if turn_id and header_index is None:
+                    header_index = _read_assistant_turn_headers(conversation_id)
                 turn_header = s._assistant_turn_header_fields(
                     conversation_id,
                     turn_id,
                     streaming=bool(raw.get("streaming")),
                     fallback_status=assistant_status,
+                    header_index=header_index,
                 )
                 if turn_header:
                     entry.update(turn_header)
@@ -4183,20 +4139,22 @@ def _build_session_statistics_turn_items_projection(
         or metadata_kind in {"context_compression_marker", "turn_error"}
         or normalized_metadata.get("providerFailure") is True
     )
+    projected_turn = None
     if not fallback_required:
         if journal_projection is None:
             journal_projection = _SessionJournalProjection(session_id)
-        canonical_items, order_provenance = journal_projection.for_turn_statistics(
+        projected_turn = journal_projection.for_turn_statistics(
             session_id,
             normalized_turn_id,
         )
-        response_origin = order_provenance.get("latest:agent_message")
-        if response_origin:
-            order_provenance[s._session_turn_agent_message_item_id(session_id, normalized_turn_id)] = response_origin
-            if not done and source in {"assistant_delta", "session_live_overlay"}:
-                offset = s._coerce_nonnegative_int(response_origin.get("contentOffset"))
-                content = str(content or "")[offset:]
+        canonical_items, order_provenance = projected_turn
         if canonical_items:
+            response_origin = order_provenance.get("latest:agent_message")
+            if response_origin:
+                order_provenance[s._session_turn_agent_message_item_id(session_id, normalized_turn_id)] = response_origin
+                if not done and source in {"assistant_delta", "session_live_overlay"}:
+                    offset = s._coerce_nonnegative_int(response_origin.get("contentOffset"))
+                    content = str(content or "")[offset:]
             source_items = [
                 _compact_statistics_source_item(item)
                 for item in canonical_items
@@ -4242,6 +4200,9 @@ def _build_session_statistics_turn_items_projection(
         metadata=normalized_metadata,
         stage=stage,
         journal_projection=journal_projection,
+        # Plain assistant_message history has no canonical items. Its empty
+        # slice and ordering are final, so don't fingerprint and cache it again.
+        projected_turn=projected_turn,
     )
     return [
         _compact_canonical_item_for_statistics(item)
@@ -4264,6 +4225,7 @@ def _build_session_turn_items_projection(
     metadata: Mapping[str, Any] | None = None,
     stage: Any = "",
     journal_projection: _SessionJournalProjection | None = None,
+    projected_turn: _TurnProjection | None = None,
 ) -> list[dict[str, Any]]:
     """Project SessionTurnItem v2 for a turn.
 
@@ -4324,7 +4286,9 @@ def _build_session_turn_items_projection(
     if normalized_turn_id:
         from .turn_steer import display_item_order_provenance
 
-        if journal_projection is None:
+        if projected_turn is not None:
+            canonical_items, order_provenance = projected_turn
+        elif journal_projection is None:
             journal_events = s._load_session_conversation_events_cached(str(session_id or "").strip())
             order_provenance = display_item_order_provenance(journal_events, normalized_turn_id)
             canonical_items = s.conversation_turn_items_from_events(journal_events, turn_id=normalized_turn_id)
@@ -4828,12 +4792,21 @@ def _reset_assistant_turn_header_index_cache() -> None:
         _ASSISTANT_TURN_HEADER_INDEX_CACHE.clear()
 
 
+def _read_assistant_turn_headers(session_id: str) -> dict[str, tuple[str, str, str]]:
+    try:
+        return _assistant_turn_header_index(str(session_id or "").strip())
+    except Exception:
+        # A missing journal still allows per-turn work-run fallback.
+        return {}
+
+
 def _assistant_turn_header_fields(
     session_id: str,
     turn_id: str,
     *,
     streaming: bool = False,
     fallback_status: str = "",
+    header_index: dict[str, tuple[str, str, str]] | None = None,
 ) -> dict[str, Any]:
     """Project the turn-level work header (state/startedAt/endedAt/activeMs).
 
@@ -4851,21 +4824,17 @@ def _assistant_turn_header_fields(
     normalized_turn_id = str(turn_id or "").strip()
     if not normalized_turn_id:
         return {}
-    try:
-        started_at, ended_at, terminal_status = _assistant_turn_header_index(
-            str(session_id or "").strip()
-        ).get(normalized_turn_id, ("", "", ""))
-    except Exception:
-        started_at = ""
-        ended_at = ""
-        terminal_status = ""
+    if header_index is None:
+        header_index = _read_assistant_turn_headers(session_id)
+    started_at, ended_at, terminal_status = header_index.get(normalized_turn_id, ("", "", ""))
     work_run: dict[str, Any] = {}
-    try:
-        snapshot = s._WORK_RUN_STORE.load_snapshot("chat_turn", normalized_turn_id)
-        if isinstance(snapshot, dict):
-            work_run = snapshot
-    except Exception:
-        work_run = {}
+    if not (started_at and ended_at and terminal_status):
+        try:
+            snapshot = s._WORK_RUN_STORE.load_snapshot("chat_turn", normalized_turn_id)
+            if isinstance(snapshot, dict):
+                work_run = snapshot
+        except Exception:
+            work_run = {}
     if not started_at:
         started_at = str(work_run.get("startedAt") or "").strip()
     if not ended_at:

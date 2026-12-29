@@ -2,12 +2,12 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { isFetchJsonHttpError, listAutonomousResearchRuns, type RunView } from "../../api/autonomousResearch";
-import { kaggleTeamId, listKaggleProjects, readSantaResearch, type KaggleProject, type SantaResearch } from "../../api/kaggle";
+import { kaggleTeamId, listKaggleProjects, readSantaResearch, readSquaresObservation, type KaggleProject, type SantaResearch, type SquaresObservation } from "../../api/kaggle";
 import { listResearchWorkflowRuns, type WorkflowRunRecord } from "../../api/research-workflow/catalog";
 import { getTeamResearchLedgerWorkflow } from "../../api/teamResearchLedger";
 import type { AgentInstance, Team } from "../../api/types";
 import { VButton, VPanel, VStateSurface, VStatusChip, type VStatusTone } from "../../components/vui";
-import { ResearchLedgerActivity } from "./ResearchActivity";
+import { ResearchCompetitionActivity, ResearchLedgerActivity } from "./ResearchActivity";
 import { SantaComparison } from "./ResearchOverviewComparison";
 import { TeamResearchDashboard } from "./TeamResearchDashboard";
 import { ResearchDashboard } from "./ResearchDashboard";
@@ -324,7 +324,6 @@ function SantaStatus({ teamId, project, text, format, controls, lang }: {
       usage={{ label: text("模型调用", "Model calls"), used: current.calls, limit: current.callLimit }}
       heading={<><h1>Santa 2026</h1><Status status={current.status} text={text}/></>}
       meta={<><span>{text("科研总览", "Research overview")}</span><span>{text("自动刷新", "Auto-refresh")}</span>
-        {current.importedReference == null && <span>{text("等待工作台空闲后切换模型", "Model change pending until idle")}</span>}
         <span>{text("不提交", "Submissions off")}</span></>}
       actions={controls}/> : controls}
     <details><summary className={styles.disclosure}>{text("查看实验明细", "Experiment details")}</summary>
@@ -363,6 +362,22 @@ function SantaStatus({ teamId, project, text, format, controls, lang }: {
   </>;
 }
 
+function SquaresStatus({ teamId, project, text, lang }: {
+  teamId: string; project: KaggleProject; text: Text; lang: "zh" | "en";
+}) {
+  const { researchProjectId, campaignId } = project;
+  const query = useQuery<SquaresObservation>({
+    ...queryOptions,
+    queryKey: ["team-research-overview", teamId, "squares-monitor", researchProjectId, campaignId],
+    queryFn: ({ signal }) => readSquaresObservation({ teamId, researchProjectId, campaignId }, signal),
+    refetchInterval: ({ state }) => state.data?.status === "running" ? ACTIVE_RESEARCH_POLL_MS : POLL_MS,
+  });
+  return <Source title={project.name || project.slug} query={query} text={text}>{(data) =>
+    data.status === "idle" ? null :
+      <ResearchCompetitionActivity key={data.runId} data={data} lang={lang} />
+  }</Source>;
+}
+
 function KaggleSources({ teamId, text, format, lang, controls }: { controls: ReactNode; teamId: string; text: Text; format: Intl.NumberFormat; lang: "zh" | "en" }) {
   const query = useQuery({
     ...queryOptions,
@@ -374,6 +389,8 @@ function KaggleSources({ teamId, text, format, lang, controls }: { controls: Rea
   return <>
     {santa ? <SantaStatus key={santa.campaignId} teamId={teamId} project={santa} text={text} format={format} lang={lang}
       controls={controls}/> : <header className={styles.header}><h2 className={styles.title}>{text("科研总览", "Research overview")}</h2>{controls}</header>}
+    {projects.filter(({ slug }) => slug === "squares-in-squares").map((project) =>
+      <SquaresStatus key={project.campaignId} teamId={teamId} project={project} text={text} lang={lang} />)}
     <div className={styles.sources}>
       <Source title={text("Kaggle 课题", "Kaggle projects")} query={query} text={text}>{() =>
         projects.length ? <ul className={styles.list}>{projects.map((project) =>

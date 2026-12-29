@@ -88,11 +88,12 @@ def test_prompt_projects_roles_and_bounds_context():
 
 
 @pytest.fixture
-def flash_env(tmp_path, monkeypatch):
+def flash_env(tmp_path, monkeypatch, request):
     workflow_root(tmp_path, monkeypatch)
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(developer_sandbox, "PROJECT_ROOT", tmp_path)
-    provider, model_id, model = native_run.SANTA_MODEL
+    provider, model = getattr(request, "param", ("deepseek_official", "deepseek-flash"))
+    model_id = f"{provider}/{model}"
     config = _config_with_agent_models()
     config.llm.providers[provider] = config.llm.providers["default"].model_copy(
         update={"enabled": True, "base_url": "http://127.0.0.1:1/v1"}
@@ -136,7 +137,9 @@ def flash_env(tmp_path, monkeypatch):
 
 def _terminal(session_id, turn_id, answer, *, model_id=None, usage="provider_usage"):
     if model_id is None:
-        model_id = native_run.SANTA_MODEL[1]
+        model_id = (
+            session_service.get_config().llm.get_profile(profile_id="primary").model_ref
+        )
     session_service._append_session_conversation_event(
         session_id,
         turn_id,
@@ -289,6 +292,9 @@ def test_cancel_stops_once_and_reports_usage(
         assert receipt["usageKnown"] is False
 
 
+@pytest.mark.parametrize(
+    "flash_env", [("dashscope_main", "deepseek-v4.1-flash")], indirect=True
+)
 def test_binding_uses_agent_effort_and_syncs_stale_snapshot(flash_env, monkeypatch):
     _config, scheduled = flash_env
     agent_id = native_run.role_agent(TEAM_ID, "method")
@@ -303,12 +309,10 @@ def test_binding_uses_agent_effort_and_syncs_stale_snapshot(flash_env, monkeypat
             directory.save_state(state)
 
     effort("high")
-    with pytest.raises(
-        native_run.NativeDecisionError, match="santa_requires_low_reasoning"
-    ):
-        santa_native.bindings(TEAM_ID)
-    effort("low")
     bindings = santa_native.bindings(TEAM_ID)
+    assert {row["modelId"] for row in bindings.values()} == {
+        "dashscope_main/deepseek-v4.1-flash"
+    }
     assert gateway.current_compiled(agent_id)["reasoningEffortBySlot"] == {}
 
     def schedule(row):
@@ -321,5 +325,41 @@ def test_binding_uses_agent_effort_and_syncs_stale_snapshot(flash_env, monkeypat
     assert gateway.compiled(agent_id, receipt["sessionId"])[
         "reasoningEffortBySlot"
     ] == {
-        "dialogue": "low",
+        "dialogue": "high",
     }
+
+
+def test_member_model_change_only_applies_to_new_santa_runs(flash_env, monkeypatch):
+    config, scheduled = flash_env
+    before = santa_native.bindings(TEAM_ID)
+    agent_id = before["method"]["agentId"]
+    agent = directory._find_agent(directory.load_state(), agent_id)
+    mid = "dashscope_main/deepseek-v4.1-flash"
+    config.llm.providers["dashscope_main"] = config.llm.providers[
+        "deepseek_official"
+    ].model_copy()
+    config.llm.model_library[mid] = {
+        **config.llm.model_library[before["method"]["modelId"]],
+        "provider_id": "dashscope_main",
+        "model": "deepseek-v4.1-flash",
+    }
+    directory.update_agent_instance(
+        agent_id,
+        llm_bindings={**agent["llmBindings"], "dialogue": {"modelId": mid}},
+        expected_config_revision=agent["configRevision"],
+        expected_updated_at=agent["updatedAt"],
+    )
+    after = santa_native.bindings(TEAM_ID)
+    assert after["method"]["modelId"] == mid
+    assert after["engineer"] == before["engineer"]
+    assert _ask(before)[2] == "native_binding_changed"
+    assert not scheduled
+
+    def schedule(row):
+        scheduled.append(row)
+        _terminal(row["session_id"], row["turn_id"], _RECIPE, model_id=mid)
+
+    monkeypatch.setattr(session_service, "_schedule_session_turn", schedule)
+    decision, receipt, reason = _ask(after, run_id="new-run")
+    assert (decision, reason) == (_RECIPE, "")
+    assert receipt["modelId"] == mid and len(scheduled) == 1

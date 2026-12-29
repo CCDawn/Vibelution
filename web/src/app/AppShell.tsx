@@ -201,6 +201,7 @@ import { TASK_CENTER_HREF } from "../routes/chat/chatSelectionProjection";
 import { CompanionDesktopAttention } from "../routes/companions/CompanionDesktopAttention";
 import { SpecialistAgentMenu } from "./SpecialistAgentMenu";
 import { HumanAttentionNotifier } from "../routes/personalAssistant/HumanAttentionNotifier";
+import { OperationNotificationsButton } from "./OperationNotificationsButton";
 import { WorkbenchConnectionNotice } from "./WorkbenchConnectionNotice";
 import { connectionNoticeVisible, EMPTY_HEALTH_FAILURE_STREAK, nextHealthFailureStreak } from "./connectionHealthStreak";
 import { waitForRestartedBackend } from "./workbenchRestartReadiness";
@@ -3529,6 +3530,7 @@ export function AppShell() {
                     : t("activeWorkEmpty")}</p> : null}
             </section>
           </VPopover>
+          <OperationNotificationsButton lang={lang} />
           <WorkbenchConnectionNotice
             unavailable={connectionNoticeVisible({
               unavailable: backendHealthUnavailable,

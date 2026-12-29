@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable
 
 from core.chat.turn_journal import (
+    JournalEventTree,
     TurnJournalEvent,
     build_journal_event_tree,
     model_visible_messages_from_events,
@@ -77,17 +78,10 @@ def analyze_conversation_branches(events: Iterable[TurnJournalEvent]) -> Convers
     """
 
     event_list = list(events or [])
-    if not event_list:
-        return ConversationBranchView(
-            nodes={},
-            node_id_by_event={},
-            root_node_ids=(),
-            active_node_ids=(),
-            active_leaf_id="",
-            active_branch_id="",
-            default_leaf_ids={},
-        )
-    tree = build_journal_event_tree(event_list)
+    return _build_branch_view(event_list, build_journal_event_tree(event_list))
+
+
+def _build_branch_view(event_list: list[TurnJournalEvent], tree: JournalEventTree) -> ConversationBranchView:
     messages = replay_visible_messages(event_list)
     order_by_event_id = {_event_id(event): index for index, event in enumerate(event_list)}
     message_by_event: dict[str, dict[str, Any]] = {}
@@ -164,17 +158,18 @@ def analyze_conversation_branches(events: Iterable[TurnJournalEvent]) -> Convers
         child_ids_by_parent.setdefault(parent_node_id, []).append(logical_id)
 
     active_node_ids: list[str] = []
+    active_node_id_set: set[str] = set()
     active_leaf_id = ""
     active_leaf_event_id = ""
     for event_id in tree.chain_ids:
         if event_id not in message_event_id_set:
             continue
         logical_id = resolve_logical_id(event_id)
-        if logical_id in provisional and logical_id not in active_node_ids:
+        if logical_id in provisional and logical_id not in active_node_id_set:
+            active_node_id_set.add(logical_id)
             active_node_ids.append(logical_id)
             active_leaf_id = logical_id
             active_leaf_event_id = event_id
-    active_node_id_set = set(active_node_ids)
 
     nodes: dict[str, BranchNode] = {}
     for logical_id, node in provisional.items():
@@ -280,6 +275,20 @@ def sibling_node_ids(view: ConversationBranchView, node_id: str) -> tuple[str, .
     return view.root_node_ids
 
 
+def _stamp_message(
+    message: dict[str, Any], node_id: str, branch_id: str, parent_id: str, siblings: tuple[str, ...],
+) -> None:
+    message["nodeId"] = node_id
+    message["branch"] = {
+        "branchId": branch_id,
+        "parentNodeId": parent_id,
+        "siblingCount": len(siblings),
+        "siblingIndex": siblings.index(node_id) + 1 if node_id in siblings else 0,
+        "siblingNodeIds": list(siblings),
+        "active": True,
+    }
+
+
 def stamp_branch_metadata(
     messages: Iterable[dict[str, Any]],
     view: ConversationBranchView,
@@ -296,17 +305,7 @@ def stamp_branch_metadata(
         if node is None:
             stamped.append(message)
             continue
-        siblings = sibling_node_ids(view, node_id)
-        index = siblings.index(node_id) + 1 if node_id in siblings else 0
-        message["nodeId"] = node_id
-        message["branch"] = {
-            "branchId": node.branch_id,
-            "parentNodeId": node.parent_node_id,
-            "siblingCount": len(siblings),
-            "siblingIndex": index,
-            "siblingNodeIds": list(siblings),
-            "active": True,
-        }
+        _stamp_message(message, node_id, node.branch_id, node.parent_node_id, sibling_node_ids(view, node_id))
         stamped.append(message)
     return stamped
 
@@ -317,7 +316,27 @@ def visible_messages_with_branch_info(
     """Return ``(active messages, activeLeafId, activeBranchId)`` for a session."""
 
     event_list = list(events or [])
-    view = analyze_conversation_branches(event_list)
+    tree = build_journal_event_tree(event_list)
+    # The fold drops every branch marker, missing id and duplicate id. Only
+    # when all events survived is raw replay identical to active replay.
+    if len(tree.chain_ids) == len(event_list):
+        messages = replay_visible_messages(event_list)
+        # Open-turn partials can be emitted at the end of replay. Parentage
+        # and the active leaf follow journal order, not emission order.
+        visible = {_message_event_id(message) for message in messages}
+        parents: dict[str, str] = {}
+        leaf = ""
+        for event_id in tree.chain_ids:
+            if event_id in visible:
+                parents[event_id] = leaf
+                leaf = event_id
+        for message in messages:
+            event_id = _message_event_id(message)
+            if event_id in parents:
+                _stamp_message(message, event_id, MAIN_BRANCH_ID, parents[event_id], (event_id,))
+        return messages, leaf, MAIN_BRANCH_ID if leaf else ""
+
+    view = _build_branch_view(event_list, tree)
     messages = model_visible_messages_from_events(event_list)
     stamp_branch_metadata(messages, view)
     return messages, view.active_leaf_id, view.active_branch_id

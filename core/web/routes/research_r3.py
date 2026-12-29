@@ -80,6 +80,7 @@ from core.web.services.research_registry_service import (
     ResearchRegistrySchemaError,
     ResearchRegistryValidationError,
 )
+from core.web.services.team.team_store import require_existing_team_workspace
 
 router = APIRouter(tags=["research-r3"])
 _T = TypeVar("_T")
@@ -173,8 +174,10 @@ def _team_context(team_id: str):
         ) from error
 
 
-def _ensure_team_exists(team_id: str) -> None:
+def _ensure_team_exists(team_id: str, *, existing_only: bool = False) -> None:
     try:
+        if existing_only:
+            require_existing_team_workspace()
         team_service.assert_team_exists(team_id)
     except team_service.TeamNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
@@ -198,7 +201,7 @@ def research_r3_runtime_status() -> dict[str, Any]:
 def research_r3_workflow(request: Request, team_id: str) -> dict[str, Any]:
     """Project the real team-scoped R3 ledger for the live team workflow view."""
 
-    _ensure_team_exists(team_id)
+    _ensure_team_exists(team_id, existing_only=True)
     return _run(
         lambda: research_ledger_projection.read_research_workflow(
             team_id,

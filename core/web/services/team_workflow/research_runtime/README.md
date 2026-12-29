@@ -168,3 +168,11 @@ read-back→Receipt→Handoff→下一节点 Readiness）。
 `tests/test_research_runtime_governance_switches.py`：
 `VIBELUTION_AUTO_ADVANCE_DISABLED`（auto-advance 全链路 kill，含
 closure sweep）与 `VIBELUTION_AWAITING_APPROVAL_REAPER`（reaper 关闭）。
+
+### F3-B 团队科研总览
+
+总览中的科研请求只用 GET。团队 ID 和来源决定缓存范围，课题另加项目与比赛 ID。登记时间与本次读取时间分开显示。常规间隔为 30 秒，活跃账本每 7 秒读取，进行中的比赛每 3 秒读取。离开监控页停止轮询，切换团队取消旧请求。冷开发沙盒缺少团队目录时返回未找到，不由监控初始化。
+
+- 账本按轮次 ID 展示提案、批准、执行、提交、复核与决定的实际操作者和时间。旧账本缺列时只展示已有证据。复核与最终决定各自独立。接收证据不证明 Dawn 权重晋级、当前训练或常驻进程健康。
+- Squares 的比赛路径下使用 `research/monitor`，读取已校验的持久化记录，保留最近六轮和至多 24 项角色回执。界面区分负责人意见、胜出候选与固定对照。打开页面不触发原作业队列初始化。Santa 继续通过 `santa-research` 获取当前操作者可见的运行，区分代理数据与正式题集。无记录不推断参赛状态，离线成绩不推断官方排名。
+- 控制入口沿用原服务。移除总览卡片即可撤回展示，原账本、租约、训练与提交均无需迁移。

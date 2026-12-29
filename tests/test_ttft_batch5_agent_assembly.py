@@ -188,6 +188,35 @@ def test_seeded_history_fingerprint_memo_is_turn_scoped(tmp_path):
     assert as_current != as_observer, "exclusion window differs per turn id"
 
 
+def test_seed_stamp_reuses_only_the_independent_canonical_projection(tmp_path, monkeypatch):
+    session = "session-verified-seed"
+    _seed_two_turn_history(tmp_path, session_id=session)
+    events = load_conversation_events(tmp_path, session)
+    expected = ledger_seeded_history_fingerprint(events, turn_id="turn-2")
+    _SEEDED_HISTORY_FINGERPRINT_MEMO._entries.clear()
+    # As in the worker, assembly excludes the open turn before the live
+    # ledger is re-read. The outgoing seed can legally be transformed.
+    assembly = context_assembler.assemble_conversation_context(
+        [], session_id=session, current_turn_id="turn-2", ledger_events=events[:-1],
+        recent_message_limit=1,
+    )
+    assembly.history_messages[-1]["content"] = "transformed for display"
+    spy = _ProjectionSpy(monkeypatch)
+    assert ledger_seeded_history_fingerprint(events, turn_id="turn-2") == expected
+    assert spy.calls == 0
+
+    edited = dataclasses.replace(events[0], payload={"content": "edited historical user"})
+    changed = [edited, *events[1:]]
+    assert ledger_seeded_history_fingerprint(changed, turn_id="turn-2") != expected
+    marker = dataclasses.replace(
+        events[-1], event_type=EVENT_BRANCH_REBASE,
+        payload={"operation": "edit", "fromEventId": events[0].event_id},
+    )
+    assert ledger_seeded_history_fingerprint([*events[:-1], marker], turn_id="turn-2") != expected
+    assert ledger_seeded_history_fingerprint(events, turn_id="other") != expected
+    assert spy.calls == 3
+
+
 # ---------------------------------------------------------------------------
 # 2. context assembler identity memo equivalence
 # ---------------------------------------------------------------------------
@@ -220,26 +249,24 @@ def test_assembly_memo_warm_and_recompute_are_byte_identical(tmp_path, monkeypat
     events = load_conversation_events(tmp_path, "session-memo-equiv")
 
     projection_calls = {"count": 0}
-    original = context_assembler.conversation_model_messages_from_events
+    original = context_assembler.ModelProjectionReplay.finish
 
-    def counting(events_arg, **kwargs):
+    def counting(replay):
         projection_calls["count"] += 1
-        return original(events_arg, **kwargs)
+        return original(replay)
 
-    monkeypatch.setattr(
-        context_assembler, "conversation_model_messages_from_events", counting
-    )
+    monkeypatch.setattr(context_assembler.ModelProjectionReplay, "finish", counting)
 
     first = _assemble_snapshot(
         tmp_path, session_id="session-memo-equiv", turn_id="turn-2", events=events
     )
-    assert projection_calls["count"] == 1
+    assert projection_calls["count"] == 2  # Separate model and canonical projections.
 
     # Same events list objects under the same (session,) scope: pure memo hit.
     second = _assemble_snapshot(
         tmp_path, session_id="session-memo-equiv", turn_id="turn-2", events=events
     )
-    assert projection_calls["count"] == 1, "unchanged event objects must hit the identity memo"
+    assert projection_calls["count"] == 2, "unchanged event objects must hit the identity memo"
     assert second == first
 
     # A different turn id legitimately opens a different exclusion window, so
@@ -257,10 +284,11 @@ def test_assembly_memo_warm_and_recompute_are_byte_identical(tmp_path, monkeypat
 
     # Forced recompute (empty memo) must reproduce the cached output exactly.
     context_assembler._ASSEMBLY_MEMO._entries.clear()
+    previous_calls = projection_calls["count"]
     recomputed = _assemble_snapshot(
         tmp_path, session_id="session-memo-equiv", turn_id="turn-2", events=events
     )
-    assert projection_calls["count"] >= 2
+    assert projection_calls["count"] == previous_calls + 2
     assert recomputed == first
 
 

@@ -339,6 +339,24 @@ def _preload_litellm_dependencies() -> Dict[str, Dict[str, Any]]:
             gc.set_threshold(*previous)
 
 
+def _profile_needs_litellm(llm: Any, profile: Any) -> bool:
+    """Follow the same resolved wire as LLMClient, including model overrides."""
+    from .protocol_resolver import LOCAL_CHAT_BACKEND, resolve_model_protocol
+
+    try:
+        provider = llm.get_provider(profile.provider_id)
+        _, entry = llm.get_model_library_entry_for_profile(profile)
+        route = resolve_model_protocol(profile, provider, model_entry=entry if isinstance(entry, dict) else None)
+    except Exception:
+        # An unresolved profile must not suppress the compatibility preload.
+        return True
+    if route.adapter_id in {"anthropic_messages_native", "chatgpt_subscription_responses"}:
+        return False
+    if route.adapter_id == "chat_completions" and provider.kind == "deepseek":
+        return False
+    return route.backend_identity != LOCAL_CHAT_BACKEND
+
+
 def preload_primary_provider_sdk() -> Dict[str, Dict[str, Any]]:
     """Overlap local imports with typing for routes that use LiteLLM."""
     if not llm_startup_warmup_enabled():
@@ -355,6 +373,7 @@ def preload_primary_provider_sdk() -> Dict[str, Dict[str, Any]]:
             not provider.enabled
             or provider.kind in {"deepseek", "anthropic"}
             or is_subscription_provider(provider)
+            or not _profile_needs_litellm(config.llm, config.llm.get_profile(role="primary"))
         ):
             return {}
     except Exception as exc:
@@ -395,10 +414,15 @@ def run_llm_startup_warmup(
     if not llm_startup_warmup_enabled(config):
         return {"enabled": False, "skipped": "disabled", "providers": []}
 
-    if preload is None:
-        preload = prewarm_llm_imports()
-    elif not all(label in preload for label, *_ in _LITELLM_IMPORTS):
-        preload = {**preload, **_preload_litellm_dependencies()}
+    if preload is None or not all(label in preload for label, *_ in _LITELLM_IMPORTS):
+        # Direct-only configurations never need the compatibility SDK. Check
+        # every profile here: another wire on the same provider can still need it.
+        profiles = config.llm.profiles.values()
+        needs_sdk = any(_profile_needs_litellm(config.llm, profile) for profile in profiles)
+        if preload is None:
+            preload = prewarm_llm_imports() if needs_sdk else prewarm_llm_imports(_HTTP_IMPORTS + _AGENT_IMPORTS)
+        elif needs_sdk:
+            preload = {**preload, **_preload_litellm_dependencies()}
     preload_failures = sorted(label for label, entry in preload.items() if not entry["ok"])
     provider_summaries = [
         warmup_provider(provider_id, profile_id, config=config, timeout_seconds=timeout_seconds)

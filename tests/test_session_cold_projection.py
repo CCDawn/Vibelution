@@ -20,6 +20,7 @@ import pytest
 from core.chat import conversation_ledger as conversation_ledger_module
 from core.chat import turn_journal
 from core.chat.conversation_ledger import (
+    EVENT_ASSISTANT_MESSAGE,
     EVENT_TURN_COMPLETED,
     EVENT_TURN_STARTED,
     EVENT_USER_MESSAGE,
@@ -312,6 +313,63 @@ def test_compact_statistics_bypasses_full_turn_item_builder_and_cache(tmp_path, 
     assert session_service._session_runtime_metrics(conversation, stats) == (
         session_service._session_runtime_metrics(conversation, baseline)
     )
+
+
+def test_statistics_reuses_empty_turn_slice_for_plain_history(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    _append_canonical_turn(tmp_path, 1)
+    for number in (2, 3):
+        for event, status, payload in (
+            (EVENT_TURN_STARTED, "running", {}),
+            (EVENT_USER_MESSAGE, "recorded", {"content": "问题"}),
+            (EVENT_ASSISTANT_MESSAGE, "completed", {"content": f"回答 {number}"}),
+            (EVENT_TURN_COMPLETED, "completed", {}),
+        ):
+            append_conversation_event(
+                tmp_path, SESSION_ID, f"turn-{number}", event, status=status, payload=payload,
+            )
+    raw = session_service._ledger_visible_messages_for_session(SESSION_ID)
+    options = dict(transcript_scope="none", include_timeline=False, include_display_metadata=False)
+    baseline = session_service._normalize_messages(SESSION_ID, raw, **options)
+    _reset_all_caches()
+    monkeypatch.setattr(
+        projection._SessionJournalProjection, "for_turn",
+        lambda *_: pytest.fail("Statistics re-read the shared turn cache"),
+    )
+    stats = session_service._normalize_messages(SESSION_ID, raw, statistics_only=True, **options)
+    assert [m["turnId"] for m in stats if m["role"] == "assistant"] == ["turn-1", "turn-2", "turn-3"]
+    assert projection._TURN_ITEM_CACHE == {}
+    assert session_service._session_runtime_metrics({"id": SESSION_ID}, stats) == (
+        session_service._session_runtime_metrics({"id": SESSION_ID}, baseline)
+    )
+
+
+def test_display_headers_share_one_index_and_only_fill_gaps_from_work_runs(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    index_reads, snapshot_reads = [], []
+    start, end = "2026-12-18T00:00:01Z", "2026-12-18T00:00:04Z"
+
+    def read_index(session_id):
+        index_reads.append(session_id)
+        return {"t1": (start, end, "completed"), "t2": (start, end, "failed"), "t3": (start, "", "completed")}
+
+    def read_snapshot(kind, turn_id):
+        snapshot_reads.append((kind, turn_id))
+        return {"finishedAt": end}
+
+    monkeypatch.setattr(projection, "_assistant_turn_header_index", read_index)
+    monkeypatch.setattr(type(session_service._WORK_RUN_STORE), "load_snapshot", staticmethod(read_snapshot))
+    raw = [
+        {"role": "assistant", "content": tid, "turnId": tid, "metadata": {"turnId": tid}}
+        for tid in ("t1", "t2", "t3")
+    ]
+    rows = session_service._normalize_messages(
+        SESSION_ID, raw, transcript_scope="none", include_timeline=False, include_turn_items=False,
+    )
+    assert [row["turnState"] for row in rows] == ["completed", "failed", "completed"]
+    assert [row["turnActiveMs"] for row in rows] == [3000, 3000, 3000]
+    assert index_reads == [SESSION_ID]
+    assert snapshot_reads == [("chat_turn", "t3")]
 
 
 def test_scoped_timeline_cache_reuses_and_invalidates_by_signature(tmp_path, monkeypatch):

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bell, ChevronDown } from "lucide-react";
 
 import { VButton, VPopover } from "../components/vui";
 import { CONNECTION_FAILURE_PERSISTENCE_MS } from "./connectionHealthStreak";
+import { recordOperationFeedback } from "./operationFeedback";
 import styles from "./WorkbenchConnectionNotice.styles";
 
 type Props = {
@@ -39,6 +40,14 @@ export function WorkbenchConnectionNotice({ unavailable, lang, desktopShell, rec
     ? (zh ? "工作台服务未连接" : "Workbench service disconnected")
     : (zh ? "连接检查暂未成功" : "Connection check failed");
   const [open, setOpen] = useState(false);
+
+  const recordedEpisode = useRef(0);
+  useEffect(() => {
+    if (!unavailable) recordedEpisode.current = 0;
+    if (!unavailable || !persistent || recordedEpisode.current === failureStartedAt) return;
+    recordedEpisode.current = failureStartedAt;
+    recordOperationFeedback(title, "warning", "");
+  }, [failureStartedAt, persistent, title, unavailable]);
 
   // Proactive expand: open when health breaks, close when it recovers. A panel
   // the user closed stays closed until the next episode.

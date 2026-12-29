@@ -78,6 +78,27 @@ def test_effective_retained_summary_cap_bounds_the_complete_output(monkeypatch, 
     assert retained_user_facts([], [result.summary]) == ([fact] if fact else [])
 
 
+def test_required_user_facts_are_extracted_once_for_budget_and_final_merge(monkeypatch):
+    from tools import compression_summary_retention as retention
+
+    compressor = _compressor(monkeypatch, llm=True)
+    fact = "Remember: ALPHA-155."
+    seen = []
+    original = retention.user_preserved_statements
+
+    def track(text):
+        seen.append(text)
+        return original(text)
+
+    monkeypatch.setattr(retention, "user_preserved_statements", track)
+    result = compressor.compress(
+        [HumanMessage(content=fact), AIMessage(content="answer"), HumanMessage(content="latest")],
+        keep_count=0, max_chars=80, max_retained_summary_chars=1024,
+    )
+    assert seen == [fact]
+    assert retention.retained_user_facts([], [result.summary]) == [fact]
+
+
 def test_fact_merge_budget_uses_exact_serialized_block_and_preserves_old_path():
     from tools.compression_summary_retention import compose_retained_summary, retained_summary_merge_limit
     fact = 'Remember exact quoted value: "α\\β".'

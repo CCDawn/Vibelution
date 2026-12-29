@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CheckCircle2, Circle, CircleAlert, FlaskConical, Lightbulb, LoaderCircle, PauseCircle, ScanSearch, ShieldCheck, Waypoints } from "lucide-react";
-import type { Competition, CouncilAnswers, CouncilRound, CouncilState, NativeReceipt, ResearchState } from "../../api/kaggle";
+import type { Competition, CouncilAnswers, CouncilRound, CouncilState, MonitorReceipt, NativeReceipt, ResearchState } from "../../api/kaggle";
 import { VButton } from "../../components/vui";
 import { LayoutPair, ScoreChart, routeName } from "./SquaresPlots";
 import { SquaresRoundCode } from "./SquaresCodePanel";
@@ -36,9 +36,11 @@ type MonitorProps = {
   item: Competition; council: CouncilState; status: ResearchState["status"];
   runId: string; baseline?: number; zh: boolean; receipts: NativeReceipt[]; decision?: NativeReceipt|null;
 };
-function MemberProgress({ row, phase, status, zh, receipts, decision, evolution }: {
+export function MemberProgress({ row, phase, status, zh, receipts, decision, evolution }: {
   row: CouncilRound; phase: string; evolution: boolean;
-} & Pick<MonitorProps, "status"|"zh"|"receipts"|"decision">) {
+  receipts: Array<MonitorReceipt & Partial<NativeReceipt>>;
+  decision?: (MonitorReceipt & Partial<NativeReceipt>) | null;
+} & Pick<MonitorProps, "status"|"zh">) {
   const [expanded, expand] = useState<Role>();
   const done = members.filter(([role])=>row.answers[role]).length;
   const running = status === "running";
@@ -57,7 +59,7 @@ function MemberProgress({ row, phase, status, zh, receipts, decision, evolution 
       const active = phase===role && !row.answers[role];
       const live = decision?.round === row.round && decision.role === role ? decision : null;
       const latest = live ?? turns.at(-1);
-      const attempts = turns.length + (live && !turns.some(t=>t.taskId===live.taskId) ? 1 : 0);
+      const attempts = turns.length + (live && (!live.taskId || !turns.some(t=>t.taskId===live.taskId)) ? 1 : 0);
       const retry = attempts > 1 ? (zh ? `重试 ${attempts-1} 次` : `${attempts-1} retries`) : "";
       const failed = active && status==="blocked";
       const paused = active && status==="paused";
@@ -82,7 +84,7 @@ function MemberProgress({ row, phase, status, zh, receipts, decision, evolution 
         </div>
         {expanded===role && <div className={styles.answer}>
           <strong>{name} · {state}</strong>
-          {latest && <span className={styles.small}>{latest.modelId} · {attempts} {zh?"次调用":"calls"} · {usage.toLocaleString()} {zh?"已记录 tokens":"recorded tokens"}</span>}
+          {latest?.modelId && <span className={styles.small}>{latest.modelId} · {attempts} {zh?"次调用":"calls"} · {usage.toLocaleString()} {zh?"已记录 tokens":"recorded tokens"}</span>}
           {answer && ("hypothesis" in answer ? <><p>{answer.hypothesis}</p><p>{answer.falsifier}</p></> :
             "counterexample" in answer ? <><p>{answer.counterexample}</p><p>{answer.test}</p></> :
             <p>{answer.reason}</p>)}

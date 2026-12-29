@@ -39,3 +39,5 @@ import { VuiProvider } from "@/components/vui";
 
 ### 反冗余
 - 禁止第二 Provider 包一层 Hero/其它 UI 库。
+
+可选的 `onToast` 参数传给内置 `VToastProvider`，由应用层决定哪些提示进入当前窗口的近期操作。未传入时仅显示瞬时提示。

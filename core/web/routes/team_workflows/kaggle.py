@@ -13,12 +13,14 @@ from core.research.kaggle import santa_archive
 from core.research.kaggle.squares import MAX_BYTES
 from core.web.services.research_batch_service import ResearchBatchError
 from core.web.services.research_ledger_service import ResearchLedgerError
+from core.web.services.team.team_store import require_existing_team_workspace
 from core.web.services.team_service import TeamNotFoundError
 from core.web.services.team_workflow.kaggle import (
     campaigns,
     control,
     inline_browser,
     layouts,
+    monitor,
     santa_data,
     santa_research,
     server_browser,
@@ -76,6 +78,7 @@ class KaggleProjectRequest(BaseModel):
 @router.get("/kaggle/projects", response_model=list[workspace.Project])
 def kaggle_projects(request: Request):
     with _authorized(request):
+        require_existing_team_workspace()
         return workspace.projects()
 
 
@@ -179,6 +182,15 @@ def kaggle_research(
 ):
     with _authorized(request):
         return control.get(teamId, researchProjectId, campaign_id)
+
+
+@router.get(_PATH + "/{campaign_id}/research/monitor")
+def kaggle_research_monitor(
+    request: Request, campaign_id: str, teamId: str, researchProjectId: str
+):
+    with _authorized(request):
+        require_existing_team_workspace()
+        return monitor.get(teamId, researchProjectId, campaign_id)
 
 
 @router.get(_PATH + "/{campaign_id}/research/layout")
@@ -312,6 +324,7 @@ def kaggle_santa_research(
     request: Request, campaign_id: str, teamId: str, researchProjectId: str
 ):
     with _server_browser_operator(request):
+        require_existing_team_workspace()
         return santa_research.status(
             santa_data.Scope(
                 teamId=teamId,

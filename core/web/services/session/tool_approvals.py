@@ -152,6 +152,18 @@ _REQUEST_IDS_BY_CALL: dict[tuple[str, str, str], str] = {}
 _SESSION_GRANTS: set[tuple[str, str, int, str, str, str]] = set()
 
 
+def list_pending_approval_session_ids() -> list[str]:
+    """Return the sessions that currently hold at least one pending tool approval."""
+
+    with _LOCK:
+        session_ids = {
+            request.session_id
+            for request in _REQUESTS.values()
+            if request.status == "pending"
+        }
+    return sorted(session_ids)
+
+
 def list_tool_approval_requests(session_id: str, *, status: str = "") -> list[dict[str, Any]]:
     normalized_session = _required_identity(session_id, "sessionId")
     normalized_status = str(status or "").strip()
@@ -1633,6 +1645,12 @@ def _team_run_approval_summary(args: Mapping[str, Any]) -> dict[str, Any]:
 def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
     """Approval-only projection; never expose nested prompt/policy values."""
     action = args.get("action")
+    if isinstance(args.get("arguments_json"), Mapping):
+        from core.web.services.local_assistant.management_approval import management_arguments_json
+        try:
+            args = {**args, "arguments_json": management_arguments_json(args["arguments_json"])}
+        except ValueError:
+            return {"assistantArgumentsInvalid": True}
     from core.assistant_runtime.conversations.actions import contracts as conversation_contracts
     if isinstance(action, str) and action in conversation_contracts():
         try:

@@ -10,7 +10,8 @@ import styles from "./ConversationImagePreviewDialog.styles";
 describe("ConversationImagePreviewDialog", () => {
   it("keeps the image preview dialog out of the heavy ConversationView module", () => {
     expect(existsSync(new URL("./ConversationImagePreviewDialog.tsx", import.meta.url))).toBe(true);
-    expect(conversationViewSource).toContain('from "./ConversationImagePreviewDialog"');
+    expect(conversationViewSource).toContain('import("./ConversationImagePreviewDialog")');
+    expect(conversationViewSource).toContain("const ConversationImagePreviewDialog = React.lazy(");
     expect(conversationViewSource).not.toContain("className={styles.imagePreviewOverlay}");
     expect(conversationViewSource).not.toContain("className={styles.imagePreviewDialog}");
     expect(conversationViewSource).not.toContain("className={styles.imagePreviewToolbar}");

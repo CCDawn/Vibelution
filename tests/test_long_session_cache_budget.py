@@ -235,12 +235,19 @@ def test_turn_item_cache_byte_budget_lru_oversized_skip_and_deepcopy():
         assert projection._turn_item_cache_get(("s", "t3", "d3")) is not None
         assert len(projection._TURN_ITEM_CACHE) == 2
 
-        # Single oversized entry is skipped, not stored and not raising.
+        # Replacement refreshes recency without double-counting the old value.
+        projection._turn_item_cache_put(("s", "t1", "d1"), *entry("1"))
+        projection._turn_item_cache_put(("s", "t4", "d4"), *entry("4"))
+        assert projection._turn_item_cache_get(("s", "t3", "d3")) is None
+        assert projection._TURN_ITEM_CACHE_TOTAL_BYTES == weight * 2
+        # Oversized replacements invalidate only the previous value.
+        projection._turn_item_cache_put(("s", "t1", "d1"), [{"text": "x" * (weight * 3)}], {})
+        assert projection._turn_item_cache_get(("s", "t1", "d1")) is None
+        assert projection._TURN_ITEM_CACHE_TOTAL_BYTES == weight
         projection._clear_turn_item_cache()
         projection._TURN_ITEM_CACHE_MAX_BYTES = weight - 1
         projection._turn_item_cache_put(("s", "big", "d-big"), *entry("big"))
         assert projection._TURN_ITEM_CACHE == {}
-        assert projection._TURN_ITEM_CACHE_ORDER == []
         assert projection._TURN_ITEM_CACHE_TOTAL_BYTES == 0
     finally:
         projection._TURN_ITEM_CACHE_MAX_BYTES = original_max

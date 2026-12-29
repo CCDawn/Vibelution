@@ -2,8 +2,8 @@
 
 The projection reads the same team-scoped SQLite ledger produced by the R1/R3
 research services. It never initializes storage, never writes, and only exposes
-bounded identifiers, titles, statuses and review summaries. Raw experiment
-specs, artifact references, event payloads and credentials are not selected.
+bounded identifiers, titles, statuses, stage actors and review summaries.
+Raw experiment specs, artifact references, event payloads and credentials are not selected.
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import stat
 import sqlite3
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,8 +21,13 @@ from urllib.parse import quote
 from core.infrastructure.developer_sandbox import formal_workspace_path
 from core.web.services import research_r3_runtime
 from core.web.services.research_ledger_service import (
-    SCHEMA_VERSION as LEDGER_SCHEMA_VERSION,
+    _FINAL_DECISIONS,
+    _REVIEW_VERDICTS,
     ResearchLedgerSchemaError,
+    Role,
+)
+from core.web.services.research_ledger_service import (
+    SCHEMA_VERSION as LEDGER_SCHEMA_VERSION,
 )
 from core.web.services.team_workflow.storage_ids import safe_storage_component
 
@@ -65,7 +70,7 @@ _AUTOMATION_STAGES = frozenset(
     }
 )
 _AUTOMATION_KNOWLEDGE_PATTERN = re.compile(r"kitem-[0-9a-f]{12}")
-_AUTOMATION_TIMESTAMP_PATTERN = re.compile(
+_UTC_TIMESTAMP_PATTERN = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})"
     r"(?:\.(\d{1,9}))?(?:Z|\+00:00)$"
 )
@@ -81,6 +86,16 @@ _LEDGER_TABLES = frozenset(
     }
 )
 _BUSY_TIMEOUT_SECONDS = 1.0
+
+_EXPERIMENT_ACTOR_COLUMNS = (
+    ("proposed", "proposed_by", "proposed_role", "proposed_at"),
+    ("approved", "approved_by", "approved_role", "approved_at"),
+    ("executed", "executed_by", "executed_role", "started_at"),
+    ("submitted", "submitted_by", "submitted_role", "submitted_at"),
+    ("reviewed", "reviewed_by", "reviewed_role", "reviewed_at"),
+    ("decided", "decided_by", "decided_role", "decided_at"),
+)
+_ACTOR_ROLES = frozenset(role.value for role in Role)
 
 
 def resolve_research_ledger_database_path(
@@ -160,10 +175,10 @@ def _reject_json_constant(_value: str) -> Any:
     raise ValueError("invalid automation constant")
 
 
-def _valid_automation_timestamp(value: Any) -> str | None:
+def _valid_utc_timestamp(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
-    match = _AUTOMATION_TIMESTAMP_PATTERN.fullmatch(value)
+    match = _UTC_TIMESTAMP_PATTERN.fullmatch(value)
     if match is None:
         return None
     try:
@@ -245,7 +260,7 @@ def _read_automation(
     stage = payload["stage"]
     if not isinstance(stage, str) or stage not in _AUTOMATION_STAGES:
         return None
-    updated_at = _valid_automation_timestamp(payload["updatedAt"])
+    updated_at = _valid_utc_timestamp(payload["updatedAt"])
     if updated_at is None:
         return None
     knowledge_id = payload["knowledgeId"]
@@ -394,14 +409,49 @@ def _load_rounds(
     return rounds_by_id
 
 
+def _experiment_actors(
+    row: sqlite3.Row, stages: list[tuple[str, str, str, str]]
+) -> list[dict[str, str]]:
+    actors: list[dict[str, str]] = []
+    for stage, actor_column, role_column, time_column in stages:
+        actor_id = row[actor_column]
+        role = row[role_column]
+        at = _valid_utc_timestamp(row[time_column])
+        if (
+            isinstance(actor_id, str)
+            and 0 < len(actor_id) <= MAX_ID_CHARS
+            and actor_id == actor_id.strip()
+            and role in _ACTOR_ROLES
+            and at is not None
+        ):
+            actors.append({"stage": stage, "actorId": actor_id, "role": role, "at": at})
+    return actors
+
+
 def _load_experiments(
     connection: sqlite3.Connection,
     team_id: str,
     rounds_by_id: dict[str, tuple[str, dict[str, Any]]],
 ) -> None:
+    # Older ledgers may lack some evidence columns. Only select complete actor
+    # triplets and known result columns from the fixed allowlist.
+    columns = {
+        row["name"]
+        for row in connection.execute(
+            "SELECT name FROM pragma_table_info('experiment_specs')"
+        )
+    }
+    stages = [
+        (stage, actor, role, at)
+        for stage, actor, role, at in _EXPERIMENT_ACTOR_COLUMNS
+        if {actor, role, at} <= columns
+    ]
+    fields = ["project_id", "round_id", "id", "title", "status", "review_summary"]
+    for _, actor, role, at in stages:
+        fields.extend((actor, role, at))
+    fields.extend(field for field in ("review_verdict", "decision") if field in columns)
     rows = connection.execute(
-        "SELECT project_id, round_id, id, title, status, review_summary "
-        "FROM experiment_specs WHERE team_id=? "
+        f"SELECT {', '.join(fields)} FROM experiment_specs WHERE team_id=? "
         "ORDER BY updated_at DESC, rowid DESC LIMIT ?",
         (team_id, MAX_TOTAL_EXPERIMENTS),
     ).fetchall()
@@ -419,11 +469,16 @@ def _load_experiments(
         experiment_id = _text(row["id"], limit=MAX_ID_CHARS)
         if not experiment_id:
             continue
+        verdict = row["review_verdict"] if "review_verdict" in columns else None
+        decision = row["decision"] if "decision" in columns else None
         round_entry["experiments"].append(
             {
                 "experimentId": experiment_id,
                 "title": _text(row["title"], limit=MAX_TITLE_CHARS),
                 "status": _text(row["status"], limit=MAX_STATUS_CHARS),
+                "actors": _experiment_actors(row, stages),
+                "reviewVerdict": verdict if verdict in _REVIEW_VERDICTS else None,
+                "decision": decision if decision in _FINAL_DECISIONS else None,
                 "reviewSummary": _text(
                     row["review_summary"], limit=MAX_REVIEW_SUMMARY_CHARS
                 ),

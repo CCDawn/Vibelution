@@ -650,3 +650,41 @@ def test_profile_default_cannot_be_cleared(operator):
     result = call("model_default", {"model_id": "", "target": "profile", "profile_id": "primary"}, governed=True)
     assert result["error"] == "profile_model_required"
     assert operator.read_bytes() == before
+
+
+def test_provider_summaries_lists_every_provider_without_connection_details(operator):
+    before = read(operator)
+    providers = before["llm"]["providers"]
+    rows = actions.provider_summaries()
+    assert {row["providerId"] for row in rows} == set(providers)
+    for row in rows:
+        assert set(row) == {"providerId", "label", "enabled", "serviceClass", "modelCount"}
+        assert row["modelCount"] == len(providers[row["providerId"]].get("models", {}))
+        assert row["enabled"] is (providers[row["providerId"]].get("enabled") is True)
+    # Enabled services open the list; disabled ones stay reachable at the end.
+    assert [row["enabled"] for row in rows] == sorted((row["enabled"] for row in rows), reverse=True)
+    serialized = json.dumps(rows)
+    assert "base_url" not in serialized and "credential" not in serialized
+
+
+def test_set_provider_enabled_flips_one_switch_through_the_transaction(operator):
+    before = read(operator)
+    target = next(iter(before["llm"]["providers"]))
+    result = actions.set_provider_enabled(target, False)
+    assert result["ok"] and result["verified"], result
+    after = read(operator)
+    assert after["llm"]["providers"][target]["enabled"] is False
+    assert after["user_profile"]["display_name"] == "Operator"
+    assert {key: value for key, value in after["llm"]["providers"][target].items() if key != "enabled"} \
+        == {key: value for key, value in before["llm"]["providers"][target].items() if key != "enabled"}
+    assert actions.set_provider_enabled(target, True)["ok"]
+    assert read(operator)["llm"]["providers"][target]["enabled"] is True
+
+
+def test_set_provider_enabled_rejects_unknown_and_blank_ids(operator):
+    before = operator.read_bytes()
+    for provider_id in ("missing_provider", ""):
+        result = actions.set_provider_enabled(provider_id, True)
+        assert result["ok"] is False
+        assert result["error"] in {"unknown_provider", "provider_required"}
+    assert operator.read_bytes() == before

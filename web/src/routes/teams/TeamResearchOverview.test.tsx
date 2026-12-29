@@ -392,6 +392,94 @@ describe("research overview", () => {
     expect(fetchJson.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
+  it("shows the recorded ledger actors and separates review from the final decision", async () => {
+    const recent = {
+      roundId: "recent", title: "New work", status: "completed", updatedAt: "2026-12-29T04:00:00Z",
+      experiments: [{
+        experimentId: "exp", title: "New result", status: "rejected", reviewVerdict: "passed", decision: "rejected",
+        reviewSummary: "Keep frozen. " + "evidence ".repeat(25),
+        actors: [
+          { stage: "proposed", actorId: "external", role: "research_mentor", at: "2026-12-29T02:00:00Z" },
+          { stage: "reviewed", actorId: "agent", role: "independent_reviewer", at: "2026-12-29T03:00:00Z" },
+        ],
+      }],
+    };
+    fetchJson.mockImplementation(async (path: string) => path.endsWith("/research-r3/workflow") ? {
+      teamId: "dawn", automation: { teamId: "dawn", roundId: "old", stage: "recorded", completedLanes: 1, totalLanes: 2 },
+      projects: [
+        { projectId: "p1", rounds: [{ roundId: "old", title: "Old work", updatedAt: "2026-12-23T00:00:00Z", experiments: [] }] },
+        { projectId: "p2", title: "Ledger project", rounds: [recent] },
+      ],
+    } : emptyResponse(path));
+    await renderOverview(makeTeam("dawn"));
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(section("Research ledger")).toContain("New result");
+    });
+    expect(section("Team agents")).toContain("Ledger project");
+    expect(section("Agent progress")).toContain("Agent dawn");
+    expect(section("Recent experiments")).toContain("Passed");
+    const ledger = section("Research ledger");
+    expect(ledger).toContain("external");
+    expect(ledger).toContain("Agent dawn");
+    expect(ledger).toContain("2/6");
+    expect(ledger).toContain("Review passed");
+    expect(ledger).toContain("Record rejected");
+    expect(ledger).not.toContain("Collected");
+    expect(ledger).not.toContain("Record accepted");
+    expect(ledger).toContain("Keep frozen");
+    expect(paths().some((path) => path.includes("kaggle") || path.includes("handoff"))).toBe(false);
+    await renderOverview(makeTeam("team-b"));
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(section("Research ledger")).toContain("Could not load");
+    });
+    expect(host.textContent).not.toContain("New result");
+  });
+
+  it("tracks Squares by campaign, shows actual outcomes and switches rounds locally without opening jobs", async () => {
+    const monitor = "/api/kaggle/campaigns/kg-123/research/monitor?teamId=kaggle-research&researchProjectId=kaggle-squares-in-squares";
+    fetchJson.mockImplementation(async (path: string) => {
+      if (path === "/api/kaggle/projects") return [
+        { name: "Squares", slug: "squares-in-squares", researchProjectId: "kaggle-squares-in-squares", campaignId: "kg-123" },
+        { name: "Unknown", slug: "other", researchProjectId: "other", campaignId: "other" },
+      ];
+      if (path.includes("/workflows/kaggle-offline/")) return {
+        workflowId: "kaggle-offline",
+        runs: ["check-one", "check-two"].map((runId) => ({
+          runId, status: "completed", workflowId: "kaggle-offline", teamId: kaggleTeamId, questionId: "Squares",
+          updatedAt: "2026-12-28T15:04:00Z",
+        })),
+      };
+      if (path === monitor) return {
+        status: "completed", runId: "run-1", baseline: { score: 32 }, best: { score: 29 }, history: [],
+        council: { evolution: true, phase: "done", rounds: [1, 2].map((round) => ({
+          round, answers: { lead: { choice: "A", reason: "plan-" + round } }, winner: "B",
+          adaptive: { score: 31 - round }, fixed: { score: 28.5 },
+          lesson: "outcome-" + round,
+        })) },
+      };
+      return emptyResponse(path);
+    });
+    await renderOverview(makeTeam(kaggleTeamId));
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(section("Squares")).toContain("outcome-2");
+    });
+    expect(section("Kaggle offline verification")).toContain("check-one");
+    expect(section("Kaggle offline verification")).toContain("check-two");
+    expect(section("Squares")).toContain("Lead preference · A");
+    expect(section("Squares")).toContain("Winning candidate · B");
+    expect(section("Squares")).toContain("28.500000000");
+    expect(host.querySelector('svg[aria-label="Score comparison"]')).toBeTruthy();
+    const first = [...host.querySelectorAll("button")].find((el) => el.textContent === "Round 1");
+    await act(async () => first?.click());
+    expect(section("Squares")).toContain("plan-1");
+    expect(section("Squares")).not.toContain("outcome-2");
+    expect(paths().filter((path) => path.startsWith("/api/kaggle/campaigns/"))).toEqual([monitor]);
+    expect(fetchJson.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
   it("cancels the old team request, rejects mismatched results and bounds run rows", async () => {
     let oldSignal: AbortSignal | undefined;
     let resolveOld: (data: unknown) => void = () => {};

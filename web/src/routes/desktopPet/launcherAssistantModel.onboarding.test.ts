@@ -83,3 +83,7 @@ describe("Launcher assistant onboarding helpers", () => {
       .toBe("The assistant could not complete this action. Try again shortly.");
   });
 });
+
+it("offers a retry when the native launcher failed to mount", () => {
+  expect(launcherAssistantErrorText(new Error("ASSISTANT_LAUNCHER_UNAVAILABLE"), "zh")).toContain("重试");
+});

@@ -14,7 +14,7 @@ import {
   type RoundView,
   type RunView,
 } from "../../../api/autonomousResearch";
-import { VButton, VChip, VFieldRow, VNativeSelect, VSurface, VTextarea } from "../../../components/vui";
+import { VButton, VChip, VFieldRow, VStringSelect, VSurface, VTextarea } from "../../../components/vui";
 import { ResearchComparison } from "./ResearchComparison";
 import { researchCopy, type ResearchCopy } from "./researchCopy";
 
@@ -362,38 +362,38 @@ function TeamResearchContent({ teamId, lang, onBack }: PanelProps) {
             </VFieldRow>
             <div className={native ? styles.nativeFields : styles.fields}>
               <VFieldRow label={copy.domain}>
-                <VNativeSelect value={mission.domain} disabled={pending !== null}
-                  onChange={(event) => editMission({ domain: event.currentTarget.value as Mission["domain"] })}>
-                  <option value="retrieval">{copy.domains.retrieval}</option>
-                  <option value="compression">{copy.domains.compression}</option>
-                </VNativeSelect>
+                <VStringSelect ariaLabel={copy.domain} value={mission.domain} isDisabled={pending !== null}
+                  onValueChange={domain => editMission({ domain: domain as Mission["domain"] })}
+                  options={[
+                    { value: "retrieval", label: copy.domains.retrieval },
+                    { value: "compression", label: copy.domains.compression },
+                  ]} />
               </VFieldRow>
               <VFieldRow label={copy.mode}>
-                <VNativeSelect value={mission.mode} disabled={pending !== null}
-                  onChange={(event) => {
-                    const mode = event.currentTarget.value as Mission["mode"];
-                    editMission({ mode, maxRounds: undefined });
-                  }}>
-                  <option value="local">{copy.modes.local}</option>
-                  <option value="native">{copy.modes.native}</option>
-                </VNativeSelect>
+                <VStringSelect ariaLabel={copy.mode} value={mission.mode} isDisabled={pending !== null}
+                  onValueChange={mode => editMission({ mode: mode as Mission["mode"], maxRounds: undefined })}
+                  options={[
+                    { value: "local", label: copy.modes.local },
+                    { value: "native", label: copy.modes.native },
+                  ]} />
               </VFieldRow>
               {native && (
                 <VFieldRow label={copy.maxRounds}>
-                  <VNativeSelect value={maxRounds} disabled={pending !== null}
-                    onChange={(event) => {
-                      const rounds = Number(event.currentTarget.value);
+                  <VStringSelect ariaLabel={copy.maxRounds} value={String(maxRounds)} isDisabled={pending !== null}
+                    onValueChange={value => {
+                      const rounds = Number(value);
                       editMission({ maxRounds: rounds === 1 ? undefined : rounds, maxTrials: Math.max(rounds, mission.maxTrials) });
-                    }}>
-                    {[1, 2, 3].map((count) => <option key={count} value={count}>{count}</option>)}
-                  </VNativeSelect>
+                    }}
+                    options={[1, 2, 3].map(count => ({ value: String(count), label: count }))} />
                 </VFieldRow>
               )}
               <VFieldRow label={native ? copy.candidateBudget : copy.maxTrials}>
-                <VNativeSelect value={mission.maxTrials} disabled={pending !== null}
-                  onChange={(event) => editMission({ maxTrials: Number(event.currentTarget.value) })}>
-                  {trialLimits.slice(0, scenarioCandidates[mission.domain]).map((count) => <option key={count} value={count} disabled={count < maxRounds}>{count}</option>)}
-                </VNativeSelect>
+                <VStringSelect ariaLabel={native ? copy.candidateBudget : copy.maxTrials}
+                  value={String(mission.maxTrials)} isDisabled={pending !== null}
+                  onValueChange={value => editMission({ maxTrials: Number(value) })}
+                  options={trialLimits.slice(0, scenarioCandidates[mission.domain]).map(count => ({
+                    value: String(count), label: count, disabled: count < maxRounds,
+                  }))} />
               </VFieldRow>
             </div>
             <p className={styles.muted}>
@@ -434,18 +434,13 @@ function TeamResearchContent({ teamId, lang, onBack }: PanelProps) {
                 {history.isSuccess && runs.length === 0 && <p className={styles.muted}>{copy.noRuns}</p>}
                 {runs.length > 0 && (
                   <VFieldRow label={copy.run}>
-                    <VNativeSelect value={selectedRun?.runId} disabled={pending !== null}
-                      onChange={(event) => { setSelectedRunId(event.currentTarget.value); setActionError(null); }}>
-                      {runs.map((run) => {
+                    <VStringSelect ariaLabel={copy.run} value={selectedRun?.runId ?? ""} isDisabled={pending !== null}
+                      onValueChange={value => { setSelectedRunId(value); setActionError(null); }}
+                      options={runs.map(run => {
                         const date = new Date(run.createdAt);
                         const time = Number.isNaN(date.getTime()) ? run.createdAt : dateFormat.format(date);
-                        return (
-                          <option key={run.runId} value={run.runId}>
-                            {time} · {copy.statuses[run.status]} · {run.plan.mission.goal}
-                          </option>
-                        );
-                      })}
-                    </VNativeSelect>
+                        return { value: run.runId, label: [time, copy.statuses[run.status], run.plan.mission.goal].join(" · ") };
+                      })} />
                   </VFieldRow>
                 )}
               </div>

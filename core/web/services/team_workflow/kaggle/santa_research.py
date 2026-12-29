@@ -46,6 +46,17 @@ class Round(BaseModel):
     improved: int
     overlap: int
     plans: list[str]
+    stepsSaved: int | None = None
+    verdict: str = ""
+    choice: str = ""
+    decision: str = ""
+
+
+class Comparison(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    steps: int = Field(ge=0, le=4096000)
+    improved: int = Field(ge=0, le=1000)
+    worse: int = Field(ge=0, le=1000)
 
 
 class Status(BaseModel):
@@ -54,7 +65,10 @@ class Status(BaseModel):
     )
     runId: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     source: Literal["proxy", "dataset"] | None = None
-    model: str = "deepseek_official/deepseek-flash"
+    model: str = ""
+    tokens: int = 0
+    elapsedSeconds: int = 0
+    importedReference: bool = False
     phase: str = "preparing"
     round: int = 0
     roundLimit: int = 3
@@ -72,6 +86,7 @@ class Status(BaseModel):
         default_factory=lambda: [Agent(role=k) for k in native_run.ROLES]
     )
     rounds: list[Round] = Field(default_factory=list)
+    proxyHistory: list[Comparison] = Field(default_factory=list, max_length=20)
 
 
 def _location(scope):
@@ -113,8 +128,38 @@ def _current(home, scope):
 
 
 def status(scope):
-    home, _ = _location(scope)
-    return _current(home, scope)
+    home, campaign = _location(scope)
+    view = _current(home, scope)
+    # Display only. The worker independently validates its input CSV.
+    view.proxyHistory = []
+    path = home / "proxy-comparison.json"
+    if view.source == "dataset" or not path.exists():
+        return view
+    try:
+        santa_data._unlinked(path)
+        if not path.is_file() or path.stat().st_size > 16384:
+            return view
+        record = study_store.read(path)
+        if (
+            record["scope"] != scope.model_dump()
+            or record["snapshotId"] != campaign.snapshotId
+            or record["owner"] != require_server_operator().operator_id
+            or record["proxy"] != santa_trials.PROXY_VERSION
+        ):
+            return view
+        rows = record["comparisons"]
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 20:
+            return view
+        history = [Comparison.model_validate(row, strict=True) for row in rows]
+        if any(row.improved + row.worse > 1000 for row in history):
+            return view
+        if view.importedReference and view.baseline not in (None, history[-1].steps):
+            return view
+        view.proxyHistory = history
+    except (OSError, TypeError, KeyError, ValueError, RecursionError):
+        # The optional offline comparison must never disable run controls.
+        pass
+    return view
 
 
 def _dataset(scope, view):
@@ -158,7 +203,10 @@ def _load_data(scope, ds):
 class Run:
     def __init__(self, home, scope, snapshot, ds, bindings):
         self.view = Status(
-            status="running", source="dataset" if ds else "proxy", runId=uuid4().hex
+            status="running",
+            source="dataset" if ds else "proxy",
+            runId=uuid4().hex,
+            model=", ".join(dict.fromkeys(row["modelId"] for row in bindings.values())),
         )
         self.scope = scope
         self.ds = ds
@@ -183,6 +231,12 @@ class Run:
         }
 
     def save(self):
+        self.view.elapsedSeconds = max(0, int(time.time() - self.record["startedAt"]))
+        self.view.tokens = sum(
+            receipt.get("inputTokens", 0) + receipt.get("outputTokens", 0)
+            for call in self.record["calls"]
+            if (receipt := call.get("receipt")) and receipt.get("usageKnown")
+        )
         self.record["view"] = self.view.model_dump()
         self.record["updatedAt"] = time.time()
         study_store.write(self.folder / "run.json", self.record)
@@ -197,12 +251,26 @@ class Run:
         if _location(self.scope)[1].snapshotId != self.snapshot:
             raise campaigns.CampaignConflict("比赛版本已变化")
 
+    def _inputs(self):
+        puzzles, initial = _load_data(self.scope, self.ds)
+        if self.ds is None:
+            # Only a server-provisioned, campaign-local checkpoint for these exact
+            # synthetic puzzles. execute() fully replays it before any model call.
+            path = self.home / f"proxy-{digest(puzzles)}.csv"
+            santa_data._unlinked(path)
+            if path.exists():
+                if not path.is_file() or path.stat().st_size > 64 << 20:
+                    raise ValueError("合成题对照文件无效")
+                initial = path.read_bytes()
+                self.view.importedReference = True
+        return puzzles, initial
+
     def drive(self):
         from .santa_driver import execute
 
         try:
             self.check()
-            execute(self, *_load_data(self.scope, self.ds))
+            execute(self, *self._inputs())
             self.check()
             self.view.status = "completed"
         except InterruptedError:

@@ -508,6 +508,21 @@ describe("AssistantHost", () => {
     await host.stop();
   });
 
+  it("keeps provider fields closed and requires a matching switch readback", async () => {
+    const { host, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    const row = { providerId: "local", label: "Local", enabled: true, modelCount: 2, serviceClass: "local" };
+    fetchImpl.mockResolvedValueOnce(Response.json({ providers: [row] }));
+    await expect(host.request({ operation: "providers" })).resolves.toEqual({ providers: [row] });
+    fetchImpl.mockResolvedValueOnce(Response.json({ providers: [{ ...row, base_url: "private" }] }));
+    await expect(host.request({ operation: "providers" })).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+    const update = { operation: "setProviderEnabled", providerId: "local", enabled: false } as const;
+    fetchImpl.mockResolvedValueOnce(Response.json({ providerId: "other", enabled: false }));
+    await expect(host.request(update)).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+    fetchImpl.mockResolvedValueOnce(Response.json({ providerId: "local", enabled: false }));
+    await expect(host.request(update)).resolves.toEqual({ providerId: "local", enabled: false });
+    await host.stop();
+  });
   it("switches only the fixed assistant model and requires the verified model readback", async () => {
     const { host, fetchImpl } = fixture({ graceful: true });
     await host.start();

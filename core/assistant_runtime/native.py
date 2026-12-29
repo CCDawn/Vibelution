@@ -685,14 +685,11 @@ def set_budget_parameters(max_calls_per_turn: int | None, expected_revision: int
         return AssistantBudgetParameters.model_validate(result).model_dump()
 
 
-def set_model(model_id: str) -> dict[str, str]:
-    """Rebind only this assistant through its existing settings owner."""
-    from core.web.services import agent_directory_service as directory
+@contextmanager
+def _idle_model_change():
+    """Use the same admission fence for model and provider changes."""
     from core.web.services.session.admission_lock import SessionAdmissionLock
 
-    if (not isinstance(model_id, str) or not 1 <= len(model_id) <= 200
-            or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in model_id)):
-        raise AssistantSessionError("ASSISTANT_MODEL_INVALID")
     # Unlike the budget endpoint — whose write is scoped to future turns by
     # update_session_budget_parameters, so running turns keep their snapshotted
     # parameters — a model rebind takes effect for the running turn's next LLM
@@ -722,22 +719,46 @@ def set_model(model_id: str) -> dict[str, str]:
                         if exc.code == "ASSISTANT_QUIESCENCE_UNAVAILABLE":
                             raise AssistantSessionError("ASSISTANT_STOPPING") from None
                         raise AssistantSessionError("ASSISTANT_MODEL_UNAVAILABLE") from None
-                    try:
-                        personal.update_personal_assistant_model(model_id)
-                    except directory.AgentStateConflictError:
-                        # The agent document moved underneath the rebind:
-                        # refresh and re-pick, not a retryable outage.
-                        raise AssistantSessionError("ASSISTANT_MODEL_CONFLICT") from None
-                    except directory.AgentDirectoryError:
-                        raise AssistantSessionError("ASSISTANT_MODEL_INVALID") from None
-                    observed = assistant_settings()["modelId"]
-                    if observed != model_id:
-                        raise AssistantSessionError("ASSISTANT_MODEL_UNAVAILABLE")
-                    return {"modelId": observed}
+                    yield personal
                 finally:
                     lock.release()
     except AssistantSessionError as exc:
         raise _settings_identity_error(exc) from None
+
+
+def set_model(model_id: str) -> dict[str, str]:
+    """Rebind only this assistant through its existing settings owner."""
+    from core.web.services import agent_directory_service as directory
+
+    if (not isinstance(model_id, str) or not 1 <= len(model_id) <= 200
+            or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in model_id)):
+        raise AssistantSessionError("ASSISTANT_MODEL_INVALID")
+    with _idle_model_change() as personal:
+        try:
+            personal.update_personal_assistant_model(model_id)
+        except directory.AgentStateConflictError:
+            # The agent document moved underneath the rebind:
+            # refresh and re-pick, not a retryable outage.
+            raise AssistantSessionError("ASSISTANT_MODEL_CONFLICT") from None
+        except directory.AgentDirectoryError:
+            raise AssistantSessionError("ASSISTANT_MODEL_INVALID") from None
+        observed = assistant_settings()["modelId"]
+        if observed != model_id:
+            raise AssistantSessionError("ASSISTANT_MODEL_UNAVAILABLE")
+        return {"modelId": observed}
+
+
+def set_provider_enabled(provider_id: str, enabled: bool) -> dict[str, Any]:
+    from tools.pa_config_actions import set_provider_enabled as update_switch
+
+    with _idle_model_change():
+        try:
+            result = update_switch(provider_id, enabled)
+        except (OSError, ValueError, RuntimeError):
+            raise AssistantSessionError("ASSISTANT_MODEL_UNAVAILABLE") from None
+        if not result.get("ok") or not result.get("verified"):
+            raise AssistantSessionError("ASSISTANT_MODEL_CONFLICT")
+        return {"providerId": provider_id, "enabled": enabled}
 
 
 def _assistant_avatar_agent() -> dict[str, Any]:

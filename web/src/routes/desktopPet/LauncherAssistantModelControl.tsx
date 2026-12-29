@@ -9,6 +9,7 @@ import {
 } from "../../components/conversation/ConversationModelCandidateList";
 import { ConversationModelControlTrigger } from "../../components/conversation/ConversationModelControlTrigger";
 import { VButton, VPopover } from "../../components/vui";
+import { LauncherProviderSwitches } from "./LauncherProviderSwitches";
 import styles from "./LauncherAssistantModelControl.styles";
 import { launcherAssistantModelSetupState } from "./launcherAssistantModel";
 
@@ -267,6 +268,13 @@ export function LauncherAssistantModelControl({
 }) {
   const choices = choicesProp ?? [];
   const [open, setOpen] = useState(false);
+  const [manageProviders, setManageProviders] = useState(false);
+  const hasProviderBridge = typeof (globalThis as { vibelutionLauncherAssistant?: { invoke?: unknown } })
+    .vibelutionLauncherAssistant?.invoke === "function";
+  function changeOpen(next: boolean) {
+    setOpen(next);
+    if (!next) setManageProviders(false);
+  }
   const [query, setQuery] = useState("");
   const [recentModelIds, setRecentModelIds] = useState<string[]>(readRecentModelIds);
   const zh = lang === "zh";
@@ -321,12 +329,13 @@ export function LauncherAssistantModelControl({
     </>
   ) : undefined;
   return <div className={styles.root} data-launcher-assistant-model-control>
-    <VPopover open={open} onOpenChange={setOpen} side="top" align="end" sideOffset={6}
+    <VPopover open={open} onOpenChange={changeOpen} side="top" align="end" sideOffset={6}
       aria-label={zh ? "助理模型" : "Assistant model"} contentClassName={styles.popover}
       trigger={<ConversationModelControlTrigger label={label} fullName={label} open={open} isPending={pending}
         aria-label={`${zh ? "助理模型" : "Assistant model"}: ${label}`}
       />}>
-      <ConversationModelCandidateList
+      {manageProviders && hasProviderBridge ? <LauncherProviderSwitches lang={lang} disabled={locked} />
+        : <ConversationModelCandidateList
         appearance="compact"
         lang={lang}
         groups={groups}
@@ -348,13 +357,17 @@ export function LauncherAssistantModelControl({
           setOpen(false);
           setQuery("");
         }}
-      />
+      />}
       {onOpenSettings ? <div className={styles.footer}>
         <span className={styles.footerSummary}>
           {enabledServiceCount > 0
             ? (zh ? `${enabledServiceCount} 个服务已启用` : `${enabledServiceCount} ${enabledServiceCount === 1 ? "service" : "services"} enabled`)
             : (zh ? "未启用服务" : "No enabled services")}
         </span>
+        {hasProviderBridge ? <VButton type="button" variant="ghost" density="compact" className={styles.settingsButton}
+          onPress={() => setManageProviders(current => !current)}>
+          {manageProviders ? (zh ? "返回模型" : "Back to models") : (zh ? "管理服务" : "Manage services")}
+        </VButton> : null}
         <VButton
           type="button"
           variant="ghost"
@@ -362,7 +375,7 @@ export function LauncherAssistantModelControl({
           isDisabled={pending}
           icon={<SlidersHorizontal size={13} aria-hidden="true" />}
           className={styles.settingsButton}
-          onClick={() => { setOpen(false); setQuery(""); onOpenSettings(); }}
+          onClick={() => { changeOpen(false); setQuery(""); onOpenSettings(); }}
         >
           {zh ? "模型连接" : "Model connection"}
         </VButton>

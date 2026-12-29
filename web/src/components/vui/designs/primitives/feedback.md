@@ -420,3 +420,5 @@ function CopyControl({ text }: { text: string }) {
 ### 反冗余
 - 禁止在 route/组件内手写 `fixed` toast 容器、独立计时器状态或第二套 toast 上下文；统一走 `useVToast()`。
 - 禁止再引入 Radix Toast / 第三方 toast 库；失败提示与成功反馈保留各自既有内联状态外，新增复制失败统一走本组件。
+
+根边界可用 `onToast(message, tone)` 观察一次已接收的提示。观察发生在 React 状态更新器外，历史由应用层筛选与保存，不增加浮层、队列或定时器。只提交可直接展示的提示文案，勿传入凭据或原始异常。

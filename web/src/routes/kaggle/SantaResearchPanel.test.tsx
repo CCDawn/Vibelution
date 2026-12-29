@@ -16,7 +16,7 @@ const item: Competition = {
 const path = "/api/kaggle/campaigns/campaign%2Fid/santa-research";
 const scope = { teamId: item.teamId, researchProjectId: item.researchProjectId, snapshotId: item.snapshotId };
 const idle: SantaResearch = {
-  status: "idle", runId: null, source: null, model: "local-model", importedReference: false,
+  status: "idle", runId: null, source: null, model: "local-model",
   phase: "preparing", round: 0, roundLimit: 3, calls: 0, callLimit: 15, rows: 0,
   baseline: null, best: null, bronze: 230, bronzeAt: "2026-12-28T00:00:00Z",
   submissionEligible: false, reason: null, agents: [], rounds: [],
@@ -106,16 +106,6 @@ function posts() {
 }
 
 describe("Santa I5 team experiment", () => {
-  it("blocks new runs against the legacy fixed model backend", async () => {
-    research = { ...idle, importedReference: undefined };
-    data = verified;
-    await render();
-    expect(button("运行合成实验").disabled).toBe(true);
-    expect(button("运行题集实验").disabled).toBe(true);
-    expect(host.textContent).toContain("暂停新实验");
-    expect(posts()).toEqual([]);
-  });
-
   it("starts the synthetic benchmark only on request, polls and stops the current run", async () => {
     await render();
     expect(fetchJson).toHaveBeenCalledWith(path + "?teamId=kaggle-research&researchProjectId=santa");

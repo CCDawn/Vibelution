@@ -31,6 +31,8 @@ export type VToastApi = {
 
 export type VToastProviderProps = {
   children?: ReactNode;
+  /** Observe accepted feedback once, outside React's state updater. */
+  onToast?: (message: ReactNode, tone: VToastTone) => void;
   /** Maximum simultaneously visible toasts; older toasts drop first. Defaults to 3. */
   maxVisible?: number;
   /** Accessible label for each toast close control. Defaults to `Close`. */
@@ -60,6 +62,7 @@ export function useVToast(): VToastApi {
  */
 export function VToastProvider({
   children,
+  onToast,
   maxVisible = DEFAULT_MAX_VISIBLE,
   closeLabel = "Close",
 }: VToastProviderProps) {
@@ -94,9 +97,10 @@ export function VToastProvider({
         const next = [...current, entry];
         return next.length > limit ? next.slice(next.length - limit) : next;
       });
+      onToast?.(message, options?.tone ?? "info");
       return id;
     },
-    [limit],
+    [limit, onToast],
   );
 
   const api = useMemo<VToastApi>(() => ({ toast, dismiss }), [toast, dismiss]);

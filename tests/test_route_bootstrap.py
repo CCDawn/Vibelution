@@ -79,6 +79,7 @@ def test_startup_reads_do_not_import_features_until_an_actual_request(monkeypatc
     startup.get("/sessions/bootstrap")(lambda: {"startup": True})
     startup.get("/runtime/summary")(lambda: {"summary": True})
     startup.get("/runtime-tasks")(lambda: {"running": []})
+    startup.get("/tool-approvals/pending")(lambda: [])
     startup.post("/launcher/runtime-scene/events")(lambda: {"recorded": True})
     feature.get("/feature-demand")(lambda: {"feature": True})
 
@@ -147,6 +148,8 @@ def test_startup_reads_do_not_import_features_until_an_actual_request(monkeypatc
                 assert (await asyncio.wait_for(client.get("/api/runtime/summary"), 1)).json() == {"summary": True}
                 tasks = await asyncio.wait_for(client.get("/api/runtime-tasks?status=active"), 1)
                 assert tasks.json() == {"running": []}
+                approvals = await asyncio.wait_for(client.get("/api/tool-approvals/pending"), 1)
+                assert approvals.json() == []
                 assert not app.state.web_feature_routes_requested_event.is_set()
                 assert not imported.is_set()
                 assert not compose_started.is_set()
@@ -677,6 +680,8 @@ def test_chat_operations_work_with_real_router_while_remaining_imports_are_block
     monkeypatch.setattr(sessions, "stream_session_events_async", events)
     monkeypatch.setattr(sessions, "request_stop_session_turn", detail)
     monkeypatch.setattr(sessions, "delete_chat_session", lambda *a, **k: {"deleted": True})
+    monkeypatch.setattr(sessions, "list_pending_approval_session_ids", lambda: ["chat-ready", "hidden"])
+    monkeypatch.setattr(sessions, "list_sessions", lambda **kwargs: [{"id": "chat-ready"}])
     monkeypatch.setattr(sessions, "list_tool_approval_requests", lambda *a, **k: [])
     monkeypatch.setattr(sessions, "resolve_tool_approval_request", lambda *a, **k: {"requestId": "approval-ready", "status": "resolved"})
     monkeypatch.setattr(sessions, "_record_session_create_request_timing", lambda *a, **k: None)
@@ -734,6 +739,8 @@ def test_chat_operations_work_with_real_router_while_remaining_imports_are_block
                     assert b"event: session_state" in payload
                     assert b'"sessionId":"chat-ready"' in payload
                 assert (await client.post("/api/sessions/chat-ready/stop", headers=headers, json={"turnId": "turn-ready"})).status_code == 202
+                badges = await asyncio.wait_for(client.get("/api/tool-approvals/pending", headers=headers), 1)
+                assert badges.json() == ["chat-ready"]
                 assert (await client.get("/api/sessions/chat-ready/tool-approvals", headers=headers)).json() == []
                 decision = await client.post("/api/sessions/chat-ready/tool-approvals/approval-ready/decision", headers=headers, json={"decision": "accept"})
                 assert decision.json()["status"] == "resolved"
@@ -741,6 +748,7 @@ def test_chat_operations_work_with_real_router_while_remaining_imports_are_block
                 call_count = len(calls)
                 for method, path, body in (
                     ("GET", "/api/sessions/chat-ready", None),
+                    ("GET", "/api/tool-approvals/pending", None),
                     ("POST", "/api/sessions", {}),
                     ("POST", "/api/sessions/chat-ready/messages", {"content": "blocked"}),
                     ("GET", "/api/sessions/chat-ready/events", None),
@@ -811,6 +819,7 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
         ("/sessions/{session_id}/prompt-suggestion", "POST"),
         ("/sessions/{session_id}/select", "POST"), ("/sessions/{session_id}/messages", "POST"),
         ("/sessions/{session_id}/events", "GET"), ("/sessions/{session_id}/stop", "POST"),
+        ("/tool-approvals/pending", "GET"),
         ("/sessions/{session_id}/guidance", "POST"), ("/sessions/{session_id}/tool-approvals", "GET"),
         ("/sessions/{session_id}/tool-approvals/{request_id}/decision", "POST"),
         ("/sessions/{session_id}/llm-options", "GET"), ("/sessions/{session_id}/model-parameters", "PATCH"),
@@ -846,6 +855,8 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
         ("POST", "/api/sessions/chat-ready/events"),
         ("DELETE", "/api/sessions/chat-ready"),
         ("POST", "/api/sessions/bootstrap"),
+        ("POST", "/api/tool-approvals/pending"),
+        ("GET", "/api/tool-approvals/pending/extra"),
         ("GET", "/api/sessions/chat-ready/tool-approvals/a/decision/extra"),
         ("GET", "/api/sessions//events"),
     ):

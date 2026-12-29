@@ -158,6 +158,7 @@ def _evaluate(run, puzzles, current, plans, verdict):
     best, stats = santa_trials.compare(
         puzzles, current, dict(sorted(candidates.items()))
     )
+    stats["stepsSaved"] = stats["before"] - stats["best"]
     _store(run, f"best-{n}.csv", best)
     recipes = {
         key: {k: v for k, v in plan.items() if k != "note"}
@@ -172,7 +173,7 @@ def _evaluate(run, puzzles, current, plans, verdict):
         + (" · 未准入" if key not in candidates else "")
         for key, plan in plans.items()
     ]
-    view.rounds.append(Round(round=n, plans=labels, **stats))
+    view.rounds.append(Round(round=n, plans=labels, verdict=verdict, **stats))
     return best, stats
 
 
@@ -212,6 +213,8 @@ def execute(run, puzzles, initial):
             run,
             {"lead": {**common, "plans": plans, "results": stats, "critique": review}},
         )["lead"]
+        view.rounds[-1].choice = lead["choice"]
+        view.rounds[-1].decision = lead["note"]
         if lead["choice"] == "stop":
             view.reason = "负责人根据实测结果结束本批"
             break

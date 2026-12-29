@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from core.infrastructure.file_lock import locked_sidecar
-from core.chat.turn_journal import _safe_event_token, _safe_session_workspace_token
+from core.chat.turn_journal import _safe_event_token, _safe_session_workspace_token, turn_journal_workspace_root
 
 LEDGER_SCHEMA_VERSION = 1
 
@@ -146,10 +146,9 @@ def bind_turn_scope(
 
 
 def file_history_root(project_root: Path | str, session_id: str) -> Path:
-    """Session-scoped ledger root (workspace/sessions/<token>/file_history)."""
-
+    """Store checkpoints beside the turn journal, including in developer sandboxes."""
     token = _safe_session_workspace_token(str(session_id or "").strip())
-    return Path(project_root) / "workspace" / "sessions" / token / "file_history"
+    return turn_journal_workspace_root(Path(project_root)) / token / "file_history"
 
 
 def turn_history_dir(project_root: Path | str, session_id: str, turn_id: str) -> Path:

@@ -601,6 +601,50 @@ def test_checkpoint_projects_events_once_per_write(tmp_path, monkeypatch):
     assert checkpoint.payload["coveredEventIds"]
 
 
+@pytest.mark.parametrize("change", ["none", "append", "rewrite", "session"])
+def test_prefetched_projection_requires_the_exact_live_journal(tmp_path, monkeypatch, change):
+    from dataclasses import replace
+    from core.chat.turn_journal import rewrite_turn_events
+
+    session = "before-summary"
+    _build_rich_session(tmp_path, session)
+    prepared = ledger.prepare_checkpoint_projection(tmp_path, session)
+    assert prepared is not None
+    if change == "append":
+        _append(tmp_path, session, "current", EVENT_USER_MESSAGE, "New guidance")
+    elif change == "rewrite":
+        events = load_conversation_events(tmp_path, session)
+        events[0] = replace(events[0], payload={"content": "edited request"})
+        rewrite_turn_events(tmp_path, session, events)
+    elif change == "session":
+        session = "different-session"
+        _build_rich_session(tmp_path, session)
+
+    live = load_conversation_events(tmp_path, session)
+    source = model_messages_from_events(live)
+    # Which messages survive is decided only after the model responds.
+    retained, summarized = source[-3:], source[:-3]
+    expected = _legacy_replacement_payload_ids(
+        live, source_messages=source, retained_messages=retained, summarized_messages=summarized,
+    )
+    calls = []
+    original = ledger.model_messages_from_events
+
+    def replay(events):
+        calls.append(len(events))
+        return original(events)
+
+    monkeypatch.setattr(ledger, "model_messages_from_events", replay)
+    checkpoint = append_context_compression_checkpoint(
+        tmp_path, session, turn_id="current", summary="After model response",
+        level="deep", reason="token_budget", before_tokens=9000, after_tokens=1000,
+        source_messages=source, retained_messages=retained, summarized_messages=summarized,
+        prepared_projection=prepared,
+    )
+    assert calls == ([] if change == "none" else [len(live)])
+    assert (checkpoint.payload["coveredEventIds"], checkpoint.payload["retiredEventIds"]) == expected
+
+
 def test_projection_failure_is_shared_and_safe(tmp_path, monkeypatch):
     session_id = "checkpoint-projection-failure"
     _build_rich_session(tmp_path, session_id)

@@ -45,6 +45,7 @@ export function isLauncherControlSender(sender: unknown): boolean {
 
 export function createLauncherWindow(url: string, paths: DesktopPaths): BrowserWindow {
   const window = new BrowserWindow({
+    show: false,
     width: 1180,
     height: 760,
     title: instanceWindowTitle("launcher"),
@@ -74,6 +75,6 @@ export function createLauncherWindow(url: string, paths: DesktopPaths): BrowserW
     if ((event.isMainFrame ?? isMainFrame) !== false && !isTrustedLauncherWindowUrl(event.url ?? target, url)) event.preventDefault();
   });
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  void window.loadURL(url);
+  void window.loadURL(url).catch(() => console.warn("launcher.mount.load_failed"));
   return window;
 }

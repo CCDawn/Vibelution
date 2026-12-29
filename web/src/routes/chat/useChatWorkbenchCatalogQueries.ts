@@ -396,9 +396,9 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
   const teamsQuery = useQuery({
     queryKey: queryKeys.teams(),
     queryFn: ({ signal }) => listTeams({ signal }),
-    // Restore the current transcript first. The rail still hydrates its team
-    // grouping afterward; explicit group entry needs the catalog immediately.
-    enabled: sessionDirectoryEnabled && (secondaryChatDataEnabled || groupComposerOpen || standardGroupRoomActive),
+    // Team membership also drives the global rail while the active transcript is loading.
+    // Embedded views have no session directory and never need this catalogue.
+    enabled: sessionDirectoryEnabled && (secondaryChatDataEnabled || Boolean(teamsPolling?.foregroundMs) || groupComposerOpen || standardGroupRoomActive),
     refetchInterval: teamsPollingResolver,
     refetchIntervalInBackground: chatSecondaryPollPolicy.secondaryRefetchIntervalInBackground,
   });

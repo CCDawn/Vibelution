@@ -327,6 +327,13 @@ def test_workflow_projects_real_ledger_tree_and_hides_raw_specs(env):
         item["reviewSummary"] == ""
         for item in round_three_data["experiments"]
     )
+    pending_data, rejected_data = round_three_data["experiments"]
+    assert [actor["stage"] for actor in pending_data["actors"]] == ["proposed"]
+    assert pending_data["reviewVerdict"] is None
+    assert pending_data["decision"] is None
+    assert [actor["stage"] for actor in rejected_data["actors"]] == ["proposed", "decided"]
+    assert rejected_data["reviewVerdict"] is None
+    assert rejected_data["decision"] == "rejected"
 
     second_project = data["projects"][1]
     assert [item["roundId"] for item in second_project["rounds"]] == [
@@ -350,17 +357,40 @@ def test_workflow_projects_real_ledger_tree_and_hides_raw_specs(env):
     assert [
         item["experimentId"] for item in running_round["experiments"]
     ] == [experiment_one, experiment_two]
+    recorded = ledger.get_experiment(team_id=env.team_id, experiment_id=experiment_one)
     assert running_round["experiments"][0] == {
         "experimentId": experiment_one,
         "title": "Experiment One",
         "status": "accepted",
         "reviewSummary": "Independent review passed",
+        "actors": [
+            {"stage": stage, "actorId": actor.actor_id, "role": actor.role, "at": recorded[key]}
+            for stage, actor, key in (
+                ("proposed", MENTOR, "proposedAt"),
+                ("approved", LEAD, "approvedAt"),
+                ("executed", EXECUTOR, "startedAt"),
+                ("submitted", EXECUTOR, "submittedAt"),
+                ("reviewed", REVIEWER, "reviewedAt"),
+                ("decided", LEAD, "decidedAt"),
+            )
+        ],
+        "reviewVerdict": "passed",
+        "decision": "accepted",
     }
+    second_record = ledger.get_experiment(team_id=env.team_id, experiment_id=experiment_two)
     assert running_round["experiments"][1] == {
         "experimentId": experiment_two,
         "title": "Experiment Two",
         "status": "proposed",
         "reviewSummary": "",
+        "actors": [{
+            "stage": "proposed",
+            "actorId": MENTOR.actor_id,
+            "role": MENTOR.role,
+            "at": second_record["proposedAt"],
+        }],
+        "reviewVerdict": None,
+        "decision": None,
     }
 
     assert "TOP_SECRET_SPEC_VALUE" not in response.text
@@ -419,6 +449,8 @@ def test_zero_byte_ledger_file_returns_empty(env):
 def test_team_isolation_and_cross_team_rows_are_excluded(env):
     ledger_a = _ledger(env)
     project_a = _create_project(ledger_a, env.team_id, title="Team A Project")
+    round_a = _create_round(ledger_a, env.team_id, project_a, title="Team A Round")
+    experiment_a = _propose_experiment(ledger_a, env.team_id, round_a, title="Team A Experiment")
     team_b = str(
         team_service.create_team(name=f"Other Team {uuid.uuid4().hex[:8]}")[
             "teamId"
@@ -448,13 +480,27 @@ def test_team_isolation_and_cross_team_rows_are_excluded(env):
                 "2026-02-01T00:00:00.000Z",
             ),
         )
-        raw.commit()
+        raw.executemany(
+            "INSERT INTO experiment_specs ("
+            "id, team_id, project_id, round_id, title, spec_json, spec_digest, "
+            "status, revision, proposed_by, proposed_role, proposed_at, updated_at"
+            ") SELECT ?, ?, ?, round_id, title, spec_json, spec_digest, status, "
+            "revision, ?, proposed_role, proposed_at, updated_at "
+            "FROM experiment_specs WHERE id=?",
+            [
+                ("exp_cross_team", team_b, project_a, "actor-cross-team", experiment_a),
+                ("exp_cross_project", env.team_id, project_b, "actor-cross-project", experiment_a),
+            ],
+        )
 
     response_a = env.client.get(env.url)
     assert response_a.status_code == 200, response_a.text
     assert [
         item["projectId"] for item in response_a.json()["projects"]
     ] == [project_a]
+    experiments = response_a.json()["projects"][0]["rounds"][0]["experiments"]
+    assert [item["experimentId"] for item in experiments] == [experiment_a]
+    assert "actor-cross-" not in response_a.text
 
     response_b = env.client.get(
         f"/api/teams/{team_b}/research-r3/workflow"
@@ -491,14 +537,10 @@ def test_live_ledger_updates_are_visible_without_restart(env):
     first = _read_workflow(env)
     first_round = first["projects"][0]["rounds"][0]
     assert first_round["status"] == "ready"
-    assert first_round["experiments"] == [
-        {
-            "experimentId": experiment_id,
-            "title": "Live Experiment",
-            "status": "proposed",
-            "reviewSummary": "",
-        }
-    ]
+    [first_experiment] = first_round["experiments"]
+    assert first_experiment["experimentId"] == experiment_id
+    assert first_experiment["status"] == "proposed"
+    assert [actor["stage"] for actor in first_experiment["actors"]] == ["proposed"]
 
     second_experiment = _propose_experiment(
         ledger, env.team_id, round_id, title="Second Live Experiment"
@@ -565,6 +607,8 @@ def test_live_ledger_updates_are_visible_without_restart(env):
     }
     assert fourth_by_id[experiment_id]["status"] == "reviewed"
     assert fourth_by_id[experiment_id]["reviewSummary"] == "Live review summary"
+    assert fourth_by_id[experiment_id]["reviewVerdict"] == "passed"
+    assert fourth_by_id[experiment_id]["decision"] is None
 
     ledger.decide_experiment(
         team_id=env.team_id,
@@ -581,6 +625,43 @@ def test_live_ledger_updates_are_visible_without_restart(env):
     }
     assert final_by_id[experiment_id]["status"] == "accepted"
     assert final_by_id[experiment_id]["reviewSummary"] == "Live review summary"
+    assert final_by_id[experiment_id]["decision"] == "accepted"
+
+
+@pytest.mark.parametrize("drop_decision", [False, True])
+def test_workflow_handles_legacy_columns_and_requires_complete_actor_evidence(env, drop_decision):
+    ledger = _ledger(env)
+    project_id = _create_project(ledger, env.team_id, title="Legacy Project")
+    round_id = _create_round(ledger, env.team_id, project_id, title="Legacy Round")
+    experiment_id = _propose_experiment(ledger, env.team_id, round_id, title="Legacy Experiment")
+    ledger.decide_experiment(
+        team_id=env.team_id,
+        experiment_id=experiment_id,
+        actor=LEAD,
+        idempotency_key=_key("legacy-reject"),
+        expected_revision=1,
+        decision="rejected",
+    )
+    with sqlite3.connect(env.db_path) as db:
+        db.execute("ALTER TABLE experiment_specs DROP COLUMN decided_role")
+        db.execute("ALTER TABLE experiment_specs DROP COLUMN review_verdict")
+        if drop_decision:
+            db.execute("ALTER TABLE experiment_specs DROP COLUMN decision")
+            db.execute("UPDATE experiment_specs SET proposed_by=?", ("PRIVATE_LEGACY_ACTOR" * 20,))
+
+    before = env.db_path.read_bytes()
+    response = env.client.get(env.url)
+    assert response.status_code == 200, response.text
+    [experiment] = response.json()["projects"][0]["rounds"][0]["experiments"]
+    assert experiment["experimentId"] == experiment_id
+    assert experiment["status"] == "rejected"
+    assert experiment["reviewVerdict"] is None
+    assert experiment["decision"] == (None if drop_decision else "rejected")
+    assert [actor["stage"] for actor in experiment["actors"]] == (
+        [] if drop_decision else ["proposed"]
+    )
+    assert "PRIVATE_LEGACY_ACTOR" not in response.text
+    assert env.db_path.read_bytes() == before
 
 
 def test_r4_enabled_uses_process_runtime_and_team_whitelist(env):
@@ -650,6 +731,7 @@ def test_projection_uses_fixed_queries_and_never_selects_raw_specs(
 
     def traced(path):
         connection = original(path)
+        assert connection.execute("PRAGMA query_only").fetchone()[0] == 1
         connection.set_trace_callback(statements.append)
         return connection
 
@@ -677,6 +759,12 @@ def test_projection_uses_fixed_queries_and_never_selects_raw_specs(
     assert query_count("FROM research_projects") == 1
     assert query_count("FROM research_rounds") == 1
     assert query_count("FROM experiment_specs") == 1
+    assert query_count("SELECT name FROM pragma_table_info('experiment_specs')") == 1
+    assert all(
+        sql.startswith(("SELECT ", "-- PRAGMA table_info"))
+        or sql in {"PRAGMA user_version", "BEGIN", "ROLLBACK"}
+        for sql in statements
+    )
     assert not any("spec_json" in sql for sql in statements)
     assert not any("ledger_events" in sql and "sqlite_schema" not in sql for sql in statements)
     assert not any("outbox_messages" in sql and "sqlite_schema" not in sql for sql in statements)
@@ -1090,4 +1178,18 @@ def test_research_guard_configured_worker_does_not_claim_idle_when_ledger_missin
     env.config.enabled = True
     env.config.team_ids = [env.team_id]
     assert [item["kind"] for item in research_activity()] == ["research_unavailable"]
+    assert not env.db_path.exists()
+
+
+def test_workflow_does_not_seed_a_cold_development_workspace(env, monkeypatch):
+    from core.infrastructure import developer_sandbox
+
+    monkeypatch.setattr(developer_sandbox, "is_developer_mode_enabled", lambda: True)
+    monkeypatch.setattr(developer_sandbox, "_read_active_state", lambda _root: {})
+    monkeypatch.setattr(
+        developer_sandbox, "_ensure_active_state",
+        lambda _root: pytest.fail("monitor must not initialize a sandbox"),
+    )
+    response = env.client.get(f"/api/teams/{env.team_id}/research-r3/workflow")
+    assert response.status_code == 404
     assert not env.db_path.exists()
