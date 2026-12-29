@@ -250,7 +250,7 @@ def test_shell_readiness_rejects_missing_referenced_assets(tmp_path):
 
 def test_shell_bootstrap_reads_do_not_wait_for_catalog_but_session_reads_do(tmp_path, monkeypatch):
     from core.web import route_bootstrap
-    from core.web.routes import agent_assets
+    from core.web.routes import agent_assets, agent_overview
     from core.web.control import CONTROL_TOKEN_HEADER, WebControlGuardMiddleware, get_control_token
     from core.web.services.agent_directory import bootstrap
 
@@ -318,8 +318,15 @@ def test_shell_bootstrap_reads_do_not_wait_for_catalog_but_session_reads_do(tmp_
     def full_read():
         return {"full": True}
 
+    def read_agents(*, include_archived, detail):
+        assert initialized == [True]
+        assert include_archived and detail == "summary"
+        return [{"agentId": "selected", "status": "archived"}]
+
+    monkeypatch.setattr(agent_overview, "list_agents", read_agents)
     startup_modules = [
         agent_assets,
+        agent_overview,
         SimpleNamespace(__name__="core.web.routes.config", router=config),
         SimpleNamespace(__name__="core.web.routes.launcher", router=launcher),
         SimpleNamespace(__name__="core.web.routes.sessions", router=sessions),
@@ -343,7 +350,7 @@ def test_shell_bootstrap_reads_do_not_wait_for_catalog_but_session_reads_do(tmp_
             nonlocal wait_count
             if not kwargs.get("bootstrap_only"):
                 wait_count += 1
-                if wait_count == 6:
+                if wait_count == 7:
                     waiting.set()
             return await original_wait(*args, **kwargs)
 
@@ -404,6 +411,7 @@ def test_shell_bootstrap_reads_do_not_wait_for_catalog_but_session_reads_do(tmp_
                 pending = [asyncio.create_task(client.request(method, path, headers=headers)) for method, path in (
                     ("GET", "/api/sessions/bootstrap"),
                     ("POST", "/api/launcher/runtime-scene/events"),
+                    ("GET", "/api/agents?includeArchived=true&detail=summary"),
                     ("GET", "/api/config/public"),
                     ("POST", "/api/config/bootstrap"),
                     ("GET", "/api/config/bootstrap/extra"),
@@ -415,10 +423,12 @@ def test_shell_bootstrap_reads_do_not_wait_for_catalog_but_session_reads_do(tmp_
                 await asyncio.wait_for(remaining_entered.wait(), 1)
                 assert (await asyncio.wait_for(pending[0], 1)).json() == {"sessions": True}
                 assert (await asyncio.wait_for(pending[1], 1)).json() == {"recorded": True}
-                assert not any(task.done() for task in pending[2:])
+                assert (await asyncio.wait_for(pending[2], 1)).json() == [{"agentId": "selected", "status": "archived"}]
+                assert (await client.get("/api/agents")).status_code == 403
+                assert not any(task.done() for task in pending[3:])
                 release_remaining.set()
                 await warming
-                assert all(response.json() == {"full": True} for response in await asyncio.gather(*pending[2:]))
+                assert all(response.json() == {"full": True} for response in await asyncio.gather(*pending[3:]))
                 assert mounts.count(config) == mounts.count(launcher) == mounts.count(sessions) == mounts.count(agent_assets.router) == 1
         finally:
             release_catalog.set()
@@ -790,6 +800,68 @@ def test_chat_operations_work_with_real_router_while_remaining_imports_are_block
     assert any(call[0] == "events" for call in calls)
 
 
+def test_agent_overview_admission_waits_only_for_catalog():
+    from core.web import route_bootstrap
+    from core.web.routes import agent_overview
+
+    paths = {
+        "/agents",
+        "/agents/{agent_id}/capabilities",
+        "/agents/{agent_id}/messages",
+        "/agents/{agent_id}/runs",
+        "/agents/{agent_id}/runtime-evidence",
+    }
+    assert {(route.path, method) for route in agent_overview.router.routes for method in route.methods} == {
+        (path, "GET") for path in paths
+    }
+
+    async def exercise():
+        app = FastAPI()
+        app.state.web_startup_routes_registered = True
+        demand = app.state.web_feature_routes_requested_event = asyncio.Event()
+        for path in paths:
+            url = "/api" + path.replace("{agent_id}", "selected")
+            assert not route_bootstrap.is_bootstrap_route_path(url)
+            startup = route_bootstrap.is_startup_route_path(url + "?limit=5")
+            assert await route_bootstrap.wait_for_web_routes(app, startup_only=startup, timeout_seconds=0)
+            assert not demand.is_set()
+            for method in ("POST", "HEAD", "PATCH", "DELETE"):
+                assert not route_bootstrap.is_startup_route_path(url, method=method)
+            assert not route_bootstrap.is_startup_route_path(url + "/extra")
+        assert not route_bootstrap.is_startup_route_path("/api/agents/config-workspace")
+        assert not route_bootstrap.is_startup_route_path("/api/agents/selected/capabilities/probe", method="POST")
+
+    asyncio.run(exercise())
+
+
+def test_successful_overview_snapshot_signals_management_demand_after_read(monkeypatch):
+    from core.web.control import CONTROL_TOKEN_HEADER, WebControlGuardMiddleware, get_control_token
+    from core.web.routes import agent_overview
+    from core.web.services import agent_capabilities_service
+
+    app = FastAPI()
+    app.add_middleware(WebControlGuardMiddleware)
+    app.include_router(agent_overview.router, prefix="/api")
+    demand = app.state.web_feature_routes_requested_event = asyncio.Event()
+
+    def snapshot(agent_id, **_kwargs):
+        assert not demand.is_set()
+        if agent_id == "missing":
+            raise agent_capabilities_service.AgentCapabilityNotFoundError("missing")
+        return {"agentId": agent_id}
+
+    monkeypatch.setattr(agent_overview, "list_agents", lambda **_kwargs: [])
+    monkeypatch.setattr(agent_capabilities_service, "get_agent_capability_snapshot", snapshot)
+    client = TestClient(app, base_url="http://127.0.0.1")
+    headers = {CONTROL_TOKEN_HEADER: get_control_token()}
+    assert client.get("/api/agents", headers=headers).json() == []
+    assert client.get("/api/agents/selected/capabilities").status_code == 403
+    assert client.get("/api/agents/missing/capabilities", headers=headers).status_code == 404
+    assert not demand.is_set()
+    assert client.get("/api/agents/selected/capabilities", headers=headers).json() == {"agentId": "selected"}
+    assert demand.is_set()
+
+
 def test_startup_operations_match_only_reviewed_methods_and_complete_route_shapes():
     from core.web.route_bootstrap import is_startup_route_path
     from core.web.routes import read_cursors, sessions
@@ -933,7 +1005,7 @@ def test_startup_import_partition_loads_each_router_once(monkeypatch):
         "core.web.routes.read_cursors", "core.web.routes.runtime_tasks",
         "core.web.routes.config", "core.web.routes.launcher",
         "core.web.routes.runtime", "core.web.routes.sessions",
-        "core.web.routes.agent_plugins", "core.web.routes.agent_assets",
+        "core.web.routes.agent_plugins", "core.web.routes.agent_assets", "core.web.routes.agent_overview",
         "core.web.routes.external_agent", "core.web.routes.launcher_assistant_management",
     }
     assert set(first).isdisjoint(later)

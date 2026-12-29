@@ -1,4 +1,24 @@
+import type { QueryClient } from "@tanstack/react-query";
+
+import { queryKeys } from "../../api/queryKeys";
+import type { AgentRunSnapshot, SessionDetail } from "../../api/types";
 import { deriveQueryPresentation } from "../../app/queryPresentation";
+
+// A fast switch can read run history between the last streamed text and
+// publication of the terminal run. Never poll indefinitely on stale chat data.
+export function agentOverviewRunRefreshInterval(
+  client: QueryClient,
+  history: { agentId: string; runs: Pick<AgentRunSnapshot, "sourceRunId">[] },
+  updates: number,
+): number | false {
+  if (updates < 1 || updates > 2) return false;
+  const missing = client.getQueriesData<SessionDetail>({ queryKey: queryKeys.sessions() }).some(
+    ([key, session]) => key.length === 2 && session?.id === key[1]
+      && session?.agentId === history.agentId && session.activeTurnId
+      && !history.runs.some(run => run.sourceRunId === session.activeTurnId),
+  );
+  return missing ? updates * 1_200 : false;
+}
 
 /** Prefer full workspace when needed; otherwise fall back to summary. */
 export function resolveAgentWorkspaceSource<T>({

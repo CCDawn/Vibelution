@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from core.web.app import create_app
 from core.web.control import CONTROL_TOKEN_HEADER, get_control_token
-from core.web.routes import agents as agent_routes
+from core.web.routes import agent_overview, agents as agent_routes
 from core.web.routes.agent_catalog_models import (
     AgentAvatarOptionsResponse,
     AgentConfigWorkspaceResponse,
@@ -47,7 +47,7 @@ def _route_decorators(path: Path = AGENTS_ROUTE) -> dict[str, ast.Call]:
 
 
 def test_agent_catalog_json_routes_declare_response_model() -> None:
-    decorators = _route_decorators()
+    decorators = _route_decorators() | _route_decorators(AGENTS_ROUTE.with_name("agent_overview.py"))
     missing = []
     for name in sorted(JSON_ROUTE_FUNCTIONS):
         decorator = decorators.get(name)
@@ -131,7 +131,7 @@ def test_agent_catalog_response_models_keep_unknown_fields(monkeypatch) -> None:
             "customAgent": True,
         }
     ]
-    monkeypatch.setattr(agent_routes, "list_agents", lambda **_kwargs: expected_list)
+    monkeypatch.setattr(agent_overview, "list_agents", lambda **_kwargs: expected_list)
     listed = client.get("/api/agents?detail=summary")
     assert listed.status_code == 200
     assert listed.json() == expected_list

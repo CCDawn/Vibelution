@@ -488,7 +488,13 @@ def _format_visible_reply(result: Any) -> str:
         "assistant",
         result.get("raw_output") or result.get("summary") or result.get("error") or result.get("message") or "",
     )
-    if visible and not s._looks_like_structured_payload(visible):
+    # A literal final JSON document must not pass through the six-line
+    # conversation summary formatter. Keep using the sanitized text only.
+    raw = result.get("raw_output")
+    if visible and (
+        (isinstance(raw, str) and raw.strip() == visible)
+        or not s._looks_like_structured_payload(visible)
+    ):
         return visible
 
     visible_result = s._visible_reply_candidate(result)

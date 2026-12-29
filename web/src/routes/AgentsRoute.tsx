@@ -139,6 +139,7 @@ import {
   type AgentTeamIndexGroup,
 } from "./agentWorkspaceCache";
 import {
+  agentOverviewRunRefreshInterval,
   resolveAgentWorkspaceQueryState,
   resolveAgentWorkspaceSource,
 } from "./agents/agentWorkspaceQuery";
@@ -791,7 +792,11 @@ export function AgentsRoute() {
     queryKey: queryKeys.agentRuns(selectedAgent?.agentId ?? ""),
     queryFn: () => fetchAgentRunHistory(selectedAgent?.agentId ?? "", { limit: 12 }),
     enabled: Boolean(selectedAgent?.agentId && (activePane === "overview" || activePane === "activity")),
-    refetchInterval: activePane === "activity" ? resolvePollingInterval(pageVisible, 12_000) : false,
+    refetchInterval: ({ state }) => {
+      if (activePane === "activity") return resolvePollingInterval(pageVisible, 12_000);
+      if (activePane !== "overview" || !pageVisible || state.status !== "success" || !state.data?.agentId) return false;
+      return agentOverviewRunRefreshInterval(queryClient, state.data, state.dataUpdateCount);
+    },
     refetchIntervalInBackground: false,
   });
   const agentMessagesQuery = useQuery({

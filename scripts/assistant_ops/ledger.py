@@ -86,13 +86,16 @@ class Ledger:
                 ids.update(task.get("sessions", []))
         return ids
 
-    def start(self, api, key, target, body, flow=None, revision=None):
+    def start(self, api, key, target, body, flow=None, revision=None, *, replaces=None):
         ident(key)
         check(len(key) <= 64, "key_too_long")
         signature = digest([target, body, flow, revision])
         row = self.get("task", key)
         if row:
-            check(row["signature"] == signature, "task_key_conflict")
+            check(
+                row["signature"] == signature and row.get("replaces") == replaces,
+                "task_key_conflict",
+            )
             return row
         row = {
             "key": key,
@@ -104,6 +107,26 @@ class Ledger:
             "created": now(),
             "sessions": [],
         }
+        if replaces:
+            previous = self.get("task", ident(replaces))
+            check(
+                not flow
+                and previous
+                and previous.get("turn")
+                and not previous.get("review"),
+                "invalid_replacement",
+            )
+            check(not self.get("resolution", previous["turn"]), "already_resolved")
+            check(
+                not any(
+                    t.get("replaces") == replaces
+                    and t["state"] not in ("failed", "interrupted", "rejected")
+                    for t in self.rows("task")
+                ),
+                "replacement_exists",
+            )
+            self.original(api, previous["sessions"][0], previous["turn"])
+            row["replaces"] = replaces
         if flow:
             ident(flow)
             check(
@@ -147,7 +170,7 @@ class Ledger:
 
             row["turn"] = api.dispatch(target, key, body, save)
 
-    def refresh(self, api, key, outputs=False):
+    def refresh(self, api, key, outputs=False, *, resolved=None):
         task = self.get("task", key)
         check(task, "unknown_task")
         items = []
@@ -156,6 +179,19 @@ class Ledger:
             "rejected",
         ):
             return task, items
+        if task.get("turn"):
+            receipt = self.get("resolution", task["turn"])
+            if receipt and resolved is None:
+                # An explicit status check must not revive a covered incident.
+                resolved = self.resolved_sessions(
+                    api, [{"id": task["sessions"][0], "status": receipt["status"]}], []
+                )
+            if receipt and resolved.get(task["sessions"][0]) == task["turn"]:
+                task["resolvedBy"] = receipt["acceptedTurn"]
+                self.put("task", key, task)
+                self.mark("task/" + key, "")
+                return task, items
+            task.pop("resolvedBy", None)
         prev = (task["state"], task.get("revision"))
         if task["flow"]:
             run = api.run(task["target"], task["run"])
@@ -199,10 +235,103 @@ class Ledger:
             "output_changed_or_missing",
         )
         check(len(reason) <= 500, "reason_too_long")
+        if task.get("replaces") and decision == "accept":
+            previous = self.get("task", task["replaces"])
+            self.reconcile(
+                api,
+                previous["sessions"][0],
+                previous["turn"],
+                task["sessions"][0],
+                task["turn"],
+                expected,
+                reason,
+            )
         task.update(review=decision, evidence=expected, reason=reason, reviewed=now())
         self.put("task", key, task)
         self.signal(task)
         return task
+
+    @staticmethod
+    def original(api, sid, turn):
+        original = api.get(
+            f"sessions/{ident(sid)}", messageLimit=1, includeSecondary="false"
+        )
+        check(
+            original["id"] == sid
+            and original.get("lastTurnTerminalTurnId") == ident(turn)
+            and original["status"] in ("failed", "needs_continue")
+            and not original.get("activeTurnId")
+            and not original.get("queuedTurns"),
+            "original_turn_changed",
+        )
+        return original
+
+    def reconcile(self, api, sid, turn, replacement, accepted_turn, evidence, reason):
+        """Link a verified replacement to exactly one unsuccessful terminal turn."""
+        check(
+            sid != replacement and reason.strip() and len(reason) <= 500,
+            "invalid_resolution",
+        )
+        original = self.original(api, sid, turn)
+        state, items = api.session_state(ident(replacement), ident(accepted_turn))
+        check(
+            state == "completed" and items and digest(items) == evidence,
+            "replacement_not_verified",
+        )
+        receipt = {
+            "session": sid,
+            "turn": turn,
+            "status": original["status"],
+            "replacement": replacement,
+            "acceptedTurn": accepted_turn,
+            "evidence": evidence,
+            "reason": reason,
+            "at": now(),
+        }
+        existing = self.get("resolution", turn)
+        if existing:
+            check(
+                existing["session"] == sid and existing["evidence"] == evidence,
+                "resolution_conflict",
+            )
+            return existing
+        return self.put("resolution", turn, receipt)
+
+    def resolved_sessions(self, api, sessions, errors):
+        # Recheck both live endpoints. A new failure in the same session, or
+        # missing/changed evidence, must not inherit the historical resolution.
+        candidates = {r["session"] for r in self.rows("resolution")}
+        resolved = {}
+        for session in sessions:
+            sid = session["id"]
+            if sid not in candidates or session["status"] not in (
+                "failed",
+                "needs_continue",
+            ):
+                continue
+            try:
+                current = api.get(
+                    f"sessions/{ident(sid)}", messageLimit=1, includeSecondary="false"
+                )
+                record = self.get("resolution", current.get("lastTurnTerminalTurnId"))
+                if not record or record["session"] != sid or current["id"] != sid:
+                    continue
+                if current.get("activeTurnId") or current.get("queuedTurns"):
+                    continue
+                if not record["status"] == current["status"] == session["status"]:
+                    continue
+                state, items = api.session_state(
+                    record["replacement"], record["acceptedTurn"]
+                )
+                if (
+                    state == "completed"
+                    and items
+                    and digest(items) == record["evidence"]
+                ):
+                    resolved[sid] = record["turn"]
+            except (ValueError, KeyError, httpx.HTTPError, OSError) as exc:
+                errors.append(sid + "/" + type(exc).__name__)
+        return resolved
 
     def scan_approvals(self, api, sessions):
         # Legacy versions require one request per session. Recheck active,
@@ -237,6 +366,8 @@ class Ledger:
 
     def patrol(self, api):
         errors = []
+        sessions = api.sessions()
+        resolved = self.resolved_sessions(api, sessions, errors)
         for task in self.rows("task"):
             if task.get("review"):
                 continue
@@ -244,7 +375,7 @@ class Ledger:
                 if task["state"] in ("uncertain", "rejected"):
                     self.signal(task)
                 else:
-                    self.refresh(api, task["key"])
+                    self.refresh(api, task["key"], resolved=resolved)
             except (
                 ValueError,
                 KeyError,
@@ -254,7 +385,6 @@ class Ledger:
             ) as exc:
                 errors.append(task["key"] + "/" + type(exc).__name__)
                 self.mark("task/" + task["key"], "read_failed")
-        sessions = api.sessions()
         approvals = self.scan_approvals(api, sessions)
         observed = {
             "approval/" + a["sessionId"] + "/" + a["requestId"]: "pending"
@@ -262,6 +392,8 @@ class Ledger:
         }
         managed = self.tracked()
         for session in sessions:
+            if session["id"] in resolved:
+                continue
             if session["id"] not in managed and session["status"] in (
                 "failed",
                 "needs_continue",
@@ -285,6 +417,7 @@ class Ledger:
             "at": now(),
             "version": api.health["runningVersion"],
             "sessions": len(sessions),
+            "verifiedReplacements": len(resolved),
             "approvals": len(approvals["items"]),
             "coverage": approvals["coverage"],
             "running": len(runtime["running"]),

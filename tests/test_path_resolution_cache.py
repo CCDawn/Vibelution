@@ -98,6 +98,30 @@ def test_load_project_identity_caches_errors_and_invalidates(project_env):
     assert storage.load_project_identity(project_env).project_id == "recovered-project"
 
 
+@pytest.mark.parametrize("failure", ["missing", "malformed", "marker"])
+def test_negative_cache_never_reuses_tracebacks(project_env, failure):
+    if failure == "marker":
+        _write_marker(storage.resolve_project_storage_paths(project_env), status="in_progress")
+        read = storage.resolve_active_project_storage_paths
+        error = storage.ProjectStorageMigrationStateError
+    else:
+        identity = project_env / storage.PROJECT_IDENTITY_RELATIVE_PATH
+        if failure == "missing":
+            identity.unlink()
+        else:
+            identity.write_text("{", encoding="utf-8")
+        read = storage.load_project_identity
+        error = storage.ProjectIdentityError
+
+    errors = []
+    for _ in range(10):
+        with pytest.raises(error) as caught:
+            read(project_env)
+        errors.append(caught.value)
+    assert len({id(exc) for exc in errors}) == len(errors)
+    assert len({str(exc) for exc in errors}) == 1
+
+
 def test_resolve_active_project_storage_paths_caches_migrated_state(project_env):
     target = storage.resolve_project_storage_paths(project_env)
     _write_marker(target)

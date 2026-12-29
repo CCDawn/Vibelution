@@ -374,3 +374,228 @@ def test_local_queue_keeps_unsent_events_on_failure(store):
     with pytest.raises(OSError):
         enqueue(store, "00000000-1111-2222-3333-444444444444", fail)
     assert not store.rows("event")[0].get("queued")
+
+
+def replacement_fixture(routes):
+    routes["sessions/query"]["items"][0]["status"] = "failed"
+    routes["sessions/s"] = {
+        "id": "s",
+        "lastTurnTerminalTurnId": "first",
+        "status": "failed",
+        "terminalReason": "failed_runtime",
+        "lastTurnStatus": "failed",
+    }
+    routes["sessions/new"] = {
+        "id": "new",
+        "lastTurnTerminalTurnId": "second",
+        "status": "ready",
+        "terminalReason": "success",
+        "messages": [
+            {"role": "assistant", "turnId": "second", "content": "verified result"}
+        ],
+    }
+    routes["sessions/new/tool-approvals"] = []
+    return digest(
+        [{"sessionId": "new", "turnId": "second", "content": "verified result"}]
+    )
+
+
+def test_resolution_requires_accepted_exact_turn_and_live_output(remote, store):
+    api, routes, calls = remote
+    proof = replacement_fixture(routes)
+    store.patrol(api)
+    with pytest.raises(ValueError, match="acceptance_required"):
+        operate(Namespace(cmd="reconcile", accepted=False), store, api)
+    with pytest.raises(ValueError, match="original_turn_changed"):
+        store.reconcile(api, "s", "wrong", "new", "second", proof, "inspected")
+    with pytest.raises(ValueError, match="replacement_not_verified"):
+        store.reconcile(api, "s", "first", "new", "second", "wrong", "inspected")
+    assert store.patrol(api)["verifiedReplacements"] == 0
+    assert store.get("watch", "session/s")["issue"] == "failed"
+    store.reconcile(api, "s", "first", "new", "second", proof, "reviewed")
+    assert store.patrol(api)["verifiedReplacements"] == 1
+    assert not store.get("watch", "session/s")["issue"]
+    assert "verified result" not in str(store.rows("resolution"))
+    routes["sessions/new"]["messages"][0]["content"] = "changed"
+    assert store.patrol(api)["verifiedReplacements"] == 0
+    assert store.get("watch", "session/s")["issue"] == "failed"
+    routes["sessions/new"]["messages"][0]["content"] = "verified result"
+    assert store.patrol(api)["verifiedReplacements"] == 1
+    routes["sessions/s"]["lastTurnTerminalTurnId"] = "third"
+    assert store.patrol(api)["verifiedReplacements"] == 0
+    assert store.get("watch", "session/s")["issue"] == "failed"
+    assert all(method == "GET" for method, _ in calls)
+
+
+def test_replacement_only_closes_original_after_review(remote, store):
+    api, routes, _ = remote
+    proof = replacement_fixture(routes)
+    store.put(
+        "task",
+        "old",
+        {
+            "key": "old",
+            "sessions": ["s"],
+            "turn": "first",
+            "flow": None,
+            "state": "failed",
+            "changed": 1,
+        },
+    )
+    routes["sessions"] = {"agentId": "a", "id": "new"}
+    routes["sessions/new/messages"] = {
+        "sessionId": "new",
+        "turnId": "second",
+        "accepted": True,
+        "clientSubmissionId": "pa-" + digest("redo"),
+    }
+    store.start(api, "redo", "a", "redo", replaces="old")
+    with pytest.raises(ValueError, match="replacement_exists"):
+        store.start(api, "another", "a", "redo", replaces="old")
+    assert store.patrol(api)["verifiedReplacements"] == 0
+    assert store.get("watch", "task/old")["issue"] == "failed"
+    store.review(api, "redo", proof, "accept", "checks complete")
+    assert store.patrol(api)["verifiedReplacements"] == 1
+    assert store.refresh(api, "old")[0]["resolvedBy"] == "second"
+    assert not store.get("watch", "task/old")["issue"]
+    routes["sessions/new"] = httpx.ReadTimeout("offline")
+    assert store.patrol(api)["errors"]
+    assert store.get("watch", "task/old")["issue"] == "failed"
+    assert "resolvedBy" not in store.get("task", "old")
+
+
+def test_team_config_uses_only_selected_team_and_configured_model(remote, store):
+    api, routes, calls = remote
+    routes["teams"] = {
+        "teams": [
+            {
+                "teamId": "r",
+                "purpose": "研究范围",
+                "members": [{"agentId": "a", "role": "复核"}, {"agentId": "missing"}],
+            },
+            {"teamId": "unrelated", "purpose": "unrelated-private"},
+        ]
+    }
+    routes["agents"][0].update(
+        roleKey="review",
+        configHash="actual",
+        agentCode="A01",
+        llmBindings={"dialogue": {"modelId": "model-x"}},
+        metadata={
+            "llmModelParameters": {
+                "model-x": {"reasoningEffort": "high", "other": "model-private"},
+                "other": {"reasoningEffort": "low"},
+            }
+        },
+        memoryPolicy={"enabled": False, "privateMemoryRoot": "path-private"},
+        contextCompressionEffectivePolicy={"effectiveTokenLimit": 100},
+        taskProfile={"mission": "证据审核", "constraints": "instructions-private"},
+    )
+    routes["agents"].append({"agentId": "other", "displayName": "unrelated-private"})
+    routes["teams/r/workflows"] = {
+        "flows": [
+            {
+                "id": "wf",
+                "revision": 9,
+                "steps": [
+                    {"id": "input", "kind": "input", "owner": "user"},
+                    {
+                        "id": "step",
+                        "kind": "agent",
+                        "owner": "a",
+                        "instruction": "step-private",
+                        "expectedAgentConfigHash": "old",
+                    },
+                    {"id": "extra", "kind": "agent", "owner": "other"},
+                    {"id": "new", "kind": "agent", "owner": "a"},
+                ],
+            }
+        ]
+    }
+    calls.clear()
+    x = operate(Namespace(cmd="team-config", team="r"), store, api)
+    assert x["team"]["purpose"] == "研究范围"
+    a, absent = x["members"]
+    assert (a["role"], a["roleKey"], a["mission"]) == ("复核", "review", "证据审核")
+    assert (a["model"], a["reasoningEffort"]) == ("model-x", "high")
+    assert (
+        a["memoryEnabled"] is False and a["compression"]["effectiveTokenLimit"] == 100
+    )
+    assert absent["missing"] is True
+    assert [s.get("binding") for s in x["flows"][0]["steps"]] == [
+        None,
+        "changed",
+        "not_in_team",
+        "unbound",
+    ]
+    assert "private" not in str(x)
+    assert calls == [("GET", "teams"), ("GET", "agents"), ("GET", "teams/r/workflows")]
+    step = routes["teams/r/workflows"]["flows"][0]["steps"][1]
+    for agent, binding in (("a", "matched"), ("missing", "unavailable")):
+        step.update(owner=agent, expectedAgentConfigHash="actual")
+        assert api.team_config("r")["flows"][0]["steps"][1]["binding"] == binding
+
+
+def test_team_config_unknown_team_stops_before_reading_members(remote):
+    api, _, calls = remote
+    calls.clear()
+    with pytest.raises(ValueError, match="unknown_team"):
+        api.team_config("other")
+    assert calls == [("GET", "teams")]
+
+
+def test_member_receipt_requires_same_member_and_turn_and_excludes_text(remote, store):
+    api, routes, calls = remote
+    routes["teams"]["teams"] = [{"teamId": "lab", "members": [{"agentId": "a"}]}]
+    usage = {
+        "source": "provider_usage",
+        "llmModelId": "actual",
+        "totalTokens": 17,
+        "other": "private",
+    }
+    row = routes["sessions/s"] = {
+        "agentId": "a",
+        "id": "s",
+        "terminalReason": "success",
+        "lastTurnTerminalTurnId": "t",
+        "dialogueModelId": "configured",
+        "messages": [
+            {
+                "role": "assistant",
+                "turnId": "t",
+                "content": "abc",
+                "metadata": {"llmUsage": usage},
+            }
+        ],
+    }
+    cmd = Namespace(cmd="member-receipt", team="lab", agent="a", session="s", turn="t")
+    receipt = operate(cmd, store, api)
+    assert receipt["state"] == "completed" and receipt["sessionTeamId"] is None
+    assert receipt["usage"] == {
+        "source": "provider_usage",
+        "llmModelId": "actual",
+        "totalTokens": 17,
+    }
+    assert (
+        receipt["responseSha256"]
+        == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    )
+    assert "private" not in str(receipt) and "content" not in str(receipt)
+    row["teamId"] = "lab"
+    row["messages"][0]["metadata"].clear()
+    assert operate(cmd, store, api)["usage"] == {}
+    row["lastTurnTerminalTurnId"] = "later"
+    changed = operate(cmd, store, api)
+    assert changed["state"] == "unverified" and "responseSha256" not in changed
+    row["activeTurnId"] = "t"
+    assert operate(cmd, store, api)["state"] == "running"
+    row["teamId"] = "other"
+    with pytest.raises(ValueError, match="session_mismatch"):
+        operate(cmd, store, api)
+    row.update(teamId="", agentId="b")
+    with pytest.raises(ValueError, match="session_mismatch"):
+        operate(cmd, store, api)
+    cmd.agent = "b"
+    with pytest.raises(ValueError, match="not_team_member"):
+        operate(cmd, store, api)
+    assert not store.rows("task") and all(method == "GET" for method, _ in calls)

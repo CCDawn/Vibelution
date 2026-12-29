@@ -182,3 +182,16 @@ def test_plain_stream_skips_protocol_regex_without_skipping_control_lines(monkey
     assert strip_llm_protocol_artifacts("[outcome=done]\nb") == "b"
     assert strip_llm_protocol_artifacts("a\n\n\nb") == "a\n\nb"
     assert strip_llm_protocol_artifacts("b<tool_call>private</tool_call>") == "b"
+
+
+def test_serialized_record_array_is_not_a_chat_envelope():
+    text = '[{"id": "a", "pass": true}, {"id": "b", "pass": false}]'
+    assert sanitize_assistant_visible_text(text) == text
+    assert sanitize_assistant_visible_text('[{"content":"one"},{"text":"two"}]') == "onetwo"
+    assert sanitize_assistant_visible_text('[{"id":1,"evidence":"<think>secret</think>ok"}]') == '[{"id":1,"evidence":"ok"}]'
+
+
+def test_serialized_transport_records_are_not_promoted_to_answers():
+    assert not sanitize_assistant_visible_text('[{"role":"assistant","tool_calls":[]}]')
+    assert not sanitize_assistant_visible_text('[{"reasoning_content":"private"}]')
+    assert sanitize_assistant_visible_text('[{"content":"safe"},{"unexpected":"private"}]') == "safe"

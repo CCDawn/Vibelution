@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from core.web.app import create_app
 from core.web.control import CONTROL_TOKEN_HEADER, get_control_token
-from core.web.routes import agents as agent_routes
+from core.web.routes import agent_overview as agent_routes
 from core.web.routes.agent_activity_models import (
     AgentInboxMessageResponse,
     AgentRunHistoryResponse,
@@ -17,7 +17,7 @@ from core.web.routes.agent_activity_models import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-AGENTS_ROUTE = REPO_ROOT / "core" / "web" / "routes" / "agents.py"
+AGENTS_ROUTE = REPO_ROOT / "core" / "web" / "routes" / "agent_overview.py"
 
 client = TestClient(create_app(), headers={CONTROL_TOKEN_HEADER: get_control_token()})
 
