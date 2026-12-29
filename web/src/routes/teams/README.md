@@ -2,6 +2,14 @@
 
 Agent-oriented map for Teams workbench development. Prefer editing a **module** over growing `TeamsRoute.tsx` when possible.
 
+## Task home
+
+Open `/teams` to start a document review, research request or handoff. Examples only fill local inputs. Working drafts stay separate by team and scenario while switching inside the task workspace. Leaving that workspace or reloading clears unsent inputs.
+
+- `generic/tasks/TeamTaskWorkspace.tsx` handles the task views, team picker, navigation and existing team settings. The full designer remains available via `teamWorkspace=flows`. Explicit conversation, research and legacy links retain their existing destinations.
+- `taskModel.ts` binds the existing templates to stable per-team flow IDs. The first launch or explicit assignment save stores the definition. Incompatible customized flows open in the full designer.
+- `useTaskWorkspace.ts` and the designer share definition and run queries. The server owns workflow revisions, execution, retries and approval. The detail page reads the latest matching native session and turn for each step, keeps past versions in the artifact dialog and downloads the current outputs as text.
+
 ## Cross-Agent handoff
 
 Choose the handoff template in the generic team workspace. Provide a goal, permitted operations, shareable references and acceptance criteria. The lead delegates, a separate member delivers, and the lead reviews. References do not grant access. Reopen the run from its history to inspect the native artifacts before confirming.

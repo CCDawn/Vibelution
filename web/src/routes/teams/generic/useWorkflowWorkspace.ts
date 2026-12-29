@@ -1,11 +1,11 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
-  commandTeamFlowRun, listTeamFlowRuns, saveTeamFlow, startTeamFlowRun, teamFlowKeys,
+  commandTeamFlowRun, saveTeamFlow, startTeamFlowRun, teamFlowKeys,
 } from "../../../api/genericTeamWorkflows";
 import type { TeamFlowCommand } from "../../../api/types/genericTeamWorkflow";
 import { useWorkflowDefinitions } from "./useWorkflowDefinitions";
-import { usePageVisibility } from "../../../app/pollingPolicy";
+import { useTeamFlowRuns } from "./useTeamFlowRuns";
 import { isEditableWorkflow, mergeSavedFlows, sameFlowContent, type Flow, type Run } from "./workflowModel";
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : "操作未完成，请重试。";
@@ -29,7 +29,6 @@ function sameSubmittedFlow(a: Flow, b: Flow) {
 /** Server queries own saved definitions/runs; drafts never overwrite polling results. */
 export function useWorkflowWorkspace(teamId: string) {
   const client = useQueryClient();
-  const visible = usePageVisibility();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [uncertainSaveVersion, setUncertainSaveVersion] = useState(0);
   const { flows, flowId, dirtyIds, runId, error } = drafts[teamId] ?? EMPTY_DRAFT;
@@ -48,11 +47,7 @@ export function useWorkflowWorkspace(teamId: string) {
     void client.invalidateQueries({ queryKey: teamFlowKeys.runs(teamId) }).catch(() => undefined);
   }
   const definitions = useWorkflowDefinitions(teamId);
-  const executions = useQuery({
-    queryKey: teamFlowKeys.runs(teamId),
-    queryFn: ({ signal }) => listTeamFlowRuns(teamId, signal),
-    refetchInterval: query => query.state.data?.runs.some(run => run.status === "running") ? visible ? 1500 : 10_000 : false,
-  });
+  const executions = useTeamFlowRuns(teamId);
   useEffect(() => {
     if (definitions.data?.teamId === teamId) {
       const editable = definitions.data.flows.filter(isEditableWorkflow);

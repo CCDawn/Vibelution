@@ -1,0 +1,10 @@
+export const muted = "text-[var(--fg-secondary)]";
+export const accent = "text-[var(--accent-cool)]";
+export const line = "border-[var(--vui-border-subtle)]";
+export const heading = "text-[25px] sm:text-[28px] font-semibold leading-tight tracking-tight";
+export const info = "text-[14px] leading-6 " + muted;
+export const box = "rounded-xl border bg-[var(--vui-surface-panel)] " + line;
+export const control = "!h-10 !min-h-10 max-sm:!min-h-11 !text-[14px] !rounded-lg";
+export const primary = control + " !px-5 !font-medium";
+export const focusText = "!h-auto !min-h-20 !text-[15px] max-sm:!text-base !leading-7 !rounded-lg !px-3.5 !py-3";
+export const columns = "grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_230px] xl:grid-cols-[minmax(0,1fr)_252px] xl:gap-8";

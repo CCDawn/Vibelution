@@ -23,7 +23,7 @@ import { TeamResearchProgress } from "./TeamResearchProgress";
 import { kaggleTeamId } from "../../api/kaggle";
 import { KaggleWorkspace } from "../kaggle/KaggleWorkspace";
 import { TeamResearchLedger } from "./TeamResearchLedger";
-import { workflowTeamParams } from "./generic/workspaceRouteModel";
+import { taskTeamParams, workflowTeamParams } from "./generic/workspaceRouteModel";
 import { formatTime } from "./source-collection/presentationModel";
 import { teamChatRoomRoute } from "./researchStageAgentPresentation";
 import { teamWorkspaceRoute } from "./researchWorkspaceModel";
@@ -241,6 +241,10 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
     ? Boolean(selectedMemberSessionId && !searchParams.get("room") && searchParams.get("session") === selectedMemberSessionId && selectedMember?.agentStatus !== "stale")
     : Boolean(linkedChatRoomId && !searchParams.get("session") && searchParams.get("room") === linkedChatRoomId);
   function openHomeView(nextView: string) {
+    if (nextView === "quick") {
+      setSearchParams(taskTeamParams(teamId));
+      return;
+    }
     if (nextView === "flows") {
       setSearchParams(workflowTeamParams(searchParams, teamId));
       return;
@@ -260,7 +264,7 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
   }
   useEffect(() => {
     if (!props.workspace || !teamId || memberConversation || !linkedChatRoomId
-      || searchParams.get("teamWorkspace") === "flows"
+      || searchParams.get("teamWorkspace") === "flows" || searchParams.get("teamWorkspace") === "tasks"
       || (searchParams.get("teamId") && searchParams.get("teamId") !== teamId)
       || (ownedSelection && searchParams.get("room") === linkedChatRoomId && !searchParams.get("session"))) return;
     const next = new URLSearchParams(searchParams);
@@ -499,6 +503,7 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
         { id: "research", label: <><FlaskConical size={15} aria-hidden="true" />{isKaggle ? "Kaggle" : lang === "zh" ? "科研" : "Research"}</>, content: <div className={styles.viewScroll}>{isKaggle
           ? homeView === "research" && <KaggleWorkspace zh={lang === "zh"} />
           : <TeamResearchLedger key={teamId} teamId={teamId} lang={lang} active={homeView === "research"} />}</div> },
+        { id: "quick", label: <>{lang === "zh" ? "发起协作" : "Start task"}<ArrowUpRight size={13} aria-hidden="true" /></>, content: null },
         { id: "flows", label: <>{lang === "zh" ? "流程" : "Workflows"}<ArrowUpRight size={13} aria-hidden="true" /></>, content: null },
         { id: "records", label: lang === "zh" ? "记录" : "Records", content: <div className={styles.viewScroll}>{props.workspace?.records}</div> },
         { id: "canvas", label: <><GitBranch size={15} aria-hidden="true" />{lang === "zh" ? "画布" : "Canvas"}</>, content: <div className={styles.canvasDisplay}>{props.workspace?.canvas}
