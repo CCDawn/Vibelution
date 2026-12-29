@@ -285,3 +285,54 @@ def test_stale_or_unconfirmed_workflow_command_never_posts(remote, store):
     with pytest.raises(ValueError, match="revision_mismatch"):
         operate(args, store, api)
     assert not any(m == "POST" for m, _ in calls)
+
+
+def test_pinned_session_on_two_pages_uses_newest_status(remote, store, monkeypatch):
+    api, _, _ = remote
+    pages = iter(
+        [
+            {
+                "items": [
+                    {"id": "s", "status": "needs_continue", "updatedAt": "2026-12-20"}
+                ],
+                "nextCursor": "page2",
+            },
+            {"items": [{"id": "s", "status": "ready", "updatedAt": "2026-12-18"}]},
+        ]
+    )
+    original = api.get
+
+    def get(path, **params):
+        if path == "sessions/query":
+            return next(pages)
+        return original(path, **params)
+
+    monkeypatch.setattr(api, "get", get)
+    assert store.patrol(api)["sessions"] == 1
+    assert store.get("watch", "session/s")["issue"] == "needs_continue"
+
+
+def test_legacy_approval_sweep_keeps_active_and_pending_sessions(
+    remote, store, monkeypatch
+):
+    api, routes, calls = remote
+    tick = [100]
+    monkeypatch.setattr("scripts.assistant_ops.ledger.now", lambda: tick[0])
+    item = routes["sessions/query"]["items"][0]
+    item["updatedAt"] = "2026-12-20"
+    path = "sessions/s/tool-approvals"
+    store.patrol(api)
+    calls.clear()
+    assert "hourly" in store.patrol(api)["coverage"]
+    assert ("GET", path) not in calls
+    tick[0] += 3600
+    routes[path] = [{"sessionId": "s", "requestId": "one", "status": "pending"}]
+    assert store.patrol(api)["approvals"] == 1
+    assert store.patrol(api)["approvals"] == 1
+    routes[path] = []
+    assert store.patrol(api)["approvals"] == 0
+    assert not store.get("watch", "approval/s/one")["issue"]
+    calls.clear()
+    item["status"] = "running"
+    store.patrol(api)
+    assert ("GET", path) in calls

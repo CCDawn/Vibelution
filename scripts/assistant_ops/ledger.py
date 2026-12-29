@@ -204,6 +204,37 @@ class Ledger:
         self.signal(task)
         return task
 
+    def scan_approvals(self, api, sessions):
+        # Legacy versions require one request per session. Recheck active,
+        # changed and previously pending sessions every time, plus hourly sweeps.
+        last = self.get("meta", "approval_scan") or {}
+        full = not last or now() - last["full"] >= 3600
+        stamps = {s["id"]: s.get("updatedAt") for s in sessions}
+        pending = set(last.get("pending", []))
+        candidates = [
+            s
+            for s in sessions
+            if full
+            or s["status"] != "ready"
+            or s["id"] in pending
+            or not stamps[s["id"]]
+            or last["stamps"].get(s["id"]) != stamps[s["id"]]
+        ]
+        result = api.approvals(self.tracked(), candidates)
+        if "fallback" in result["coverage"]:
+            if not full:
+                result["coverage"] = "active+changed+pending+tracked (hourly full scan)"
+            self.put(
+                "meta",
+                "approval_scan",
+                {
+                    "full": now() if full else last["full"],
+                    "stamps": stamps,
+                    "pending": [a["sessionId"] for a in result["items"]],
+                },
+            )
+        return result
+
     def patrol(self, api):
         errors = []
         for task in self.rows("task"):
@@ -224,15 +255,18 @@ class Ledger:
                 errors.append(task["key"] + "/" + type(exc).__name__)
                 self.mark("task/" + task["key"], "read_failed")
         sessions = api.sessions()
-        approvals = api.approvals(self.tracked(), sessions)
+        approvals = self.scan_approvals(api, sessions)
         observed = {
             "approval/" + a["sessionId"] + "/" + a["requestId"]: "pending"
             for a in approvals["items"]
         }
         managed = self.tracked()
         for session in sessions:
-            if session["id"] not in managed and session["status"] == "failed":
-                observed["session/" + session["id"]] = "failed"
+            if session["id"] not in managed and session["status"] in (
+                "failed",
+                "needs_continue",
+            ):
+                observed["session/" + session["id"]] = session["status"]
         runtime = api.get("runtime-tasks", limit=200)
         for task in runtime["ended"]["items"]:
             if task["status"] in ("failed", "error", "timed_out"):

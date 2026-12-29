@@ -101,18 +101,21 @@ class Platform:
         ]
 
     def sessions(self):
-        rows, cursor = [], ""
+        rows, cursor = {}, ""
         for _ in range(100):
             page = self.get(
                 "sessions/query", limit=100, **({"cursor": cursor} if cursor else {})
             )
-            rows.extend(
-                pick(s, "id agentId status currentPhase updatedAt")
-                for s in page["items"]
-            )
+            # The workbench repeats pinned/direct sessions on later pages.
+            for item in page["items"]:
+                sid = ident(item["id"])
+                if sid not in rows or (item.get("updatedAt") or "") > (
+                    rows[sid].get("updatedAt") or ""
+                ):
+                    rows[sid] = pick(item, "id agentId status currentPhase updatedAt")
             cursor = page.get("nextCursor")
             if not cursor:
-                return rows
+                return list(rows.values())
         raise ValueError("session_scan_incomplete")
 
     def pending(self, sid):
