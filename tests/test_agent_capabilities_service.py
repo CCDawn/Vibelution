@@ -11,7 +11,7 @@ from core.authorization import (
     evaluate_tool_policy,
     normalize_legacy_tool_policy,
 )
-from core.web.routes import agents as agent_routes
+from core.web.routes import agent_overview, agents as agent_routes
 from core.web.services import agent_capabilities_service as service, tool_catalog
 
 
@@ -329,6 +329,7 @@ def test_capability_routes_map_payloads_and_errors(monkeypatch):
     monkeypatch.setattr(service, "get_agent_capability_snapshot", fake_snapshot)
     monkeypatch.setattr(service, "probe_agent_capabilities", fake_probe)
     app = FastAPI()
+    app.include_router(agent_overview.router, prefix="/api")
     app.include_router(agent_routes.router, prefix="/api")
     client = TestClient(app)
 

@@ -74,6 +74,13 @@ _STARTUP_ROUTE_OPERATIONS = (
     # Same startup router and read-only watcher as the snapshot.
     (frozenset({"GET"}), "/api/platform-version/stream"),
     (frozenset({"GET"}), "/api/personal-assistant/human-attention"),
+    # The management landing page reads these together. Keep configuration,
+    # probes and writes behind full feature readiness.
+    (frozenset({"GET"}), "/api/agents"),
+    (frozenset({"GET"}), "/api/agents/{agent_id}/capabilities"),
+    (frozenset({"GET"}), "/api/agents/{agent_id}/runs"),
+    (frozenset({"GET"}), "/api/agents/{agent_id}/runtime-evidence"),
+    (frozenset({"GET"}), "/api/agents/{agent_id}/messages"),
     (frozenset({"GET"}), "/api/teams"),
     (frozenset({"GET"}), "/api/conversations"),
     (frozenset({"GET"}), "/api/skills"),

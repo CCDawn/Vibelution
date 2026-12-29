@@ -19,10 +19,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.web import lifecycle
-from core.web.routes import agents as agents_route
-from core.web.services import agent_directory_service
+from core.web.routes import agent_overview
+from core.web.services import agent_directory_service, agent_mode_binding_service, runtime_scene_service
 from core.web.services.session import directory_runtime
-from core.web.services import runtime_scene_service
 from tests.test_agent_config_workspace_service import _use_tmp_project_root
 
 
@@ -234,10 +233,10 @@ def test_get_agents_does_not_inspect_config_or_create_agents(tmp_path, monkeypat
         create_calls.append(str(kwargs.get("display_name") or ""))
         return real_create_agent_instance(*args, **kwargs)
 
-    monkeypatch.setattr(agents_route, "get_mode_bindings_payload", tracked_mode_binding_inspection)
+    monkeypatch.setattr(agent_mode_binding_service, "get_mode_bindings_payload", tracked_mode_binding_inspection)
     monkeypatch.setattr(agent_directory_service, "create_agent_instance", tracked_create_agent_instance)
     app = FastAPI()
-    app.include_router(agents_route.router, prefix="/api")
+    app.include_router(agent_overview.router, prefix="/api")
     client = TestClient(app)
 
     response = client.get("/api/agents")
