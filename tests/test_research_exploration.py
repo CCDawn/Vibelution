@@ -272,3 +272,27 @@ def test_every_three_operator_proposal_has_one_canonical_form(role):
         }
         with pytest.raises(ValueError):
             santa_protocol.parse(role, json.dumps(duplicate))
+
+
+def test_small_gains_do_not_starve_the_untried_family():
+    def row(name, gain):
+        return {"plan": {"strategy": name}, "gain": gain, "unique": gain}
+
+    def preferred(log):
+        return [
+            prompt.split("。")[0] for prompt in santa_trials.directions(log).values()
+        ]
+
+    assert preferred([]) == ["优先 splice", "优先 scale"]
+    for a, b in ((743, 2), (6, 0)):
+        log = [row("splice", a), row("scale", b)]
+        assert preferred(log) == preferred(log[::-1]) == ["优先 radix", "优先 splice"]
+    assert preferred([row("scale", 9), row("splice", 4)]) == [
+        "优先 radix",
+        "优先 scale",
+    ]
+    assert preferred([row("radix", 500), row("splice", 1)]) == [
+        "优先 scale",
+        "优先 radix",
+    ]
+    assert santa_trials.synthesizing([row("splice", 0), row("scale", 0)])

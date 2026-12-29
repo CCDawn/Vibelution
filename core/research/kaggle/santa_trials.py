@@ -79,7 +79,7 @@ def synthesizing(history):
 
 def directions(history):
     """Blind briefs share measurements but no other author's live proposal."""
-    from core.research.autonomy import experience
+    from core.research.autonomy import experience, quality
 
     if synthesizing(history):
         return {
@@ -89,15 +89,21 @@ def directions(history):
     methods = ["splice", "scale", "radix"]
     if history and history[-1]["plan"].get("strategy") == "synthesize":
         methods = ["radix", "splice", "scale"]
-    elif history and history[-1]["plan"].get("strategy") == "scale":
-        methods = ["scale", "splice", "radix"]
+    elif history:
+        # A small positive gain must not permanently starve the third family.
+        recent = history[-2:]
+        measured = [
+            {"candidate": row["plan"].get("strategy", "radix")} for row in recent
+        ]
+        gains = {
+            item["candidate"]: row.get("unique", row["gain"])
+            for item, row in zip(measured, recent, strict=True)
+        }
+        methods.sort(key=lambda name: -gains.get(name, 0))
+        methods = quality.prefer_unseen(methods, measured, str)
     return {
         role: f"优先 {experience.alternatives(methods, i)[0]}。"
-        + (
-            "检验局部替换或共享因子是否节省指令。"
-            if i == 0
-            else "寻找另一机制能独有改进的题。"
-        )
+        + "寻找该方法能独有改进的题，注意未覆盖的长程序。"
         + "历史 gain 为相对此前对照节省的步数，unique 为独有节省。避开历史等价方案及其基数子集或超集。"
         for i, role in enumerate(("method", "engineer"))
     }
