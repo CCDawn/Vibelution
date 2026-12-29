@@ -26,14 +26,14 @@ _FIELDS = {
     "engineer": ("direction",),
     "critic": ("plans",),
     "reviewer": ("plans",),
-    "lead": ("plans", "results", "critique", "facts", "disputed"),
+    "lead": ("plans", "results", "critique", "facts", "disputed", "nextDirections"),
 }
 _INSTRUCTIONS = {
     "method": "独立选择基数与目标顺序，提出一个可用指令数检验的假设。",
     "engineer": "独立选择配方，关注跨目标复用和顺序对总指令数的影响。",
-    "critic": "比较 A、B，challenge 指出更可能失败的一份，并说明可检验的反例。",
+    "critic": "比较 A、B，challenge 指出更可能失败的一份并给出可检验的反例。splice 和 relink 的 radices 是候选支点，不能假设一定使用。",
     "reviewer": "在复算之前独立决定准入。合法且互补的方案可以并行实测，不能因还没有分数而否决。verdict 填 A、B、both 或 none，简述依据。",
-    "lead": "根据实测独有收益、剩余轮数与质疑判断是否还有新方向，能进一步缩短时继续，停滞且缺乏新证据时停止。choice 填 continue 或 stop。",
+    "lead": "质疑是未验证的猜测，tested 只表示该方案已复算。仅据实测收益和剩余预算决策。nextDirections 是可选的后续方向，有新检验价值时继续，缺乏依据时停止。choice 填 continue 或 stop。",
 }
 _RULES = (
     "Santa 2026 离线计算器。48 个寄存器，使用 +、-、*、精确整除；每次结果必须为"

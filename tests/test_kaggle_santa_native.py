@@ -363,3 +363,20 @@ def test_member_model_change_only_applies_to_new_santa_runs(flash_env, monkeypat
     decision, receipt, reason = _ask(after, run_id="new-run")
     assert (decision, reason) == (_RECIPE, "")
     assert receipt["modelId"] == mid and len(scheduled) == 1
+
+
+def test_lead_sees_next_options_but_not_an_unverified_counterexample():
+    from core.research.autonomy import quality
+
+    facts = quality.facts(["A"], [10], [10])
+    context = {
+        "facts": facts,
+        "critique": quality.challenge_status("B", facts),
+        "nextDirections": {"engineer": "链式", "method": "分支型"},
+    }
+    prompt = santa_protocol.prompt("lead", context)
+    data = json.loads(prompt.splitlines()[-1])
+    assert data["critique"] == {"challenge": "B", "tested": False}
+    assert data["nextDirections"] == context["nextDirections"]
+    assert "未验证" in prompt
+    assert "nextDirections" not in santa_protocol.prompt("critic", context)

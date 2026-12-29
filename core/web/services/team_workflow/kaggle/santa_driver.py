@@ -104,13 +104,16 @@ def _ask(run, contexts):
     return answers
 
 
-def _propose(run, common):
-    history = common["history"]
-    directions = santa_trials.directions(
+def _directions(history, profile):
+    return santa_trials.directions(
         history,
-        long_programs=common["profile"].get("worstSteps", 0) > 128,
-        public="publicSteps" in common["profile"],
+        long_programs=profile.get("worstSteps", 0) > 128,
+        public="publicSteps" in profile,
     )
+
+
+def _propose(run, common):
+    directions = _directions(common["history"], common["profile"])
     contexts = {
         role: {**common, "direction": direction}
         for role, direction in directions.items()
@@ -279,8 +282,16 @@ def execute(run, puzzles, initial):
             run, puzzles, current, plans, review["reviewer"]["verdict"]
         )
         view.phase = "decide"
-        decision = {**common, "plans": plans, "results": stats, "facts": facts}
-        lead = _ask(run, {"lead": {**decision, "critique": review}})["lead"]
+        decision = {
+            **common,
+            "plans": run.record["history"][-1]["plans"],
+            "results": stats,
+            "facts": facts,
+        }
+        if n < view.roundLimit and view.callLimit - view.calls >= 6:
+            decision["nextDirections"] = _directions(santa_recall.brief(run), profile)
+        critique = quality.challenge_status(review["critic"]["challenge"], facts)
+        lead = _ask(run, {"lead": {**decision, "critique": critique}})["lead"]
         if not quality.grounded(lead, facts):
             checked = _ask(run, {"reviewer": {**decision, "disputed": lead}})[
                 "reviewer"

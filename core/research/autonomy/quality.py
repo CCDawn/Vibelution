@@ -57,6 +57,11 @@ def grounded(reply, expected):
     )
 
 
+def challenge_status(challenge, measurements):
+    """Keep the pre-trial target, never promote speculative prose into evidence."""
+    return {"challenge": challenge, "tested": challenge in measurements["tested"]}
+
+
 def prefer_unseen(available, history, family):
     """Order only authorized candidates, preferring a mechanism absent from both misses."""
     tried = {family(row["candidate"]) for row in history[-2:]}

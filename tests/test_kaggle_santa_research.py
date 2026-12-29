@@ -112,7 +112,10 @@ def test_parallel_blind_review_and_replay(project, monkeypatch):
     assert len(seen) == view["calls"] == 5
     assert all("plans" not in c for _, c in seen[:2])
     assert all("critique" not in c for _, c in seen[:4])
-    assert "critique" in seen[-1][1]
+    decision = seen[-1][1]
+    assert decision["critique"] == {"challenge": "A", "tested": True}
+    assert set(decision["nextDirections"]) == {"method", "engineer"}
+    assert "note" not in decision["plans"]["A"]
     assert view["rounds"][0]["improved"] > 0 and view["rounds"][0]["overlap"] > 0
     assert view["best"] < view["baseline"]
     folder = captured[0].folder
