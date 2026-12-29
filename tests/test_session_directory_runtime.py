@@ -324,3 +324,29 @@ def test_startup_stage_events_pair_and_exclude_paths_or_session_data(monkeypatch
         assert "sessionId" not in repr(events)
     finally:
         directory_runtime.shutdown_session_directory_runtime()
+
+
+def test_worker_attach_opens_existing_directory_without_startup_side_effects(monkeypatch, tmp_path):
+    from core.chat.conversation_store import ConversationStore
+
+    directory_runtime.shutdown_session_directory_runtime()
+    db = tmp_path / "sessions.sqlite3"
+    monkeypatch.setattr(directory_runtime, "conversation_store_path", lambda root: db)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("worker must not run web startup recovery")
+    for name in ("_import_agent_snapshots", "_migrate_legacy_chat_state_once",
+                 "_restore_missing_personal_direct_sessions"):
+        monkeypatch.setattr(directory_runtime, name, forbidden)
+    try:
+        missing = directory_runtime.initialize_session_directory_runtime(project_root=tmp_path, attach_only=True)
+        assert missing.status != "ready" and not db.exists()
+        owner = ConversationStore(db)
+        owner.open()
+        try:
+            status = directory_runtime.initialize_session_directory_runtime(project_root=tmp_path, attach_only=True)
+            assert status.status == "ready" and status.imported_agent_count == 0
+            assert directory_runtime.is_directory_store_open()
+        finally:
+            owner.close()
+    finally:
+        directory_runtime.shutdown_session_directory_runtime()

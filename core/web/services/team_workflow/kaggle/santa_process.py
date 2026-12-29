@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
 
@@ -70,6 +72,26 @@ def _accept(scope: santa_data.Scope, run_id: str) -> research.Run:
         return run
 
 
+@contextmanager
+def session_runtime():
+    """Use the official directory without running the web startup recovery sweep."""
+    from core.web.services import session_service as sessions
+    from core.web.services.session import directory_runtime
+
+    if directory_runtime.is_directory_store_open() or not sessions.begin_session_service_lifecycle()["opened"]:
+        raise RuntimeError("session_worker_not_clean")
+    try:
+        status = directory_runtime.initialize_session_directory_runtime(
+            project_root=Path(sessions.PROJECT_ROOT), attach_only=True,
+        )
+        if status.status != "ready":
+            raise RuntimeError("session_directory_unavailable")
+        yield
+    finally:
+        sessions.shutdown_session_service(deadline=time.monotonic() + 5)
+        directory_runtime.shutdown_session_directory_runtime(timeout=5)
+
+
 def execute(scope: santa_data.Scope, run_id: str) -> None:
     run = _accept(scope, run_id)
     try:
@@ -100,6 +122,7 @@ if __name__ == "__main__":
     if not operator_has_privileged_role(actor.roles):
         raise PermissionError("command_forbidden")
     with server_operator_scope(actor.operator_id, roles=actor.roles):
-        execute(santa_data.Scope(
-            teamId=research.workspace.TEAM, researchProjectId="kaggle-santa-2026", campaignId=sys.argv[1],
-        ), sys.argv[2])
+        with session_runtime():
+            execute(santa_data.Scope(
+                teamId=research.workspace.TEAM, researchProjectId="kaggle-santa-2026", campaignId=sys.argv[1],
+            ), sys.argv[2])

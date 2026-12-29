@@ -329,12 +329,16 @@ def initialize_session_directory_runtime(
     *,
     project_root: Path,
     migrate_legacy_chat_state: bool = True,
+    attach_only: bool = False,
     generation: int | None = None,
 ) -> SessionDirectoryRuntimeStatus:
     """Open the production directory store for one project root.
 
     Tests must pass an isolated ``project_root``. This function does not fall
     back to the operator Documents tree when the caller omits a root.
+
+    In an independent research process, attach_only requires the existing
+    directory and skips agent import, legacy migration and direct-session restore.
 
     Bootstrap order matters: the store is published as soon as ``open``
     succeeds, and the agent import / legacy migration / direct-session restore
@@ -391,6 +395,8 @@ def initialize_session_directory_runtime(
             generation,
             lambda: conversation_store_path(root),
         )
+        if attach_only and not store_path.is_file():
+            raise FileNotFoundError("Existing session directory required")
         store = _run_startup_stage(
             "store_construction",
             generation,
@@ -434,14 +440,15 @@ def initialize_session_directory_runtime(
             "agent_import",
             generation,
             lambda: _import_agent_snapshots(store, root),
-        )
+            skipped=attach_only,
+        ) or 0
     except Exception as exc:  # noqa: BLE001 - degrade, never fail the read path
         degraded_reasons.append(f"agent_import:{type(exc).__name__}")
         logger.warning(
             "Session directory agent import degraded (%s).",
             type(exc).__name__,
         )
-    if migrate_legacy_chat_state:
+    if migrate_legacy_chat_state and not attach_only:
         try:
             if not _generation_is_current(generation):
                 _discard_published_store(store, timeout=5)
@@ -476,6 +483,7 @@ def initialize_session_directory_runtime(
             "direct_session_restore",
             generation,
             lambda: _restore_missing_personal_direct_sessions(root),
+            skipped=attach_only,
         )
     except Exception as exc:  # noqa: BLE001 - degrade, never fail the read path
         degraded_reasons.append(f"direct_restore:{type(exc).__name__}")
