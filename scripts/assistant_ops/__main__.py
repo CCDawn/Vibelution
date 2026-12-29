@@ -38,6 +38,7 @@ def arguments():
     for spec in (
         "init port root",
         "flows team",
+        "team-config team",
         "assign key agent",
         "team-run key team flow revision",
         "stop key turn",
@@ -114,6 +115,8 @@ def operate(a, store, api):
         return store.put(
             "audit", digest(receipt), dict(receipt, at=now(), action=a.decision)
         )
+    if cmd == "team-config":
+        return api.team_config(a.team)
     if cmd == "flows":
         flows = api.get(f"teams/{ident(a.team)}/workflows")["flows"]
         return [
