@@ -196,7 +196,7 @@ def _candidate(
     return json.dumps(program.instructions, separators=(",", ":"))
 
 
-def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
+def solve(puzzles: bytes, sample: bytes, plan: dict, *, bank=None) -> bytes:
     """Produce one fully replayable arm. Joint trials also expose legal ties."""
     from . import (
         santa_joint,
@@ -248,7 +248,16 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
         )
     }
     # Deterministic work across the full set, independent of machine load.
-    long_count = sum(santa_joint.eligible(n) for _, n in baseline.values())
+    if bank is not None:
+        santa_joint.validate_bank(parsed, bank)
+        if strategy not in santa_joint.FAMILIES:
+            raise ValueError("多解实验仅支持长程序重构")
+    selected = {
+        k
+        for k, (_, n) in baseline.items()
+        if santa_joint.eligible(n) and (bank is None or k in bank)
+    }
+    long_count = len(selected)
     trials = min(1200, 400_000 // max(1, long_count))
     output = io.StringIO(newline="")
     writer = csv.writer(output)
@@ -259,8 +268,9 @@ def solve(puzzles: bytes, sample: bytes, plan: dict) -> bytes:
         if strategy in santa_joint.FAMILIES:
             # Expose equal-length alternatives to the paired trial. The merge
             # always keeps the incumbent on ties. Never publish an invalid row.
-            if santa_joint.eligible(length):
-                alt = santa_joint.candidate(puzzle, cell, plan, trials=trials)
+            if puzzle_id in selected:
+                extra = {"values": bank[puzzle_id]} if bank is not None else {}
+                alt = santa_joint.candidate(puzzle, cell, plan, trials=trials, **extra)
                 if alt and santa._replay(puzzle_id, puzzle, alt) <= length:
                     cell = alt
             writer.writerow((puzzle_id, cell))

@@ -41,6 +41,21 @@ def eligible(length):
     return 128 < length <= 320
 
 
+def validate_bank(puzzles, rows):
+    if not isinstance(rows, dict) or not rows or not rows.keys() <= puzzles.keys():
+        raise ValueError("未知的联合重构题目")
+    for key, values in rows.items():
+        if (
+            not isinstance(values, list)
+            or len(values) > 256
+            or any(
+                type(v) is not int or not 1 <= v <= puzzles[key].limit for v in values
+            )
+            or values != sorted(set(values))
+        ):
+            raise ValueError("联合重构值超出范围")
+
+
 def coverage(before, after):
     """Both arms have already passed full replay. Never count a fallback as a rewrite."""
 
@@ -100,6 +115,8 @@ def _native():
             ct.c_int,
             ct.c_int,
             ptr,
+            ct.c_int,
+            ptr,
         ]
         rebuild.restype = ct.c_int
         return rebuild
@@ -113,8 +130,10 @@ def _allocate(puzzle, graph, goals):
     return None
 
 
-def candidate(puzzle, cell, plan, *, trials=128):
+def candidate(puzzle, cell, plan, *, trials=128, values=()):
     """Input has passed replay. Shared values are interned before constructing edges."""
+    if values:
+        validate_bank({0: puzzle}, {0: values})
     starts = list(dict.fromkeys(puzzle.starting))
     descending = plan["order"] == "desc"
     goals = sorted(puzzle.targets, reverse=descending)
@@ -141,6 +160,8 @@ def candidate(puzzle, cell, plan, *, trials=128):
         len(widths),
         flags,
         trials,
+        (ct.c_int64 * len(values))(*values),
+        len(values),
         result,
     )
     if not 0 <= count <= len(live):

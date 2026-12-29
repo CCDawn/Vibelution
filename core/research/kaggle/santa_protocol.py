@@ -147,10 +147,19 @@ def prompt(role: str, context: dict) -> str:
         shape = f"仅填写 {field} 和 note。{field} 只能填 {options}，不得附加任何解释。"
     if isinstance(profile, dict) and profile.get("jointSearch"):
         instruction += (
-            "本轮仅测试129至320步的程序。joint 在原有值中重连全图，bridge 还探索新中间值。"
-            "强制禁用一至两个非目标节点，修复所有下游依赖。radices 控制第二个计算节点的选取窗口，可超过目标数。order 只影响目标遍历顺序。"
-            "目标出现一次即可，无需长期占用寄存器。bridge 也优先尝试这些值。validRewrites 包含同长度合法改写，仅 shorter 算得分改善。"
+            "本轮仅测试129至320步的程序。禁用非目标计算节点后必须修复所有下游依赖。"
+            "目标出现一次即可，无需长期占用寄存器。bridge 还探索新中间值并优先尝试 radices 中的常数。"
+            "order 只影响目标遍历顺序。validRewrites 包含同长度合法改写，仅 shorter 算得分改善。"
         )
+        if profile.get("donorSources"):
+            instruction += (
+                "仅在指定的 jointRows 道题中重构。donorRows 道题有额外公开解中间值，"
+                "joint 使用这些值与原值的并集，bridge 还能生成新值。必须从输入重新计算每个值。"
+                "这些题先筛选可移除节点，再连续禁用多个节点，radices 控制累计尝试窗口。"
+                "同长可能复现公开程序，不能推断创新。无新假设或没有 nextDirections 时负责人应停止。"
+            )
+        else:
+            instruction += "joint 在原有值中重连全图。禁用一至两个节点，radices 控制第二个节点的选取窗口，可超过目标数。"
         if role == "lead":
             measured = (facts.get("results") or {}).get("rebuild", {})
             total = sum(row["validRewrites"] for row in measured.values())

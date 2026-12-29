@@ -94,7 +94,7 @@ struct Search {
         }
     }
 
-    void optimize(const std::vector<Edge>& seed, int trials) {
+    void optimize(const std::vector<Edge>& seed, int trials, bool mix) {
         int n=nodes.size();
         std::vector<Edge> current=seed, ordered, selected(n), preferred(n), original(n);
         for (auto e:seed) original[e.result]=e;
@@ -105,6 +105,12 @@ struct Search {
         if (removable.empty()) return;  // one instruction per required result
         std::shuffle(removable.begin(),removable.end(),rng);
         int diversity=0;
+        // Single exclusions identify the dispensable seed nodes in this pool.
+        // Feasible cuts can be accumulated even when their first repair costs
+        // more. Only save fully reconnected, non-regressing programs.
+        std::vector<int> viable;
+        std::vector<bool> blocked(n);
+        int remaining=0;
         std::vector<int> cost(n), price(n), active(n), uses(n), done(n), keep(n);
         // Rebuild every affected output, including other consumers of the
         // same value. Equal-size walks can unlock a cheaper joint replacement.
@@ -127,7 +133,18 @@ struct Search {
             // Sweep every eligible original value once. Then cut two
             // related results or two distant results in the evolving path.
             int first=removable[step%removable.size()], second=-1;
-            if (step>=int(removable.size()) && !current.empty()) {
+            bool sweep = step<int(removable.size());
+            if (mix && !sweep) {
+                if (viable.empty()) break; // Every seed value is mandatory.
+                if (!remaining) {
+                    std::fill(blocked.begin(),blocked.end(),false);
+                    remaining=width;
+                    std::shuffle(viable.begin(),viable.end(),rng);
+                }
+                --remaining;
+                first=viable[step%viable.size()];
+                if (blocked[first]) continue;
+            } else if (!sweep && !current.empty()) {
                 int at=rng()%current.size();
                 auto pick=[&](int pos) {
                     int k=current[pos%current.size()].result;
@@ -160,7 +177,7 @@ struct Search {
                 if (!nodes[x].input) ordered.push_back(selected[x]);
                 for (auto e:nodes[x].uses) {
                     int k=e.result;
-                    if (k==first || k==second || done[k] || !done[e.x] || !done[e.y]) continue;
+                    if (k==first || k==second || (mix && blocked[k]) || done[k] || !done[e.x] || !done[e.y]) continue;
                     int other=e.x==x ? e.y : e.x;
                     int extra=(e.x==e.y || (share && uses[other]>1)) ? 0 : cost[other]/4;
                     int candidate=c+price[k]+extra;
@@ -181,6 +198,10 @@ struct Search {
             // Hard exclusions can make a target unreachable. A partial
             // program must never become a seed, let alone a reported result.
             if (std::any_of(goals.begin(),goals.end(),[&](int g){return !done[g];})) continue;
+            if (mix) {
+                if (sweep) viable.push_back(first);
+                else blocked[first]=true;
+            }
             std::fill(keep.begin(),keep.end(),0);
             for (int g:goals) keep[g]=1;
             for (auto it=ordered.rbegin(); it!=ordered.rend(); ++it)
@@ -210,8 +231,8 @@ struct Search {
 // The input is a replayed, topologically ordered table: value, goal, lhs, rhs, op.
 // All storage is local to this call. No pointers are retained.
 extern "C" int rebuild(const Value *rows,int size,int inputs,Value cap,const int *widths,
-                       int count,int flags,int trials,Value *result) {
-    if (inputs<1 || inputs>=size || size>368 || count<1 || count>6 || cap<1 ||
+                       int count,int flags,int trials,const Value *pool,int extra,Value *result) {
+    if (extra<0 || extra>256 || (extra && !pool) || inputs<1 || inputs>=size || size>368 || count<1 || count>6 || cap<1 ||
         cap>1000000000000000000LL || trials<1 || trials>4096) return -1;
     try {
         Search s{};
@@ -233,10 +254,14 @@ extern "C" int rebuild(const Value *rows,int size,int inputs,Value cap,const int
             s.widths.push_back(widths[i]);
             random=31*random+widths[i];
         }
+        for (int i=0; i<extra; ++i) {
+            if (pool[i]<1 || pool[i]>cap) return -1;
+            s.add(pool[i],false,false);
+        }
         s.rng.seed(random+flags);
         if (flags&2) s.expand();
         s.connect();
-        s.optimize(seed,trials);
+        s.optimize(seed,trials,extra>0);
         int written=0;
         for (auto e:s.best) {
             result[written++]=s.nodes[e.result].value;

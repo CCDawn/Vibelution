@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -11,7 +12,9 @@ from pathlib import Path
 from scripts.windowless_subprocess import no_window_subprocess_kwargs
 
 
-def run(folder: Path, checkpoint: str, plan: dict, stopped) -> tuple[bytes, list[int]]:
+def run(
+    folder: Path, checkpoint: str, plan: dict, stopped, *, value_digest=None
+) -> tuple[bytes, list[int]]:
     if stopped():
         raise InterruptedError
     start = time.monotonic_ns()
@@ -24,6 +27,7 @@ def run(folder: Path, checkpoint: str, plan: dict, stopped) -> tuple[bytes, list
             str(folder),
             checkpoint,
             json.dumps(plan, separators=(",", ":")),
+            value_digest or "",
         ],
         cwd=Path(__file__).resolve().parents[3],
         env={"PYTHONUTF8": "1"},
@@ -52,6 +56,18 @@ def run(folder: Path, checkpoint: str, plan: dict, stopped) -> tuple[bytes, list
     return data, [start, time.monotonic_ns()]
 
 
+def _bank(root, expected):
+    if not expected:
+        return None
+    path = root / "values.json"
+    if path.is_symlink() or path.stat().st_size > 4 << 20:
+        raise ValueError("无效的多解文件")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("多解文件摘要不一致")
+    return json.loads(raw)["rows"]
+
+
 if __name__ == "__main__":
     import resource
 
@@ -65,5 +81,6 @@ if __name__ == "__main__":
             (root / "puzzles.csv").read_bytes(),
             (root / sys.argv[2]).read_bytes(),
             json.loads(sys.argv[3]),
+            bank=_bank(root, sys.argv[4]),
         )
     )

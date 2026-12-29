@@ -133,3 +133,99 @@ def test_removing_a_live_value_requires_a_complete_repair():
     cell = json.dumps(code)
     assert santa._replay("prior", puzzle, cell) == old
     assert santa_joint.candidate(puzzle, cell, plan, trials=1) is None
+
+
+@pytest.mark.skipif(
+    not santa_joint.available(), reason="requires bundled worker compiler"
+)
+def test_rebuild_from_unpriced_donor_needs_a_real_derivation():
+    puzzle = santa._Puzzle([1, 5], frozenset({14}), 100)
+    plan = {"strategy": "joint", "radices": [3, 5], "order": "desc", "reuse": True}
+    cell = json.dumps([["+", 1, 0, 2], ["+", 2, 2, 3], ["+", 3, 0, 4], ["+", 4, 0, 4]])
+    assert santa._replay("prior", puzzle, cell) == 4
+    plain = santa_joint.candidate(puzzle, cell, plan)
+    assert plain is None or santa._replay("plain", puzzle, plain) >= 4
+    alt = santa_joint.candidate(puzzle, cell, plan, values=[7])
+    assert santa._replay("mix", puzzle, alt) == 3
+    assert alt == santa_joint.candidate(puzzle, cell, plan, values=[7])
+
+
+def test_bounded_value_bank_is_bound_to_its_rows():
+    p = {"a": santa._Puzzle([1, 5], frozenset({14}), 1000)}
+    for rows in (
+        {},
+        {"b": []},
+        {"a": [1, 1]},
+        {"a": [7, 2]},
+        {"a": [True]},
+        {"a": [0]},
+        {"a": [1001]},
+        {"a": list(range(1, 258))},
+    ):
+        with pytest.raises(ValueError):
+            santa_joint.validate_bank(p, rows)
+    santa_joint.validate_bank(p, {"a": []})
+    santa_joint.validate_bank(p, {"a": [7, 1000]})
+
+
+def test_only_frozen_values_from_matching_control_are_available(tmp_path, monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+
+    from core.research.kaggle import santa_worker, study_store
+    from core.web.services.team_workflow.kaggle import santa_recall
+
+    puzzles, _ = santa_trials.proxy()
+    key = hashlib.sha256(puzzles).hexdigest()
+    path = tmp_path / f"public-values-{key}.json"
+    control = {"puzzles": key, "sha256": "a" * 64}
+    run = SimpleNamespace(home=tmp_path, record={"publicReference": control})
+    assert santa_recall.value_bank(run, puzzles) is None
+    monkeypatch.setattr(santa_joint, "available", lambda: True)
+    source = {"dataset": "owner/data/versions/3", "license": "CC0", "sha256": "b" * 64}
+    data = {"reference": control, "sources": [source], "rows": {"scored_0001": [1]}}
+    for invalid in (
+        dict(data, reference={}),
+        dict(data, sources=[source, source]),
+        dict(data, rows={"other": []}),
+    ):
+        study_store.write(path, invalid)
+        with pytest.raises(ValueError):
+            santa_recall.value_bank(run, puzzles)
+    study_store.write(path, data)
+    assert santa_recall.value_bank(run, puzzles) == data
+    raw = json.dumps(data).encode()
+    frozen = tmp_path / "values.json"
+    frozen.write_bytes(raw)
+    expected = hashlib.sha256(raw).hexdigest()
+    assert santa_worker._bank(tmp_path, expected) == data["rows"]
+    frozen.write_bytes(raw + b" ")
+    with pytest.raises(ValueError):
+        santa_worker._bank(tmp_path, expected)
+    assert santa_worker._bank(tmp_path, None) is None
+
+
+def test_pool_excludes_unselected_rows(monkeypatch):
+    from core.research.kaggle import santa_solver
+
+    puzzles, baseline = santa_trials.proxy()
+    plan = {"strategy": "joint", "radices": [5], "order": "desc", "reuse": True}
+    first = next(
+        k
+        for k, n in zip(
+            santa._SCORED_IDS, santa.evaluate(puzzles, baseline).lengths, strict=True
+        )
+        if santa_joint.eligible(n)
+    )
+    seen = []
+
+    def visit(puzzle, cell, plan, *, trials, values):
+        seen.append(values)
+
+    monkeypatch.setattr(santa_joint, "candidate", visit)
+    santa_solver.solve(puzzles, baseline, plan, bank={first: [1]})
+    assert seen == [[1]]
+    with pytest.raises(ValueError):
+        santa_solver.solve(
+            puzzles, baseline, dict(plan, strategy="pool"), bank={first: [1]}
+        )

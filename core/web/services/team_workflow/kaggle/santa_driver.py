@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
@@ -220,6 +221,11 @@ def _evaluate(run, puzzles, current, plans, verdict):
                     f"best-{n - 1}.csv",
                     recipe,
                     run.stopped,
+                    **(
+                        {"value_digest": run.record["valueBank"]}
+                        if "valueBank" in run.record
+                        else {}
+                    ),
                 )
                 tasks[job] = key
         for job in as_completed(tasks):
@@ -256,6 +262,7 @@ def _evaluate(run, puzzles, current, plans, verdict):
     view.best = stats["best"]
     labels = [
         f"{key} · {_label(plan)}"
+        + (" · 多解重组" if "valueBank" in run.record else "")
         + (" · 未准入" if key not in candidates else "")
         + (
             f" · 合法改写 {stats['rebuild'][key]['validRewrites']} · 缩短 {stats['rebuild'][key]['shorter']}"
@@ -271,6 +278,12 @@ def _evaluate(run, puzzles, current, plans, verdict):
 def execute(run, puzzles, initial):
     view = run.view
     reference = santa.evaluate(puzzles, initial)
+    bank = santa_recall.value_bank(run, puzzles)
+    if bank:
+        payload = json.dumps(
+            bank, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+        run.record["valueBank"] = digest(payload)
     previous = santa_recall.recall(run, puzzles, initial, reference.score)
     if previous is not initial:
         initial = previous
@@ -281,9 +294,22 @@ def execute(run, puzzles, initial):
         profile["publicSteps"] = view.publicSteps
         if santa_joint.available():
             profile["jointRows"] = sum(
-                santa_joint.eligible(n) for n in reference.lengths
+                santa_joint.eligible(n)
+                for k, n in zip(santa._SCORED_IDS, reference.lengths, strict=True)
+                if not bank or k in bank["rows"]
             )
     run.record.update(artifacts={}, profile=profile, timing=[])
+    if bank:
+        rows = bank["rows"]
+        profile.update(
+            donorRows=sum(map(bool, rows.values())),
+            donorValues=sum(map(len, rows.values())),
+            donorSources=len(bank["sources"]),
+        )
+        _store(run, "values.json", payload)
+        if not santa_joint.active(santa_recall.brief(run), profile):
+            view.reason = "当前多解范围已用尽，请更换题目或中间值集合"
+            raise ValueError(view.reason)
     _store(run, "puzzles.csv", puzzles)
     _store(run, "best-0.csv", initial)
     view.rows = reference.rows
@@ -327,7 +353,10 @@ def execute(run, puzzles, initial):
             "results": stats,
             "facts": facts,
         }
-        if n < view.roundLimit and view.callLimit - view.calls >= 6:
+        exhausted = bool(bank) and not santa_joint.active(
+            santa_recall.brief(run), profile
+        )
+        if not exhausted and n < view.roundLimit and view.callLimit - view.calls >= 6:
             decision["nextDirections"] = _directions(santa_recall.brief(run), profile)
         critique = quality.challenge_status(review["critic"]["challenge"], facts)
         lead = _ask(run, {"lead": {**decision, "critique": critique}})["lead"]
@@ -347,6 +376,9 @@ def execute(run, puzzles, initial):
         view.rounds[-1].decision = lead["note"] + " · 推翻条件：" + lead["falsifier"]
         if lead["choice"] == "stop":
             view.reason = "负责人根据实测结果结束本批"
+            break
+        if exhausted:
+            view.reason = "多解重组连续四组未缩短，结束本批"
             break
     try:
         santa_validation.validate(run, puzzles)

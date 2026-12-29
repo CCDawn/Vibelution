@@ -4,7 +4,13 @@ import json
 import re
 
 from core.research.autonomy import experience
-from core.research.kaggle import santa, santa_protocol, santa_trials, study_store
+from core.research.kaggle import (
+    santa,
+    santa_joint,
+    santa_protocol,
+    santa_trials,
+    study_store,
+)
 from core.research.kaggle.channels import digest
 
 from . import santa_data
@@ -51,6 +57,42 @@ def public_start(run, puzzles, initial):
     return result
 
 
+def value_bank(run, puzzles):
+    """A local manifest ties the selected subset to one fully replayed control."""
+    reference = run.record.get("publicReference")
+    if not reference:
+        return None
+    path = run.home / f"public-values-{digest(puzzles)}.json"
+    santa_data._unlinked(path)
+    if not path.exists():
+        return None
+    data = study_store.read(_file(path, 4 << 20))
+    if (
+        not isinstance(data, dict)
+        or data.get("reference") != reference
+        or not santa_joint.available()
+    ):
+        raise ValueError("多解实验缺少匹配的公开对照或运行环境")
+    sources = data.get("sources")
+    if (
+        not isinstance(sources, list)
+        or not 1 <= len(sources) <= 32
+        or any(
+            not isinstance(src, dict)
+            or not re.fullmatch("[a-f0-9]{64}", str(src.get("sha256")))
+            or not re.fullmatch(
+                r"[a-z0-9_-]+/[a-z0-9_-]+/versions/[0-9]+", str(src.get("dataset"))
+            )
+            or not src.get("license")
+            for src in sources
+        )
+        or len({s["sha256"] for s in sources}) != len(sources)
+    ):
+        raise ValueError("多解实验来源无效")
+    santa_joint.validate_bank(santa._puzzles(puzzles, practice=False), data.get("rows"))
+    return data
+
+
 def _prior(run, folder, puzzles):
     old = study_store.read(_file(folder / "run.json", 2 << 20))
     if not isinstance(old, dict) or any(
@@ -76,7 +118,7 @@ def _prior(run, folder, puzzles):
     history = old["history"]
     if not 1 <= len(history) <= run.view.roundLimit:
         return None
-    if old.get("publicReference") != run.record.get("publicReference"):
+    if any(old.get(k) != run.record.get(k) for k in ("publicReference", "valueBank")):
         # Different controls: accept only fully replayed programs, not old decisions.
         final = artifact(f"best-{len(history)}.csv")
         score = santa.evaluate(puzzles, final).score
