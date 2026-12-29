@@ -45,12 +45,10 @@ from core.infrastructure.tool_error_group import (
 )
 from core.infrastructure.feature_gate import resolve_feature_decision
 from tools.compression_summary_retention import (
-    compose_failure_record_index,
-    compose_retained_summary,
+    prepare_retained_summary,
     retained_user_facts,
     retained_summary_merge_limit,
     summary_source_excerpt,
-    MAX_FAILURE_INDEX_CHARS,
 )
 
 
@@ -1216,6 +1214,7 @@ class EnhancedTokenCompressor:
         use_llm_summary: bool = True,
         llm_summary_reporter: Any = None,
         max_retained_summary_chars: int | None = None,
+        on_llm_summary_start: Callable[[], None] | None = None,
     ) -> CompressionOutput:
         """
         执行压缩：保留最近 N 条原始AI回复 + 压缩旧消息为摘要。
@@ -1238,6 +1237,7 @@ class EnhancedTokenCompressor:
                 仅在真实尝试了 LLM 摘要时回调，供熔断与显式降级事件使用
             max_retained_summary_chars: 可信整体预算提供的精确事实合并上限；
                 不扩大叙述生成的 max_chars，None 保留原摘要上限契约
+            on_llm_summary_start: 仅在需要生成模型摘要时开始只读准备。
 
         Returns:
             (压缩后的消息, 压缩统计/摘要对象)
@@ -1356,21 +1356,23 @@ class EnhancedTokenCompressor:
         old_msgs = [*prior_summaries, *old_msgs]
         # The outer hard-budget window may retire messages in the kept/error
         # window too. Reserve their explicit facts before any such later cut.
-        retention_sources = [
-            message for index, message in enumerate(messages)
-            if index != latest_request_index
-            and (_is_summary_user_source(message) or _is_history_summary_notice(message))
-        ]
-        summary = ""
-        if self._merge_prior_history_summary(retention_sources, "", max_chars,
-                max_retained_summary_chars=max_retained_summary_chars,
-                failure_index_entries=failure_index_entries) is None:
+        merge_summary = prepare_retained_summary(
+            [_message_content_text(m) for i, m in enumerate(messages)
+             if i != latest_request_index and _is_summary_user_source(m)],
+            [_history_summary_notice_payload(m) for i, m in enumerate(messages)
+             if i != latest_request_index and _is_history_summary_notice(m)],
+            max_chars, max_retained_summary_chars, failure_index_entries,
+        )
+        if merge_summary is None:
             return CompressionOutput(
                 messages,
                 CompressionResult("", current_tokens, current_tokens, 0, "none"),
                 retention_refusal_reason="required_user_facts_exceed_summary_budget",
             )
+        summary = ""
         if old_msgs:
+            if use_llm_summary and self.compression_llm and on_llm_summary_start is not None:
+                on_llm_summary_start()
             summary = self._generate_summary(
                 old_msgs,
                 max_chars,
@@ -1379,15 +1381,7 @@ class EnhancedTokenCompressor:
             )
             # 摘要链保真：上一代摘要正文显式并入新摘要（LLM 路径已在输入里
             # 看得到 notice，规则路径完全忽略 system 消息，必须在这里兜底）。
-        summary = self._merge_prior_history_summary(retention_sources, summary, max_chars,
-            max_retained_summary_chars=max_retained_summary_chars,
-            failure_index_entries=failure_index_entries)
-        if summary is None:
-            return CompressionOutput(
-                messages,
-                CompressionResult("", current_tokens, current_tokens, 0, "none"),
-                retention_refusal_reason="required_user_facts_exceed_summary_budget",
-            )
+        summary = merge_summary(summary)
         if not old_msgs and not summary:
             return CompressionOutput(
                 messages,
@@ -1488,27 +1482,6 @@ class EnhancedTokenCompressor:
 - 总长度不超过 {max_chars} 字符
 - 使用中文输出"""
     
-    def _merge_prior_history_summary(self, old_msgs: List[Any], summary: str, max_chars: int,
-            *, max_retained_summary_chars: int | None = None,
-            failure_index_entries: list | None = None) -> str | None:
-        """Merge source-identified prior summaries without starving new user facts."""
-        user_texts = [_message_content_text(m) for m in old_msgs if _is_summary_user_source(m)]
-        prior_summaries = [_history_summary_notice_payload(m) for m in old_msgs if _is_history_summary_notice(m)]
-        merge_limit = retained_summary_merge_limit(user_texts, prior_summaries, max_chars, max_retained_summary_chars)
-        # 失败记录索引与摘要同预算：索引自身再受行数/字符双上限，且先于叙述
-        # 预留空间，保证紧预算下索引不被尾部截断吞掉。
-        failure_index = compose_failure_record_index(
-            failure_index_entries or [],
-            max_chars=min(MAX_FAILURE_INDEX_CHARS, merge_limit),
-        )
-        return compose_retained_summary(
-            user_texts,
-            prior_summaries,
-            summary,
-            merge_limit,
-            failure_index=failure_index,
-        )
-
     def _generate_summary(
         self,
         messages: List[Any],

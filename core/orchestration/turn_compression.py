@@ -28,7 +28,7 @@ from core.orchestration.agent_runtime_bindings import (
 from core.ui.cli_ui import get_ui
 from tools.compression_strategy import CompressionLevel, get_compression_strategy
 from tools.compression_summary_retention import MAX_RETAINED_SUMMARY_CHARS
-from tools.token_manager import estimate_messages_tokens
+from tools.token_manager import EnhancedTokenCompressor, estimate_messages_tokens
 
 
 # Zero-diagnosis guard: an unconfigured (<= 0) context input hard limit used to
@@ -462,6 +462,16 @@ def evaluate_context_budget_preflight(
     }
 
 
+def _start_checkpoint_projection(project_root: Path, session_id: str) -> Any:
+    """Overlap only the read-only journal replay with the summary request."""
+    from core.chat.context_compression_ledger import prepare_checkpoint_projection
+    from core.orchestration.context_engine import _context_stage_parallel_enabled, _submit_context_stage
+
+    if not _context_stage_parallel_enabled():
+        return None
+    return _submit_context_stage(lambda: prepare_checkpoint_projection(project_root, session_id))
+
+
 def compress_turn_messages(
     *,
     messages: List[Any],
@@ -703,6 +713,22 @@ def compress_turn_messages(
         )
         if retained_summary_cap > comp_config.summary_max_chars:
             retention_budget["max_retained_summary_chars"] = retained_summary_cap
+    pending_projection = None
+    if (
+        use_llm and resolved_trigger_source == "auto" and mode_text == AgentMode.CHAT
+        and project_root and session_id and len(messages_for_compression) >= 128
+        and type(token_compressor) is EnhancedTokenCompressor
+    ):
+        def start_projection() -> None:
+            nonlocal pending_projection
+            try:
+                pending_projection = _start_checkpoint_projection(Path(project_root), session_id)
+            except Exception:
+                # A speculative read must never affect the summary or breaker.
+                pending_projection = None
+
+        retention_budget["on_llm_summary_start"] = start_projection
+
     compression_output = token_compressor.compress(
         messages_for_compression,
         max_chars=comp_config.summary_max_chars,
@@ -1080,6 +1106,13 @@ def compress_turn_messages(
                         # really entered the summary. Kept-window / error-
                         # preserved events must stay replayable.
                         checkpoint_kwargs["summarized_messages"] = summarized_messages
+                    if pending_projection is not None:
+                        try:
+                            projection, _ = pending_projection.result()
+                        except Exception:
+                            projection = None  # Retry inline against the live journal.
+                        if projection is not None:
+                            checkpoint_kwargs["prepared_projection"] = projection
                     event = append_context_compression_checkpoint(
                         Path(project_root),
                         session_id,

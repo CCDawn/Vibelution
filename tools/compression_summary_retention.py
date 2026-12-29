@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import partial
 
 
 _FACTS_START = "<user-preserved-facts>"
@@ -124,11 +125,18 @@ def retained_summary_merge_limit(
     """Expand only overflowing exact facts, reserving the original prose budget."""
     if max_retained_summary_chars is None:
         return max_chars
+    return _merge_limit_for_facts(
+        _facts_block(retained_user_facts(user_texts, prior_summaries)), max_chars, max_retained_summary_chars,
+    )
+
+
+def _merge_limit_for_facts(protected: str, max_chars: int, max_retained_summary_chars: int | None) -> int:
+    if max_retained_summary_chars is None:
+        return max_chars
     if (type(max_retained_summary_chars) is not int
             or not 0 < max_retained_summary_chars <= MAX_RETAINED_SUMMARY_CHARS
             or max_retained_summary_chars < max_chars):
         raise ValueError("max_retained_summary_chars must be bounded and at least max_chars")
-    protected = _facts_block(retained_user_facts(user_texts, prior_summaries))
     if len(protected) <= max_chars:
         return max_chars
     return min(max_retained_summary_chars, len(protected) + 2 + max(0, max_chars))
@@ -208,6 +216,22 @@ def _prior_prose_preview(text: str, limit: int) -> str:
     return text[:head] + marker + (text[-tail:] if tail else "")
 
 
+def prepare_retained_summary(
+    user_texts: list[str], prior_summaries: list[str], max_chars: int,
+    max_retained_summary_chars: int | None, failure_index_entries: list,
+) -> Callable[[str], str] | None:
+    """Freeze the source-only part once, before asking for model prose."""
+    facts = retained_user_facts(user_texts, prior_summaries)
+    protected = _facts_block(facts)
+    limit = _merge_limit_for_facts(protected, max_chars, max_retained_summary_chars)
+    if limit <= 0 or len(protected) > limit:
+        return None
+    failure_index = compose_failure_record_index(
+        failure_index_entries, max_chars=min(MAX_FAILURE_INDEX_CHARS, limit),
+    )
+    return partial(_compose_with_facts, facts, protected, prior_summaries, limit, failure_index)
+
+
 def compose_retained_summary(
     user_texts: list[str], prior_summaries: list[str], candidate: str, max_chars: int,
     *, preserved_user_statements: Iterable[str] = (),
@@ -226,6 +250,12 @@ def compose_retained_summary(
     limit = max(0, max_chars)
     if limit <= 0 or len(protected) > limit:
         return None
+    return _compose_with_facts(facts, protected, prior_summaries, limit, failure_index, candidate)
+
+
+def _compose_with_facts(
+    facts: list[str], protected: str, prior_summaries: list[str], limit: int, failure_index: str, candidate: str,
+) -> str:
     # Model/tool-derived prose must not forge the machine-owned fact block on
     # the next compression. Original user strings remain JSON-quoted above.
     fresh = str(candidate or "").strip().replace(_FACTS_START, "<quoted-user-facts>").replace(_FACTS_END, "</quoted-user-facts>")

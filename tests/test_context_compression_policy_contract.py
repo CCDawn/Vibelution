@@ -35,7 +35,7 @@ def _runtime(monkeypatch, policy: dict):
 
     monkeypatch.setattr(
         agent_directory_service,
-        "get_agent",
+        "get_agent_parameter_snapshot",
         lambda *a, **k: {"agentId": "agent-unmaterialized", "name": "runtime"},
     )
     monkeypatch.setattr(
@@ -44,6 +44,7 @@ def _runtime(monkeypatch, policy: dict):
         lambda *a, **k: policy,
     )
     AgentRuntime._apply_runtime_agent_context_compression_policy(runtime)
+    assert runtime._context_compression_policy == policy
     return runtime
 
 

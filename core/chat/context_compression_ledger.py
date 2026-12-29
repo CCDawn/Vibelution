@@ -202,6 +202,7 @@ def append_context_compression_checkpoint(
     summarized_messages: Iterable[Any] | None = None,
     source_messages: Iterable[Any] | None = None,
     retained_messages: Iterable[Any] | None = None,
+    prepared_projection: _CheckpointProjectionCache | None = None,
     source: str = "agent_context_compression",
     scope: Mapping[str, Any] | None = None,
     scope_hash: str = "",
@@ -255,7 +256,11 @@ def append_context_compression_checkpoint(
     retired_events: list[TurnJournalEvent] = []
     if replacement:
         # One model replay serves source/retained/summarized matching below.
-        checkpoint_projection = _CheckpointProjectionCache(coverable)
+        # The summary can take seconds. Always use a fresh journal read and
+        # reject even a single append, edit, branch change or cache eviction.
+        checkpoint_projection = prepared_projection
+        if checkpoint_projection is None or not checkpoint_projection.matches(coverable):
+            checkpoint_projection = _CheckpointProjectionCache(coverable)
         source_events = _summarized_checkpoint_events(
             coverable,
             source_messages,
@@ -861,10 +866,26 @@ class _CheckpointProjectionCache:
             return None
         return self._projected
 
+    def matches(self, events: list[TurnJournalEvent]) -> bool:
+        # load_turn_events shares frozen objects only across unchanged reads.
+        return len(events) == len(self.event_list) and all(
+            current is original for current, original in zip(events, self.event_list)
+        )
+
     def exact_index(self) -> _ProjectedCheckpointIndex:
         if self._exact_index is None:
             self._exact_index = _ProjectedCheckpointIndex(self._projected or [])
         return self._exact_index
+
+
+def prepare_checkpoint_projection(project_root: Path, session_id: str) -> _CheckpointProjectionCache | None:
+    """Read-only, single-compression projection. No decisions about coverage."""
+    events = load_turn_events(project_root, session_id)
+    projection = _CheckpointProjectionCache(events)
+    if projection.projected() is None:
+        return None
+    projection.exact_index()
+    return projection
 
 
 def _possible_projected_event_ids(
