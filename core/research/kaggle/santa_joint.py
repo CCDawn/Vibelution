@@ -15,7 +15,16 @@ from scripts.windowless_subprocess import no_window_subprocess_kwargs
 from . import santa, santa_rewrite
 from .santa_solver import _Program
 
-FAMILIES = ("joint", "bridge")
+NET = {"exchange": "单值替换", "linked": "串联双值", "split": "独立双值"}
+BANDS = {"long": "长程序", "short": "短程序"}
+EXCHANGES = tuple(f"{name}_{band}" for name in NET for band in BANDS)
+FAMILIES = ("joint", "bridge", *EXCHANGES)
+
+
+def selected(length, strategy):
+    if strategy in EXCHANGES and strategy.endswith("_short"):
+        return 1 <= length <= 128
+    return eligible(length)
 
 
 def available():
@@ -23,6 +32,7 @@ def available():
         sys.platform == "linux"
         and Path("/usr/bin/g++").is_file()
         and Path(__file__).with_suffix(".cpp").is_file()
+        and Path(__file__).with_name("santa_exchange.hpp").is_file()
     )
 
 
@@ -56,7 +66,7 @@ def validate_bank(puzzles, rows):
             raise ValueError("联合重构值超出范围")
 
 
-def coverage(before, after):
+def coverage(before, after, strategy="joint"):
     """Both arms have already passed full replay. Never count a fallback as a rewrite."""
 
     def rows(raw):
@@ -68,17 +78,27 @@ def coverage(before, after):
         }
 
     prior = rows(before)
-    changed = shorter = 0
+    changed = shorter = scoped = 0
     for key, cell in rows(after).items():
-        if cell == prior[key]:
+        if cell == prior[key] and strategy not in EXCHANGES:
             continue
         length = len(json.loads(prior[key]))
+        scoped += selected(length, strategy)
+        if cell == prior[key]:
+            continue
         new = len(json.loads(cell))
-        if not eligible(length) or new > length:
+        if (
+            not selected(length, strategy)
+            or new > length
+            or (strategy in EXCHANGES and new == length)
+        ):
             raise ValueError("联合重写超出范围")
         changed += 1
         shorter += new < length
-    return {"validRewrites": changed, "shorter": shorter}
+    result = {"validRewrites": changed, "shorter": shorter}
+    if strategy in EXCHANGES:
+        result["eligibleRows"] = scoped
+    return result
 
 
 @functools.cache
@@ -141,7 +161,7 @@ def candidate(puzzle, cell, plan, *, trials=128, values=()):
     if not starts or not 1 <= len(graph) <= 320:
         return None
     live = santa_rewrite._reachable(graph, goals, set(starts))
-    if len(live) < len(graph):
+    if len(live) < len(graph) and plan["strategy"] not in EXCHANGES:
         return _allocate(puzzle, live, goals)
     index = {n: i for i, n in enumerate(starts)}
     rows = [field for value in starts for field in (value, 0, 0, 0, 0)]
@@ -150,6 +170,11 @@ def candidate(puzzle, cell, plan, *, trials=128, values=()):
         index[n] = len(index)
     widths = sorted(plan["radices"])
     flags = int(plan["reuse"]) | (2 if plan["strategy"] == "bridge" else 0)
+    if plan["strategy"] in EXCHANGES:
+        if values:
+            raise ValueError("净节步替换使用当前程序自有值")
+        family = plan["strategy"].split("_")[0]
+        flags |= {"exchange": 4, "linked": 8, "split": 12}[family]
     result = (ct.c_int64 * (4 * len(live)))()
     count = _native()(
         (ct.c_int64 * len(rows))(*rows),

@@ -174,6 +174,7 @@ def test_santa_failure_proof_and_no_unknown_replay(monkeypatch):
         "turnId": "t",
         "sessionId": "s",
         "recoveryTurnIds": [],
+        "modelId": "fixture-model",
         "mode": "santa",
     }
     r = {
@@ -184,6 +185,12 @@ def test_santa_failure_proof_and_no_unknown_replay(monkeypatch):
     error = {"turnId": "t", "reasonDetail": "output_truncated: x"}
     monkeypatch.setattr(native, "_detail", lambda *args, **kw: {"lastTurnError": error})
     assert native_run.settle(a, r)[2] == "native_output_truncated"
+    t.payload = {"llmUsage": {
+        "source": "provider_usage", "inputTokens": 3, "outputTokens": 1,
+        "llmModelId": "different-model",
+    }}
+    assert native_run.settle(a, r)[2] == "native_turn_failed"
+    t.payload = {}
     for change in (
         {"turnId": "other"},
         {"httpStatus": 402},

@@ -8,6 +8,7 @@ import re
 from core.research.autonomy import quality
 from core.research.autonomy.exploration import infix
 
+from .santa_joint import EXCHANGES
 from .santa_synthesis import compile_rules
 from .squares_council import _FENCE, _MARKUP, _THINK, _unique_object
 
@@ -186,6 +187,26 @@ def prompt(role: str, context: dict) -> str:
                 "只能依据下一轮实际可用方向提出新的可证伪假设。不得以重复改序或改共享保护为由继续。"
                 "仅剩短程序且没有新假设时停止。"
             )
+    if isinstance(profile, dict) and profile.get("netSearch"):
+        if role in _PROPOSERS:
+            instruction = (
+                "遵循 direction 指定的唯一策略，为该段程序设计搜索参数和可检验预测。"
+            )
+            shape = (
+                "仅填 strategy（严格复制指定值）、radices（1至6个不同的2至32整数）、"
+                "order（asc或desc）、reuse（布尔值）和note。"
+            )
+        instruction += (
+            "exchange用1个新值替换至少2个旧值，linked用2个直接串联的新值替换至少3个旧值，"
+            "split用2个不直接互相引用的新值替换至少3个旧值。A为_long，处理129至320步，B为_short，处理1至128步。"
+            "两段难度不同，不能据此断定策略优劣。radices优先相关常数及其倍数，order控制目标遍历顺序，"
+            "reuse优先多关系候选。完整回放后净省1步即有价值，勿将全局差距当作单轮门槛。"
+        )
+        if role == "lead":
+            instruction += (
+                "按段核算净节步。零收益就结束当前方向，若有nextDirections应选择continue，提出换机制的依据。"
+                "stop表示结束整批，仅在没有可测方向、达标、预算不足或安全异常时使用。"
+            )
     if role in ("critic", "reviewer") and synthesis:
         instruction += "四个 x 是独立变量 a,b,c,d，允许取值重复，x-x 不能假定为零；仅匹配中间结果合法的实例。"
     if role == "critic" and synthesis:
@@ -239,6 +260,7 @@ def parse(role: str, text: str) -> dict:
             "relink",
             "joint",
             "bridge",
+            *EXCHANGES,
             "splice",
             "scale",
             "radix",

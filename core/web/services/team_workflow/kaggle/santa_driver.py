@@ -149,6 +149,11 @@ def _propose(run, common, design=None):
             )
             for role, hint in directions.items()
         }
+    required = {}
+    if design and design["family"] in santa_joint.NET:
+        for role, band in (("method", "long"), ("engineer", "short")):
+            required[role] = f"{design['family']}_{band}"
+            directions[role] += f"。strategy 必须为 {required[role]}。"
     fixed = {role: santa_director.paired_plan(design, role) for role in directions}
     for role, config in fixed.items():
         if config:
@@ -171,7 +176,20 @@ def _propose(run, common, design=None):
         family = "fork" if key == "A" else "chain"
         for attempt in range(2):
             method, features = santa_trials.signature(proposal)
-            if fixed[role] and any(
+            if role in required:
+                if proposal.get("strategy") != required[role]:
+                    reason = f"仅接受本方向指定的策略 {required[role]}。"
+                elif proposal.get("order") not in ("asc", "desc"):
+                    reason = "仅接受 asc 或 desc。"
+                elif any(
+                    santa_trials.signature(p) == (method, features) for p in known
+                ):
+                    reason = "已测试完全相同的配方，请改变候选优先因子。"
+                else:
+                    break
+            elif proposal.get("strategy") in santa_joint.EXCHANGES:
+                reason = "未指定净节步实验，不得选择该策略。"
+            elif fixed[role] and any(
                 proposal.get(k) != v for k, v in fixed[role].items()
             ):
                 reason = "配对对照必须严格复制 direction 中的参数和策略，只补充 note。"
@@ -228,7 +246,15 @@ def _label(plan):
     if plan.get("strategy") == "synthesize":
         return "生成规则 · " + "、".join(plan["rules"])
     name = plan.get("strategy", "radix")
+    if name in santa_joint.EXCHANGES:
+        family, band = name.split("_")
+        name = santa_joint.NET[family] + " · " + santa_joint.BANDS[band]
     name = {"joint": "联合重连", "bridge": "新值桥接"}.get(name, name)
+    if plan.get("strategy") in santa_joint.EXCHANGES:
+        rank = "多关系优先" if plan["reuse"] else "常规排序"
+        return (
+            f"{name} · {','.join(map(str, plan['radices']))} · {plan['order']} · {rank}"
+        )
     return f"{name} · {','.join(map(str, plan['radices']))} · {plan['order']} · " + (
         "复用" if plan["reuse"] else "独立"
     )
@@ -271,7 +297,9 @@ def _evaluate(run, puzzles, current, plans, verdict):
     stats["stepsSaved"] = stats["before"] - stats["best"]
     for key, raw in candidates.items():
         if plans[key].get("strategy") in santa_joint.FAMILIES:
-            stats.setdefault("rebuild", {})[key] = santa_joint.coverage(current, raw)
+            stats.setdefault("rebuild", {})[key] = santa_joint.coverage(
+                current, raw, plans[key]["strategy"]
+            )
     facts = quality.facts(
         candidates,
         santa.evaluate(puzzles, current).lengths,
@@ -291,15 +319,20 @@ def _evaluate(run, puzzles, current, plans, verdict):
     run.record["history"].append(dict(round=n, plans=recipes, verdict=verdict, **stats))
     run.record["timing"].append(clocks)
     view.best = stats["best"]
+
+    def measured(key):
+        row = stats.get("rebuild", {}).get(key)
+        if not row:
+            return ""
+        if "eligibleRows" in row:
+            return f" · 范围 {row['eligibleRows']} 题 · 缩短 {row['shorter']} 题"
+        return f" · 合法改写 {row['validRewrites']} · 缩短 {row['shorter']}"
+
     labels = [
         f"{key} · {_label(plan)}"
         + (" · 多解重组" if "valueBank" in run.record else "")
         + (" · 未准入" if key not in candidates else "")
-        + (
-            f" · 合法改写 {stats['rebuild'][key]['validRewrites']} · 缩短 {stats['rebuild'][key]['shorter']}"
-            if key in stats.get("rebuild", {})
-            else ""
-        )
+        + measured(key)
         for key, plan in plans.items()
     ]
     view.rounds.append(Round(round=n, plans=labels, verdict=verdict, **stats))
@@ -346,9 +379,16 @@ def execute(run, puzzles, initial):
     view.rows = reference.rows
     view.baseline = view.best = reference.score
     current = initial
+    retired = set()
     for n in range(1, view.roundLimit + 1):
         run.check()
         director = run.record.get("director")
+        net = bool(director and director.get("netSearch"))
+        if net and (bank or not santa_joint.available()):
+            raise ValueError("净节步搜索需要原生求解器和不带额外值的起点")
+        if net and view.best < director["goalBelow"]:
+            view.reason = "已达到负责人设定的目标"
+            break
         if view.callLimit - view.calls < (6 if director else 5):
             view.reason = "剩余额度不足以完成下一轮"
             break
@@ -369,10 +409,19 @@ def execute(run, puzzles, initial):
         design = None
         if director:
             families = ["stop"]
-            if joint:
+            if joint and not net:
                 families.extend(("joint", "paired"))
-            if not bank:
+            if not bank and not net:
                 families.extend(("classic", "synthesis"))
+            if net:
+                families = [
+                    "stop",
+                    *santa_director.directions(common["history"], retired),
+                ]
+                if len(families) == 1:
+                    view.round = n - 1
+                    view.reason = "已测净节步方向均无收益，请引入新机制"
+                    break
             context = {
                 **common,
                 "families": families,
@@ -390,6 +439,8 @@ def execute(run, puzzles, initial):
                 "hypothesis": design["note"],
                 "falsifier": design["falsifier"],
             }
+            if net:
+                common["profile"]["netSearch"] = design["family"]
             joint = design["family"] in ("joint", "paired")
         if joint:
             common["profile"]["jointSearch"] = True
@@ -430,7 +481,15 @@ def execute(run, puzzles, initial):
                     view.best >= director["goalBelow"]
                     and view.callLimit - view.calls >= 7
                 ):
-                    decision["nextDirections"] = families[1:]
+                    available = families[1:]
+                    if net:
+                        if not stats["stepsSaved"]:
+                            retired.add(design["family"])
+                        available = santa_director.directions(
+                            santa_recall.brief(run), retired
+                        )
+                    if available:
+                        decision["nextDirections"] = available
             else:
                 decision["nextDirections"] = _directions(
                     santa_recall.brief(run), profile

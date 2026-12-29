@@ -2,6 +2,7 @@
 // operand must have been finalized before a consumer. Only the union of the
 // chosen target ancestries is charged. The caller allocates registers and replays.
 #include <algorithm>
+#include <bitset>
 #include <cstdint>
 #include <queue>
 #include <random>
@@ -34,7 +35,7 @@ struct Search {
 
     // A helper needs two distinct relations: a way to produce it and a way
     // to use it on another path. Never multiply before checking the bound.
-    void expand() {
+    void expand(bool exchange = false) {
         struct Pair { Value value; int i, j; };
         std::vector<Pair> pairs;
         int n = nodes.size();
@@ -59,13 +60,20 @@ struct Search {
                 other |= a!=pairs[i].i || b!=pairs[i].j;
                 rank=std::max(rank, a + 30*(nodes[a].goal || nodes[b].goal));
             }
+            if (exchange) {
+                // A helper may also be doubled or squared to reach an old value.
+                Value v = pairs[i].value;
+                other |= ids.count(v+v) || (v <= cap/v && ids.count(v*v));
+                if (share) rank += 10 * std::min<int>(20, j-i);
+                for (int w : widths) if (v % w == 0) rank += 8;
+            }
             if (!other) continue;
             rank += std::min<int>(8,j-i)*5 + rng()%n;
             for (int w:widths) if (pairs[i].value==w) rank+=n;
             options.push_back({rank,pairs[i].value});
         }
         std::sort(options.rbegin(),options.rend());
-        int limit=std::min(n,share ? 120 : 56);
+        int limit=exchange ? 256 : std::min(n,share ? 120 : 56);
         for (auto [_,v]:options) {
             if (!limit--) break;
             add(v,false,false);
@@ -226,6 +234,7 @@ struct Search {
         }
     }
 };
+#include "santa_exchange.hpp"
 } // namespace
 
 // The input is a replayed, topologically ordered table: value, goal, lhs, rhs, op.
@@ -259,9 +268,12 @@ extern "C" int rebuild(const Value *rows,int size,int inputs,Value cap,const int
             s.add(pool[i],false,false);
         }
         s.rng.seed(random+flags);
-        if (flags&2) s.expand();
+        int mode = flags >> 2;
+        if (flags < 0 || mode > 3 || (mode && extra)) return -1;
+        if (mode || (flags&2)) s.expand(mode != 0);
         s.connect();
-        s.optimize(seed,trials,extra>0);
+        if (mode) Exchange(s,size,mode,trials).run();
+        else s.optimize(seed,trials,extra>0);
         int written=0;
         for (auto e:s.best) {
             result[written++]=s.nodes[e.result].value;

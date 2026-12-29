@@ -250,12 +250,12 @@ def solve(puzzles: bytes, sample: bytes, plan: dict, *, bank=None) -> bytes:
     # Deterministic work across the full set, independent of machine load.
     if bank is not None:
         santa_joint.validate_bank(parsed, bank)
-        if strategy not in santa_joint.FAMILIES:
+        if strategy not in ("joint", "bridge"):
             raise ValueError("多解实验仅支持长程序重构")
     selected = {
         k
         for k, (_, n) in baseline.items()
-        if santa_joint.eligible(n) and (bank is None or k in bank)
+        if santa_joint.selected(n, strategy) and (bank is None or k in bank)
     }
     long_count = len(selected)
     trials = min(1200, 400_000 // max(1, long_count))
@@ -271,7 +271,9 @@ def solve(puzzles: bytes, sample: bytes, plan: dict, *, bank=None) -> bytes:
             if puzzle_id in selected:
                 extra = {"values": bank[puzzle_id]} if bank is not None else {}
                 alt = santa_joint.candidate(puzzle, cell, plan, trials=trials, **extra)
-                if alt and santa._replay(puzzle_id, puzzle, alt) <= length:
+                if alt and santa._replay(puzzle_id, puzzle, alt) <= length - (
+                    strategy in santa_joint.EXCHANGES
+                ):
                     cell = alt
             writer.writerow((puzzle_id, cell))
             continue
