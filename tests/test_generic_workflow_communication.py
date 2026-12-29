@@ -112,3 +112,146 @@ def test_pre_upgrade_persisted_dispatch_hash_can_resume_without_new_roster(env, 
     assert run["attempts"][-1]["turnId"]
     assert run["attempts"][-1]["promptHash"] == old_hash
     assert "TaskRoster（" not in env.sessions.submitted[-1][1]
+
+
+def _payload(env):
+    return json.loads(env.sessions.submitted[-1][1].splitlines()[-1])
+
+
+def _with_output(env):
+    from tests.test_generic_team_workflows import definition
+
+    flow = definition()
+    flow["steps"][-1].update(owner="agent-a", instruction="归纳处理结果")
+    save(flow)
+    return tick(start(), 2)
+
+
+def test_long_delivery_and_review_are_identifiable_excerpts_on_revision(env):
+    from tests.test_generic_team_workflows import handoff_flow
+
+    env.teams["team-a"]["members"].append({"agentId": "agent-b"})
+    save(handoff_flow())
+    run = tick(start(), 2)
+    delivery = "开头" + "甲" * 6200 + "不应出现的中段" + "乙" * 6200 + "末尾失败记录"
+    feedback = "复核依据" + "丙" * 12000 + "末尾否决"
+    env.sessions.finish(run["attempts"][-1], content=delivery)
+    run = tick(run, 2)
+    item, = _payload(env)["previousResults"]
+    assert item["content"].startswith("开头") and item["content"].endswith("末尾失败记录")
+    assert len(item["content"]) == 12000 and "不应出现的中段" not in item["content"]
+    assert (item["label"], item["agentId"], item["attemptNumber"]) == ("处理", "agent-a", 1)
+    assert item["omittedChars"] == len(delivery) - len(item["content"].replace("【中间内容已省略】", ""))
+    review = run["attempts"][-1]
+    env.sessions.finish(review, content=feedback)
+    run = tick(run, 2)
+    run = tick(service.command_run("team-a", run["id"], {
+        "action": "revise", "reason": "保留反例", "expectedRevision": run["revision"]}))
+    data = _payload(env)
+    assert data["previousVersion"] == item
+    assert data["reviewFeedback"].startswith("复核依据") and data["reviewFeedback"].endswith("末尾否决")
+    assert len(data["reviewFeedback"]) == 12000
+    assert data["reviewSource"]["turnId"] == review["turnId"]
+    assert data["reviewSource"]["omittedChars"] > 0
+    assert "省略" in env.sessions.submitted[-1][1].split("以下JSON")[0]
+    assert [a["content"] for a in service.artifacts("team-a", run["id"])["artifacts"]] == [delivery, feedback]
+    assert "末尾否决" not in store.path("team-a", "runs", run["id"]).read_text()
+
+
+@pytest.mark.parametrize("change", [{"assistantTurnId": "unrelated"}, {"terminal": False},
+                                    {"terminalStatus": "failed"}, {"assistantText": " "}])
+def test_ordinary_output_blocks_unverifiable_revision_instead_of_reusing_old_draft(env, change):
+    run = _with_output(env)
+    env.sessions.finish(run["attempts"][-1], content="old")
+    run = tick(command(tick(run, 2), "revise"))
+    second = run["attempts"][-1]
+    env.sessions.finish(second, content="new")
+    run = tick(run, 2)
+    env.sessions.turns[second["key"]].update(change)
+    run = tick(command(run, "confirm"))
+    assert run["status"] == "failed" and "交接回执" in run["error"]
+    assert len(env.sessions.submitted) == 2
+
+
+def test_handoff_window_skips_older_sessions_and_preserves_exact_limit(env):
+    from tests.test_generic_team_workflows import definition
+
+    flow = definition()
+    flow["steps"][1:2] = [dict(flow["steps"][1], id=f"node-{n}") for n in range(10)]
+    save(flow)
+    run = tick(start(), 2)
+    for index in range(9):
+        env.sessions.finish(run["attempts"][-1], content=str(index) * 12000)
+        run = tick(run)
+        if index == 8:
+            del env.sessions.turns[run["attempts"][0]["key"]]
+        run = tick(run)
+    assert run["attempts"][-1]["turnId"]
+    data = _payload(env)
+    assert data["omittedNodeIds"] == ["node-0"]
+    assert [i["content"] for i in data["previousResults"]] == [str(i) * 12000 for i in range(1, 9)]
+    assert all(not item.get("omittedChars") for item in data["previousResults"])
+
+
+def test_existing_roster_run_keeps_original_prefix_and_prompt_hash(env):
+    run = _with_output(env)
+    target = store.path("team-a", "runs", run["id"])
+    record = store.read(target)
+    record.pop("_handoffVersion", None)
+    store.write(target, record)
+    first = run["attempts"][-1]
+    env.sessions.finish(first, content="甲" * 12000 + "尾注")
+    run = tick(command(tick(run, 2), "confirm"))
+    data = {"values": run["values"], "previousResults": [
+        {"nodeId": "work", "sessionId": first["sessionId"], "turnId": first["turnId"], "content": "甲" * 12000}
+    ], "previousVersion": None}
+    prompt = env.sessions.submitted[-1][1]
+    assert prompt.endswith(json.dumps(data, ensure_ascii=False))
+    assert service.digest(prompt) == run["attempts"][-1]["promptHash"]
+
+
+def test_unavailable_source_does_not_authorize_new_consumer_attempt(env, monkeypatch):
+    from core.web.services.team_workflow.generic import native
+
+    run = _with_output(env)
+    env.sessions.finish(run["attempts"][-1])
+    run = tick(run, 2)
+
+    def missing(attempt):
+        raise native.SessionUnavailable("source missing", safe_new_attempt=True)
+
+    monkeypatch.setattr(native, "snapshot", missing)
+    run = tick(command(run, "confirm"))
+    assert run["status"] == "failed" and "work" in run["error"]
+    assert len(env.sessions.submitted) == 1
+    record = store.read(store.path("team-a", "runs", run["id"]))
+    assert "_retryDisposition" not in record
+    assert record["attempts"][-1]["status"] == "dispatching"
+
+
+def test_revised_output_only_reads_latest_and_retries_same_dispatch(env, monkeypatch):
+    from core.web.services.team_workflow.generic import native
+
+    run = _with_output(env)
+    first = run["attempts"][-1]
+    env.sessions.finish(first, content="旧稿")
+    run = tick(command(tick(run, 2), "revise"))
+    env.sessions.finish(run["attempts"][-1], content="新稿" + "甲" * 12000 + "失败")
+    run = tick(run, 2)
+    del env.sessions.turns[first["key"]]
+
+    def interrupted(attempt, prompt):
+        env.sessions.submit(attempt, prompt)
+        raise OSError("interrupted after commit")
+
+    monkeypatch.setattr(native, "submit", interrupted)
+    run = tick(command(run, "confirm"))
+    assert run["status"] == "failed"
+    digest = run["attempts"][-1]["promptHash"]
+    monkeypatch.setattr(native, "submit", env.sessions.submit)
+    run = tick(command(run, "retry"))
+    assert run["attempts"][-1]["promptHash"] == digest and run["attempts"][-1]["turnId"]
+    assert len(env.sessions.submitted) == 3
+    item, = _payload(env)["previousResults"]
+    assert item["content"].startswith("新稿") and item["content"].endswith("失败")
+    assert item["attemptNumber"] == 2
