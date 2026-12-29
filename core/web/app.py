@@ -14,6 +14,7 @@ from core.version import get_product_version
 from .control import WebControlGuardMiddleware, control_token_payload, ensure_control_source, trusted_control_origins
 from .lifecycle import web_workbench_lifespan
 from .middleware.asset_compression import AssetOnlyGZipMiddleware
+from .middleware.catalog_compression import CatalogGZipMiddleware
 from .middleware.runtime_scene_api import RuntimeSceneApiEventMiddleware
 from .middleware.wait_for_routes import WaitForWebRoutesMiddleware
 from .route_bootstrap import ensure_web_routes_registered
@@ -58,6 +59,9 @@ def create_app() -> FastAPI:
     )
     # Starlette applies middleware in reverse add order; WaitForWebRoutes should run
     # outermost so early paths skip waiting before control/cors handling cost.
+    # Keep catalog compression inside BaseHTTPMiddleware so Starlette sees
+    # the complete JSON body and applies the size threshold before streaming.
+    app.add_middleware(CatalogGZipMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=sorted(trusted_control_origins()),
@@ -67,7 +71,7 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(WebControlGuardMiddleware)
     app.add_middleware(RuntimeSceneApiEventMiddleware)
-    # Compress only hash-named frontend assets: API JSON and SSE stay uncompressed.
+    # Static assets use their own threshold and compression level.
     app.add_middleware(AssetOnlyGZipMiddleware)
     app.add_middleware(WaitForWebRoutesMiddleware)
 

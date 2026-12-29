@@ -254,6 +254,15 @@ export default defineConfig({
             // routes into startup. Tiny shared files otherwise queue behind
             // one another on the loopback HTTP/1 connection limit.
             { name: "initial-deps", tags: ["$initial"], minShareCount: 2, maxSize: 800_000, priority: -10 },
+            // Shared lazy icons otherwise fan out into dozens of sub-KiB HTTP
+            // requests. Let initial-deps claim shell icons first, and leave
+            // single-route icons in the route that uses them.
+            {
+              name: "shared-icons",
+              test: /node_modules[\\/]lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/,
+              minShareCount: 2,
+              priority: -20,
+            },
           ],
         },
       },

@@ -1,10 +1,4 @@
 """Compress only hash-named frontend assets.
-
-API JSON and SSE stay uncompressed on purpose: an event stream must reach the
-browser chunk by chunk, and per-response deflate cost is wasted on the small
-polling payloads the workbench sends every few seconds. Static assets are the
-one place where compression is a pure win, so this wrapper narrows Starlette's
-``GZipMiddleware`` to ``/assets/*`` instead of installing it app-wide.
 """
 from __future__ import annotations
 

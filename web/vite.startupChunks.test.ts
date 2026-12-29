@@ -15,14 +15,26 @@ it("coalesces initial shared modules while keeping route-only code lazy", async 
   const root = await mkdtemp(join(tmpdir(), "vibelution-startup-chunks-"));
   try {
     const source = join(root, "src");
-    await mkdir(source);
+    const icons = join(source, "node_modules/lucide-react/dist/esm/icons");
+    await mkdir(icons, { recursive: true });
+    // Each pair of lazy routes shares one icon. Distinct consumers would
+    // otherwise produce a tiny shared chunk for every pair.
+    for (let i = 0; i < 16; i++) {
+      await writeFile(join(icons, `pair-${i}.mjs`), `export const icon = "PAIR_ICON_${i}";`);
+    }
+    await writeFile(join(icons, "single.mjs"), 'export const single = "SINGLE_ICON";');
     const imports: string[] = [];
     const labels: string[] = [];
     const loaders: string[] = [];
     const reactPath = JSON.stringify(createRequire(import.meta.url).resolve("react"));
     for (let i = 0; i < 32; i++) {
       await writeFile(join(source, `shared-${i}.js`), `import { createContext } from ${reactPath}; export const label${i} = createContext("label-${i}");`);
-      await writeFile(join(source, `route-${i}.js`), `export { label${i} } from "./shared-${i}.js"; export const body = "ROUTE_ONLY_${i}";`);
+      await writeFile(join(source, `route-${i}.js`), `
+        export { label${i} } from "./shared-${i}.js";
+        export { icon } from "lucide-react/dist/esm/icons/pair-${Math.floor(i / 2)}.mjs";
+        ${i === 0 ? 'export { single } from "lucide-react/dist/esm/icons/single.mjs";' : ""}
+        export const body = "ROUTE_ONLY_${i}";
+      `);
       imports.push(`import { label${i} } from "./shared-${i}.js";`);
       labels.push(`label${i}`);
       loaders.push(`() => import("./route-${i}.js")`);
@@ -64,7 +76,12 @@ it("coalesces initial shared modules while keeping route-only code lazy", async 
     }
 
     const baseline = await build([]);
-    const candidate = await build([initialGroup]);
+    const candidate = await build(splitting.groups);
+    const sharedIcons = candidate.chunks.filter((chunk) => chunk.code.includes("PAIR_ICON_"));
+    expect(sharedIcons).toHaveLength(1);
+    expect(candidate.initial).not.toContain(sharedIcons[0]);
+    expect(sharedIcons[0].code).not.toContain("SINGLE_ICON");
+    expect(candidate.chunks.find((chunk) => chunk.code.includes("SINGLE_ICON"))?.code).toContain("ROUTE_ONLY_0");
     expect(baseline.initial.length).toBeGreaterThan(20);
     expect(candidate.initial.length).toBeLessThan(5);
     expect(candidate.initial.map((chunk) => chunk.code).join("\n")).not.toContain("ROUTE_ONLY_");
