@@ -5,15 +5,17 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import { teamFlowKeys } from "../../../../api/genericTeamWorkflows";
 import { initialFlow, scenarios } from "./taskModel";
-import { useTaskWorkspace } from "./useTaskWorkspace";
+import { FetchJsonHttpError } from "../../../../api/client";
+import { stopLatestTask, useTaskWorkspace } from "./useTaskWorkspace";
 
-const api = vi.hoisted(() => ({ flows: vi.fn(), runs: vi.fn(), save: vi.fn(), start: vi.fn() }));
+const api = vi.hoisted(() => ({ flows: vi.fn(), runs: vi.fn(), save: vi.fn(), start: vi.fn(), command: vi.fn() }));
 vi.mock("../../../../api/genericTeamWorkflows", async (original) => ({
   ...(await original<typeof import("../../../../api/genericTeamWorkflows")>()),
   listTeamFlows: api.flows,
   listTeamFlowRuns: api.runs,
   saveTeamFlow: api.save,
   startTeamFlowRun: api.start,
+  commandTeamFlowRun: api.command,
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,4 +71,28 @@ it("saves once, ignores double submission and reuses the key only for an uncerta
     act(() => root.unmount());
     client.clear();
   }
+});
+
+const active = { id: "one", teamId: "a", status: "running", revision: 4 };
+it("targets only the selected run, retrying a rejected stop once at the newer revision", async () => {
+  const advanced = { ...active, revision: 7 };
+  api.runs
+    .mockResolvedValueOnce({ runs: [{ ...active, teamId: "other" }, active] })
+    .mockResolvedValueOnce({ runs: [advanced] });
+  api.command
+    .mockReset()
+    .mockRejectedValueOnce(new FetchJsonHttpError("conflict", { status: 409 }))
+    .mockResolvedValueOnce({ ...advanced, stopRequested: true });
+  expect(await stopLatestTask("a", "one")).toMatchObject({ stopRequested: true });
+  expect(api.command.mock.calls).toEqual([
+    ["a", active, "stop"],
+    ["a", advanced, "stop"],
+  ]);
+});
+it("does not repeat a stop after an uncertain response or when a run has ended", async () => {
+  api.runs.mockResolvedValueOnce({ runs: [active] }).mockResolvedValueOnce({ runs: [{ ...active, status: "completed" }] });
+  api.command.mockReset().mockRejectedValueOnce(new Error("timeout"));
+  await expect(stopLatestTask("a", "one")).rejects.toThrow("timeout");
+  expect(await stopLatestTask("a", "one")).toMatchObject({ status: "completed" });
+  expect(api.command).toHaveBeenCalledTimes(1);
 });
