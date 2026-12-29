@@ -5,6 +5,10 @@ Agent/session turn orchestration is shared. **Outbound model I/O is protocol-rou
 **Operator 配置索引（如何写 config.toml）**：[docs/ops/config/INDEX.md](../../docs/ops/config/INDEX.md)
 尤其是 [协议/缓存](../../docs/ops/config/04-llm-protocol-wire-cache.md) 与 [厂商菜谱](../../docs/ops/config/05-llm-vendor-recipes.md)。
 
+## 瞬态故障的恢复范围
+
+模型请求超时和连接中断使用当前模型配置的重试预算、退避和取消机制。SDK 的空超时异常与 `Request timed out.` 归入同一分类。重试只发生在模型请求层，不重新提交用户消息或启动第二个任务。流式输出按原有重启边界替换残段。最终工具调用已经交给消费者后，迟到的网络异常必须停止重试，避免重复执行。显式禁用重试、永久失败和已耗尽的预算仍然生效。
+
 ## Layers
 
 | Layer | Owner | Role |

@@ -6873,6 +6873,14 @@ class LLMClient:
             except Exception as exc:
                 classification = classify_error(exc)
                 llm_error = _with_retry_details(classification.error, attempt=attempt, max_attempts=max_attempts)
+                # A final tool call has crossed the consumer boundary. Do not
+                # regenerate a possibly executed action after a late disconnect.
+                if tool_call_count and llm_error.retryable:
+                    llm_error = LLMError(
+                        llm_error.category, str(llm_error), retryable=False,
+                        provider=llm_error.provider, model=llm_error.model,
+                        details={**llm_error.details, "retryBlocked": "tool_call_delivered"},
+                    )
                 last_error = llm_error
                 # 下一个 attempt 开始前是否需要发 stream_restart 边界标记，取决于
                 # 刚失败的这次 attempt 是否已向消费者发出过 chunk（含工具调用
@@ -6892,7 +6900,7 @@ class LLMClient:
                         attempt=attempt,
                         retry_count=max(0, attempt - 1),
                     )
-                if disable_automatic_retries:
+                if disable_automatic_retries or tool_call_count:
                     self._record_llm_retry_or_failure(
                         phase="stream", event_code="llm.stream.failed", message="LLM stream failed",
                         message_count=message_count, tool_count=tool_count, metadata=event_metadata,

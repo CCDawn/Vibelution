@@ -78,6 +78,15 @@ def _is_text_payload(value: Any) -> bool:
     if isinstance(value, Mapping):
         return any(key in value for key in _TEXT_KEYS + _ENVELOPE_KEYS)
     if isinstance(value, (list, tuple)):
+        # A serialized array of records is often the requested final answer.
+        # Only flatten actual text fragments or message envelopes. Arbitrary
+        # dictionaries otherwise coerce to "" and trigger an empty-turn retry.
+        if value and all(isinstance(item, Mapping) for item in value):
+            return any(
+                _is_text_payload(item)
+                or any(key in item for key in ("role", "tool_calls", "reasoning_content"))
+                for item in value
+            )
         return bool(value) and all(
             isinstance(item, (str, bytes, bytearray, memoryview, Mapping))
             or getattr(item, "content", None) is not None

@@ -374,3 +374,91 @@ def test_local_queue_keeps_unsent_events_on_failure(store):
     with pytest.raises(OSError):
         enqueue(store, "00000000-1111-2222-3333-444444444444", fail)
     assert not store.rows("event")[0].get("queued")
+
+
+def replacement_fixture(routes):
+    routes["sessions/query"]["items"][0]["status"] = "failed"
+    routes["sessions/s"] = {
+        "id": "s",
+        "lastTurnTerminalTurnId": "first",
+        "status": "failed",
+        "terminalReason": "failed_runtime",
+        "lastTurnStatus": "failed",
+    }
+    routes["sessions/new"] = {
+        "id": "new",
+        "lastTurnTerminalTurnId": "second",
+        "status": "ready",
+        "terminalReason": "success",
+        "messages": [
+            {"role": "assistant", "turnId": "second", "content": "verified result"}
+        ],
+    }
+    routes["sessions/new/tool-approvals"] = []
+    return digest(
+        [{"sessionId": "new", "turnId": "second", "content": "verified result"}]
+    )
+
+
+def test_resolution_requires_accepted_exact_turn_and_live_output(remote, store):
+    api, routes, calls = remote
+    proof = replacement_fixture(routes)
+    store.patrol(api)
+    with pytest.raises(ValueError, match="acceptance_required"):
+        operate(Namespace(cmd="reconcile", accepted=False), store, api)
+    with pytest.raises(ValueError, match="original_turn_changed"):
+        store.reconcile(api, "s", "wrong", "new", "second", proof, "inspected")
+    with pytest.raises(ValueError, match="replacement_not_verified"):
+        store.reconcile(api, "s", "first", "new", "second", "wrong", "inspected")
+    assert store.patrol(api)["verifiedReplacements"] == 0
+    assert store.get("watch", "session/s")["issue"] == "failed"
+    store.reconcile(api, "s", "first", "new", "second", proof, "reviewed")
+    assert store.patrol(api)["verifiedReplacements"] == 1
+    assert not store.get("watch", "session/s")["issue"]
+    assert "verified result" not in str(store.rows("resolution"))
+    routes["sessions/new"]["messages"][0]["content"] = "changed"
+    assert store.patrol(api)["verifiedReplacements"] == 0
+    assert store.get("watch", "session/s")["issue"] == "failed"
+    routes["sessions/new"]["messages"][0]["content"] = "verified result"
+    assert store.patrol(api)["verifiedReplacements"] == 1
+    routes["sessions/s"]["lastTurnTerminalTurnId"] = "third"
+    assert store.patrol(api)["verifiedReplacements"] == 0
+    assert store.get("watch", "session/s")["issue"] == "failed"
+    assert all(method == "GET" for method, _ in calls)
+
+
+def test_replacement_only_closes_original_after_review(remote, store):
+    api, routes, _ = remote
+    proof = replacement_fixture(routes)
+    store.put(
+        "task",
+        "old",
+        {
+            "key": "old",
+            "sessions": ["s"],
+            "turn": "first",
+            "flow": None,
+            "state": "failed",
+            "changed": 1,
+        },
+    )
+    routes["sessions"] = {"agentId": "a", "id": "new"}
+    routes["sessions/new/messages"] = {
+        "sessionId": "new",
+        "turnId": "second",
+        "accepted": True,
+        "clientSubmissionId": "pa-" + digest("redo"),
+    }
+    store.start(api, "redo", "a", "redo", replaces="old")
+    with pytest.raises(ValueError, match="replacement_exists"):
+        store.start(api, "another", "a", "redo", replaces="old")
+    assert store.patrol(api)["verifiedReplacements"] == 0
+    assert store.get("watch", "task/old")["issue"] == "failed"
+    store.review(api, "redo", proof, "accept", "checks complete")
+    assert store.patrol(api)["verifiedReplacements"] == 1
+    assert store.refresh(api, "old")[0]["resolvedBy"] == "second"
+    assert not store.get("watch", "task/old")["issue"]
+    routes["sessions/new"] = httpx.ReadTimeout("offline")
+    assert store.patrol(api)["errors"]
+    assert store.get("watch", "task/old")["issue"] == "failed"
+    assert "resolvedBy" not in store.get("task", "old")
