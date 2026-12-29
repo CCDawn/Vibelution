@@ -9,6 +9,7 @@ from copy import copy
 from functools import lru_cache
 import json
 from pathlib import Path
+from threading import Lock
 from typing import Annotated, Callable, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 from langchain_core.tools import BaseTool, tool, StructuredTool
@@ -4179,16 +4180,26 @@ def _cached_key_tools() -> tuple[BaseTool, ...]:
     return tuple(_build_key_tools())
 
 
+_KEY_TOOL_BUILD_LOCK = Lock()
+
+
+def _key_tool_definitions() -> tuple[BaseTool, ...]:
+    # lru_cache can execute concurrent misses twice. Lock before the lookup
+    # so a first turn arriving during prewarm consumes the published tuple.
+    with _KEY_TOOL_BUILD_LOCK:
+        return _cached_key_tools()
+
+
 def prewarm_key_tool_definitions() -> int:
     """Build static tool definitions outside the first chat turn."""
 
-    return len(_cached_key_tools())
+    return len(_key_tool_definitions())
 
 
 def create_key_tools() -> List[BaseTool]:
     """Return isolated tool objects backed by cached static definitions."""
 
-    return [copy(tool_definition) for tool_definition in _cached_key_tools()]
+    return [copy(tool_definition) for tool_definition in _key_tool_definitions()]
 
 
 def create_llm_facing_tools(*, probe_dependencies: bool = True) -> List[BaseTool]:

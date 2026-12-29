@@ -2238,6 +2238,17 @@ def _safe_load_chat_room_work_run_summary() -> dict[str, dict | None]:
 
 
 def _safe_load_source_collection_work_run_summary() -> dict[str, object]:
+    # The shell polls this before the first turn. Avoid importing research
+    # workflows when neither the index nor the fallback snapshot store exists.
+    # Never cache absence: a collection may start between any two polls.
+    store = work_run_store.WorkRunStore(root=work_run_store.WORK_RUNS_DIR)
+    kind = "source_collection_run"
+    try:
+        if not store.index_path(kind).exists() and not store.runs_dir(kind).exists():
+            return {"active": None, "latest": None, "activeItems": []}
+    except OSError:
+        # An inconclusive probe must still go through the regular reader.
+        pass
     try:
         from . import team_workflow_orchestration_service
 

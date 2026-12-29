@@ -43,6 +43,45 @@ def test_key_tool_factory_reuses_static_definitions_but_returns_isolated_lists()
     )
 
 
+def test_first_chat_shares_inflight_static_tool_build_with_prewarm(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from types import SimpleNamespace
+
+    building = Event()
+    release = Event()
+    chat_started = Event()
+    builds = []
+
+    def build():
+        builds.append(True)
+        building.set()
+        assert release.wait(5)
+        return [SimpleNamespace(name="shared")]
+
+    def chat():
+        chat_started.set()
+        return Key_Tools.create_key_tools()
+
+    monkeypatch.setattr(Key_Tools, "_build_key_tools", build)
+    Key_Tools._cached_key_tools.cache_clear()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            prewarm = pool.submit(Key_Tools.prewarm_key_tool_definitions)
+            try:
+                assert building.wait(5)
+                first_turn = pool.submit(chat)
+                assert chat_started.wait(5)
+            finally:
+                release.set()
+            assert prewarm.result() == 1
+            assert first_turn.result()[0].name == "shared"
+            assert first_turn.result()[0] is not Key_Tools._cached_key_tools()[0]
+            assert len(builds) == 1
+    finally:
+        Key_Tools._cached_key_tools.cache_clear()
+
+
 def test_llm_tool_filter_rechecks_runtime_availability_with_cached_definitions(monkeypatch):
     monkeypatch.setattr(Key_Tools, "_is_autoglm_search_tool_available", lambda: False)
     unavailable = {tool.name for tool in Key_Tools.create_llm_facing_tools()}
