@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.build_assistant_runtime import (
+    _is_build_header,
     build_launcher_assistant_payload,
     verify_launcher_assistant_payload,
 )
@@ -810,10 +811,24 @@ def test_records_missing_excluded_files_without_reading_installation_urls(packag
     assert not (package_fixture[-1] / "python/Lib/site-packages/root-1.0.dist-info/direct_url.json").exists()
 
 
+def test_windows_installed_python_header_classification():
+    def owned(relative):
+        return _is_build_header(relative.split("/"), "greenlet", "3.12.10")
+
+    assert owned("../../Include/greenlet/greenlet.h")
+    assert owned("../../include/site/python3.12/greenlet/greenlet.h")
+    assert not owned("../../Include/another/greenlet.h")
+    assert not owned("../../Include/greenlet/../other.h")
+    assert not owned("../../Include/greenlet/greenlet.pyd")
+    assert not owned("../../../Include/greenlet/greenlet.h")
+    assert not owned("../../include/site/python3.11/greenlet/greenlet.h")
+
+
 @pytest.mark.windows
-def test_excludes_only_distribution_owned_standard_venv_build_headers(package_fixture):
+def test_excludes_only_distribution_owned_standard_build_headers(package_fixture):
     site, output = package_fixture[2:]
-    headers = ("../../include/site/python3.12/root/root.h",
+    headers = ("../../Include/root/root.h",
+               "../../include/site/python3.12/root/root.h",
                "../../include/site/python3.12/root/detail/helper.hpp")
     with (site / "root-1.0.dist-info/RECORD").open("a", encoding="utf-8", newline="") as handle:
         csv.writer(handle).writerows((name, "", "") for name in headers)
@@ -824,6 +839,9 @@ def test_excludes_only_distribution_owned_standard_venv_build_headers(package_fi
 
 
 @pytest.mark.parametrize("relative", [
+    "../../Include/root/../private.h",
+    "../../Include/other/root.h",
+    "../../Include/root/root.dll",
     "../../include/site/python3.12/root/../private.h",
     "../../include/site/python3.12/root/detail/../../private.hpp",
     "../../../include/site/python3.12/root/root.h",

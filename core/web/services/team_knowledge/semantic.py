@@ -336,6 +336,39 @@ def _hybrid_evidence(rows: list[dict], query: str, indexed: set[str]) -> list[di
     return kept
 
 
+def _confirm_concept(query: str, ranked: list[dict], current: list, dimension: int) -> bool:
+    """Rescue only a corroborated first choice after an empty hybrid search.
+
+    Use the same authorized chunks, without expanding names, codes or dates.
+    The second view must strengthen the original lead, not replace the winner.
+    """
+    if len(ranked) < 2 or not re.fullmatch(r"[\u4e00-\u9fff，、？?。 ]{6,128}", query):
+        return False
+    first = ranked[0]
+    score = first["vectorScore"]
+    if score < 0.25 or score <= ranked[1]["vectorScore"]:
+        return False
+    try:
+        vector = embeddings.encode(["相关概念：" + query], purpose="query", cache_dir=_cache_dir())[0]
+        norm = math.sqrt(sum(value ** 2 for value in vector))
+        if len(vector) != dimension or not math.isfinite(norm) or norm <= 0:
+            return False
+    except (RuntimeError, ValueError, IndexError):
+        return False
+
+    winner = index._record_id_for_item(first)
+    confirmed = runner_up = 0.0
+    for candidate, chunks in current:
+        best = max(sum(a * b for a, b in zip(vector, row["vector"])) for row in chunks) / norm
+        if index._record_id_for_item(candidate) == winner:
+            confirmed = best
+        else:
+            runner_up = max(runner_up, best)
+    # Voyage-4-nano cosine. Require both a gain over the raw question and
+    # separation from competitors. Never lower the general hybrid cutoff.
+    return confirmed >= max(0.30, score + 0.05, runner_up + 0.03)
+
+
 def rank_candidates(candidates: list[dict], query: str, *, mode: str) -> tuple[list[dict], dict]:
     """Cosine/RRF after ACL and lifecycle filtering, with truthful fallback status."""
     state = embeddings.readiness(cache_dir=_cache_dir())
@@ -418,4 +451,8 @@ def rank_candidates(candidates: list[dict], query: str, *, mode: str) -> tuple[l
               "searchMode": "hybrid", "matchReason": "hybrid_rrf"} for key, value in scores.items()]
     fused.sort(key=lambda row: (-row["rrfScore"], index._record_id_for_item(row)))
     indexed = {index._record_id_for_item(row) for row, _ in current}
-    return _hybrid_evidence(fused, query, indexed), info
+    kept = _hybrid_evidence(fused, query, indexed)
+    if not kept and not lexical and _confirm_concept(query, vector_ranked, current, expected_dimension):
+        # Without lexical hits the fused order is the vector order.
+        kept = fused[:1]
+    return kept, info

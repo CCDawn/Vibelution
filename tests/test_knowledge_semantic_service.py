@@ -580,3 +580,41 @@ def test_offline_warmup_only_for_prepared_unloaded_index(tmp_path, monkeypatch):
     state.update(loaded=True)
     semantic.warm_prepared_model()
     assert calls == [{"purpose": "query", "cache_dir": tmp_path / "model-cache"}]
+
+
+def test_empty_hybrid_confirms_only_the_original_winner(tmp_path, monkeypatch):
+    _adapter(monkeypatch)
+    monkeypatch.setattr(index, "_index_root", lambda: tmp_path)
+    rows = []
+    for key, vector in (("first", [0.33, math.sqrt(1 - 0.33**2)]),
+                        ("other", [0.30, -math.sqrt(1 - 0.30**2)])):
+        row = {"knowledgeItemId": key, "knowledgeBaseId": "kb", "ownerType": "team",
+               "ownerId": "team", "contentHash": key, "_indexContentHash": key,
+               "_searchDocument": {"content": "示例"}}
+        index.write_index_record(row, embedding_provider="fastembed",
+            embedding_model=semantic.embeddings.DEFAULT_MODEL_NAME,
+            chunks=[{"start": 0, "end": 2, "vector": vector}])
+        rows.append(row)
+
+    query = "这个东西应该怎么用"
+    followups = []
+
+    def encode(texts, **kwargs):
+        if texts[0].startswith("相关概念："):
+            followups.append(texts[0])
+            if second is None:
+                raise RuntimeError("offline inference failed")
+            return [second]
+        return [[1.0, 0.0]]
+
+    monkeypatch.setattr(semantic.embeddings, "encode", encode)
+    second = [1.0, 0.1]
+    hits, _ = semantic.rank_candidates(rows, query, mode="hybrid")
+    assert [row["knowledgeItemId"] for row in hits] == ["first"]
+    assert hits[0]["vectorScore"] == 0.33
+    for second in ([1.0, -0.2], [1.0, 0.01], [0.0, 0.0], [1.0], None):
+        assert not semantic.rank_candidates(rows, query, mode="hybrid")[0]
+    assert len(followups) == 6
+    assert not semantic.rank_candidates(rows, "XQ994" + query, mode="hybrid")[0]
+    assert not semantic.rank_candidates(rows[:1], query, mode="hybrid")[0]
+    assert len(followups) == 6

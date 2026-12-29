@@ -215,9 +215,26 @@ def test_hybrid_golden_set_semantic_layer(eval_env, monkeypatch, record_property
     # 本来就是 rank 1，RRF 融合后不会掉出 top-5。
     assert hits["exact"] >= BM25_EXACT_FLOOR, misses
     assert hits["dated"] >= BM25_DATED_FLOOR, misses
-    # 语义层对口语化查询的下限暂设 0：首次真实模型跑通后按实测值收紧此棘轮
-    # （BAAI/bge-small-zh-v1.5 应能桥接"死记硬背"→过拟合这类转述）。
-    assert hits["colloquial"] >= 0, misses
+    colloquial = [(query, expected) for group, query, expected in GOLDEN_QUERIES if group == "colloquial"]
+    assert hits["colloquial"] == len(colloquial), misses
+
+    auto_hits = 0
+    for query, expected in colloquial:
+        response = unified_knowledge_search_service.search_unified_memory(
+            agent_id=eval_env["lead"]["agentId"],
+            knowledge_base_id=eval_env["base"]["knowledgeBaseId"],
+            query=query, query_mode="auto", limit=TOP_N,
+        )
+        assert response["request"]["effectiveQueryMode"] == "hybrid"
+        found = {row["knowledgeItemId"] for row in response["results"] if row["resultType"] == "knowledge_item"}
+        assert expected <= found, query
+        auto_hits += 1
+    record_property("auto_top5_colloquial", auto_hits)
+    record_property("auto_top5_colloquial_total", len(colloquial))
+
+    for unrelated in ("路由器上不了网怎么办", "孩子数学落后怎么办", "猫咪不吃东西怎么办",
+                      "怎么申请明天请假", "如何查询公交到站时间", "怎么注销这个账号"):
+        assert not _search_ids(eval_env, unrelated, "hybrid"), unrelated
 
     payload = retrieval.search_knowledge_items(
         agent_id=eval_env["lead"]["agentId"],

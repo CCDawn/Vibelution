@@ -378,15 +378,21 @@ def _validate_pth(path: Path, site: Path, owner: str) -> None:
 
 
 def _is_build_header(parts: list[str], owner: str, python_version: str) -> bool:
-    """Recognize only venv's distribution-owned C/C++ development headers."""
+    """Exclude distribution-owned C/C++ headers for venv and Windows CPython."""
     python_abi_dir = "python" + ".".join(python_version.split(".")[:2])
-    if len(parts) < 7 or parts[:5] != ["..", "..", "include", "site", python_abi_dir]:
+    if parts[:5] == ["..", "..", "include", "site", python_abi_dir]:
+        owned = parts[5:]
+    elif parts[:3] == ["..", "..", "Include"]:
+        owned = parts[3:]
+    else:
+        return False
+    if len(owned) < 2 or canonicalize_name(owned[0]) != owner:
         return False
     try:
-        _relative("/".join(parts[5:]))
+        _relative("/".join(owned))
     except ValueError:
         return False
-    return canonicalize_name(parts[5]) == owner and PurePosixPath(parts[-1]).suffix.lower() in {".h", ".hpp"}
+    return PurePosixPath(owned[-1]).suffix.lower() in {".h", ".hpp"}
 
 
 # Explicit allowlist for RECORD line-ending recovery, scoped by distribution
