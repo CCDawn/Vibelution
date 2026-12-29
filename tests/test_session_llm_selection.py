@@ -145,11 +145,11 @@ def _model_choices() -> list[dict]:
 
 def test_session_llm_options_expose_current_model_and_effort(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(session_service, "_ensure_session_conversation_record", lambda *_a, **_k: True)
-    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda _session_id: "agent-live")
-    monkeypatch.setattr(session_service, "_session_fixed_model_choice", lambda _session_id: _model_choices()[0])
+    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda _session_id, **_kwargs: "agent-live")
+    monkeypatch.setattr(session_service, "_session_llm_model_choices", _model_choices)
     monkeypatch.setattr(
-        session_service,
-        "get_agent",
+        session_service.agent_directory_service,
+        "get_agent_parameter_snapshot",
         lambda agent_id, **_kwargs: {
             "agentId": agent_id,
             "configRevision": 7,
@@ -185,10 +185,10 @@ def test_session_llm_options_names_archived_agent_read_only(monkeypatch: pytest.
     """An archived Agent must surface the read-only archive reason, not a misleading 'no config'."""
 
     monkeypatch.setattr(session_service, "_ensure_session_conversation_record", lambda *_a, **_k: True)
-    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda _session_id: "agent-archived")
+    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda _session_id, **_kwargs: "agent-archived")
     monkeypatch.setattr(
-        session_service,
-        "get_agent",
+        session_service.agent_directory_service,
+        "get_agent_parameter_snapshot",
         lambda agent_id, **_kwargs: {"agentId": agent_id, "status": "archived"},
     )
     with pytest.raises(session_service.SessionValidationError, match="已归档"):
@@ -211,8 +211,8 @@ def test_session_llm_options_chain_ensures_and_loads_chat_state_once(monkeypatch
     monkeypatch.setattr(session_service, "_ensure_session_conversation_record", _fake_ensure)
     monkeypatch.setattr(session_service, "load_session_chat_state", _fake_load_chat_state)
     monkeypatch.setattr(
-        session_service,
-        "get_agent",
+        session_service.agent_directory_service,
+        "get_agent_parameter_snapshot",
         lambda agent_id, **_kwargs: {
             "agentId": agent_id,
             "configRevision": 1,

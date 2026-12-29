@@ -7555,7 +7555,7 @@ def test_capture_session_ui_stream_keeps_responding_stage_across_answer_flushes(
 
 def test_capture_session_ui_stream_emits_responding_mid_stream_via_progressive_deltas(tmp_path, monkeypatch):
     """⑦b 真实写入路径回归：正文以渐进小 delta 走 text batcher（delta 快速投影），
-    首次过批阈值即发射 responding——必须发生在流中（终态回调之前），且每 turn
+    首段可见正文即发射 responding——必须发生在流中（终态回调之前），且每 turn
     恰好一次。真实链路上 interim_text_delta 转发修复后，这也是 UI 可观测的时序。"""
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     lifecycle_events: list[dict] = []
@@ -7588,11 +7588,11 @@ def test_capture_session_ui_stream_emits_responding_mid_stream_via_progressive_d
         ]
 
     with session_service._capture_session_ui_stream("session-live-answer-3", capture):
-        # 阈值以下的 delta 只进 batcher 缓冲，不发布、不触发 responding。
-        stub_ui.stream_response("短", done=False)
         assert responding_rows() == []
-        # 累计跨过批阈值：首次 content 落盘必须在此刻（流中）发出 responding，
-        # 而不是等到终态回调。
+        # 即使只有一个字，首段正文也应立即触发 responding。
+        stub_ui.stream_response("短", done=False)
+        assert len(responding_rows()) == 1
+        # 后续跨过批阈值时沿用同一条状态。
         stub_ui.stream_response("第一段正文内容足够长，直接跨过批处理刷新的长度阈值边界。", done=False)
         assert len(responding_rows()) == 1
         # 后续 flush 与终态权威正文（done=True 替换语义）都不得叠加新 responding。
@@ -8188,7 +8188,9 @@ def test_capture_session_ui_stream_flushes_slow_tiny_response_deltas(tmp_path, m
     content_updates = [item for item in live_updates if "content" in item]
     assert capture.content == "慢速回答"
     assert [item["content"] for item in content_updates] == [
+        "慢",
         "慢速",
+        "慢速回",
         "慢速回答",
         "慢速回答",
     ]

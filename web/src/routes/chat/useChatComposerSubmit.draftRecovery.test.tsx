@@ -17,6 +17,7 @@ import { flushPendingSessionDraftWrites, readStoredSessionDrafts, resetChatDraft
 
 vi.mock("../../api/chat", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../api/chat")>(),
+  prepareSessionSubmit: vi.fn(),
   submitSessionMessage: vi.fn(),
   stopSessionTurn: vi.fn(),
   uploadSessionImageAttachment: vi.fn(),

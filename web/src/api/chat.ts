@@ -1,4 +1,4 @@
-import { fetchJson, fetchJsonWithTimeout, isFetchJsonHttpError } from "./client";
+import { fetchJson, fetchJsonWithTimeout, getControlToken, isFetchJsonHttpError } from "./client";
 import type { SessionReferenceAttachment,
   ChatRoomDetail,
   ChatRoomMode,
@@ -817,6 +817,13 @@ export type SessionContinuationExpectation = {
   ledgerSeq: number;
   agentId: string;
 };
+
+/** Overlap the same-origin control read with typing. Never send draft data or
+ * extend the client's expiry. A failed warmup leaves submit on its normal path.
+ */
+export function prepareSessionSubmit(): void {
+  void getControlToken().catch(() => {});
+}
 
 export function submitSessionMessage(
   sessionId: string,

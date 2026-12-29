@@ -8,8 +8,6 @@ Late-bound facade keeps monkeypatches stable.
 
 from __future__ import annotations
 
-import contextvars
-
 import copy
 
 import hashlib
@@ -194,95 +192,16 @@ def _session_llm_model_choices() -> list[dict[str, Any]]:
     return choices
 
 
-_LLM_OPTIONS_CHAIN_MEMO: contextvars.ContextVar[dict[str, dict[str, Any]] | None] = contextvars.ContextVar(
-    "session_llm_options_chain_memo",
-    default=None,
-)
-_LLM_OPTIONS_CHAIN_UNSET = object()
-
-
-def _llm_options_chain_slot(session_id: str) -> dict[str, Any] | None:
-    """Return the per-session memo slot active inside one get_session_llm_options call.
-
-    A single GET fans out into repeated ensure + chat-state reads (top-level
-    guard, reasoning-effort snapshot, fixed-model choice). The chain memo
-    collapses them to one real ensure and one real chat-state read per session
-    without changing any collaborator signature, so late-bound collaborators
-    (and their monkeypatched test fakes) keep working unchanged.
-    """
-    chain = _LLM_OPTIONS_CHAIN_MEMO.get()
-    if not isinstance(chain, dict):
-        return None
-    normalized_session_id = str(session_id or "").strip()
-    slot = chain.get(normalized_session_id)
-    if not isinstance(slot, dict):
-        slot = {
-            "ensure": _LLM_OPTIONS_CHAIN_UNSET,
-            "agent_id": _LLM_OPTIONS_CHAIN_UNSET,
-        }
-        chain[normalized_session_id] = slot
-    return slot
-
-
-def _llm_options_chain_ensure(session_id: str, *, source: str) -> bool:
-    """Run ``_ensure_session_conversation_record`` once per GET chain.
-
-    Read paths never block on the directory SQLite upsert: inside the chain the
-    ensure is recorded with ``sync_wait=False`` and the result is memoized.
-    """
+def _session_agent_id_snapshot(session_id: str, *, parameter_read_source: str = "") -> str:
     s = _service()
     normalized_session_id = str(session_id or "").strip()
-    slot = _llm_options_chain_slot(normalized_session_id)
-    if slot is None:
-        return bool(
-            s._ensure_session_conversation_record(
-                normalized_session_id,
-                source=source,
-            )
-        )
-    if slot["ensure"] is _LLM_OPTIONS_CHAIN_UNSET:
-        # Inside the GET chain this ensure is a pure read: re-syncing an
-        # existing row must not refresh the directory recency stamp, or a
-        # bare options read (e.g. the financial team's readiness probe) would
-        # reorder the user's session list without any real interaction.
-        slot["ensure"] = bool(
-            s._ensure_session_conversation_record(
-                normalized_session_id,
-                source=source,
-                sync_wait=False,
-                touch_recency=False,
-            )
-        )
-    return bool(slot["ensure"])
-
-
-def _session_agent_id_snapshot(session_id: str) -> str:
-    s = _service()
-    normalized_session_id = str(session_id or "").strip()
-    slot = _llm_options_chain_slot(normalized_session_id)
-    if slot is not None:
-        if slot["agent_id"] is not _LLM_OPTIONS_CHAIN_UNSET:
-            cached_agent_id = slot["agent_id"]
-            if cached_agent_id is None:
-                raise s.SessionNotFoundError(f"Session not found: {normalized_session_id}")
-            return str(cached_agent_id)
-        if not _llm_options_chain_ensure(
-            normalized_session_id,
-            source="session.agent_id.snapshot",
-        ):
-            slot["agent_id"] = None
-            raise s.SessionNotFoundError(f"Session not found: {normalized_session_id}")
-        with s._CHAT_STATE_LOCK:
-            conversation = s.load_session_chat_state(s.PROJECT_ROOT, normalized_session_id)
-            if conversation is None:
-                slot["agent_id"] = None
-                raise s.SessionNotFoundError(f"Session not found: {normalized_session_id}")
-            agent_id = str(conversation.get("agent_id") or conversation.get("agentId") or "").strip()
-        slot["agent_id"] = agent_id
-        return agent_id
+    # Parameter GETs only read the binding. Keep the normal synchronous
+    # ensure for mutation and execution callers.
     if not s._ensure_session_conversation_record(
         normalized_session_id,
-        source="session.agent_id.snapshot",
+        source=parameter_read_source or "session.agent_id.snapshot",
+        sync_wait=not parameter_read_source,
+        touch_recency=not parameter_read_source,
     ):
         raise s.SessionNotFoundError(f"Session not found: {normalized_session_id}")
     with s._CHAT_STATE_LOCK:
@@ -292,31 +211,35 @@ def _session_agent_id_snapshot(session_id: str) -> str:
         return str(conversation.get("agent_id") or conversation.get("agentId") or "").strip()
 
 
+def _session_parameter_agent(session_id: str, *, source: str) -> dict[str, Any]:
+    """Read one detached registry revision without hydrating UI activity."""
+    s = _service()
+    agent_id = s._session_agent_id_snapshot(session_id, parameter_read_source=source)
+    agent = s.agent_directory_service.get_agent_parameter_snapshot(agent_id) if agent_id else None
+    return _validate_parameter_agent(agent)
+
+
+def _validate_parameter_agent(agent: dict[str, Any] | None) -> dict[str, Any]:
+    s = _service()
+    if isinstance(agent, dict) and str(agent.get("status") or "").strip() == "archived":
+        raise s.SessionValidationError("会话所属 Agent 已归档，此会话仅供只读查看。")
+    if not isinstance(agent, dict):
+        raise s.SessionValidationError("当前会话没有可用的 Agent 配置。")
+    return agent
+
+
 def get_session_llm_options(session_id: str) -> dict[str, Any]:
+    from .session_ops import _agent_fixed_model_choice
+
     s = _service()
     normalized_session_id = str(session_id or "").strip()
-    chain_token = _LLM_OPTIONS_CHAIN_MEMO.set({})
-    try:
-        if not _llm_options_chain_ensure(
-            normalized_session_id,
-            source="session.llm_options",
-        ):
-            raise s.SessionNotFoundError(f"Session not found: {normalized_session_id}")
-        agent_id = s._session_agent_id_snapshot(normalized_session_id)
-        agent = s.get_agent(agent_id, include_archived=True) if agent_id else None
-        if isinstance(agent, dict) and str(agent.get("status") or "").strip() == "archived":
-            raise s.SessionValidationError("会话所属 Agent 已归档，此会话仅供只读查看。")
-        if not isinstance(agent, dict):
-            raise s.SessionValidationError("当前会话没有可用的 Agent 配置。")
-        chain_slot = _llm_options_chain_slot(normalized_session_id)
-        if chain_slot is not None:
-            chain_slot["agent"] = agent
-        model = s._session_fixed_model_choice(normalized_session_id)
-        return _session_llm_options_from_agent(
-            normalized_session_id, agent, model, choices=s._session_llm_model_choices(),
-        )
-    finally:
-        _LLM_OPTIONS_CHAIN_MEMO.reset(chain_token)
+    agent = _session_parameter_agent(normalized_session_id, source="session.llm_options")
+    model_ref = s.agent_dialogue_model_id(agent)
+    if not model_ref:
+        raise s.SessionValidationError("当前会话的 Agent 尚未绑定对话模型。")
+    choices = s._session_llm_model_choices()
+    model = _agent_fixed_model_choice(model_ref, choices)
+    return _session_llm_options_from_agent(normalized_session_id, agent, model, choices=choices)
 
 
 def _session_llm_options_from_agent(

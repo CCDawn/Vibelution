@@ -16,7 +16,8 @@ import { useChatComposerTurnMutations } from "./useChatComposerTurnMutations";
 import { liveComposerDraftOr, resetLiveComposerDraftsForTests } from "./composerLiveDraft";
 
 vi.mock("../../api/chat", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../api/chat")>(), submitSessionMessage: vi.fn(),
+  ...await importOriginal<typeof import("../../api/chat")>(),
+  prepareSessionSubmit: vi.fn(), submitSessionMessage: vi.fn(),
 }));
 vi.mock("./chatSessionDetailHelpers", async (importOriginal) => ({
   ...await importOriginal<typeof import("./chatSessionDetailHelpers")>(), fetchSessionDetailWindow: vi.fn(),

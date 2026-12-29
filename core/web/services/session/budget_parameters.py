@@ -22,6 +22,8 @@ from core.orchestration.session_budget_resolve import (
     validate_session_budget_override,
 )
 
+from .agent_runtime import _session_parameter_agent, _validate_parameter_agent
+
 _UNCHANGED: Any = object()
 
 
@@ -35,39 +37,10 @@ def _service():
     return session_service
 
 
-def _session_budget_agent(session_id: str, *, source: str, sync_wait: bool = True) -> dict[str, Any]:
-    s = _service()
-    normalized_session_id = str(session_id or "").strip()
-    if not normalized_session_id:
-        raise s.SessionNotFoundError("Session not found")
-    if not s._ensure_session_conversation_record(
-        normalized_session_id,
-        source=source,
-        sync_wait=sync_wait,
-    ):
-        raise s.SessionNotFoundError(f"Session not found: {normalized_session_id}")
-    agent_id = s._session_agent_id_snapshot(normalized_session_id)
-    agent = s.get_agent(agent_id, include_archived=True) if agent_id else None
-    return _validate_budget_agent(agent)
-
-
-def _validate_budget_agent(agent: dict[str, Any] | None) -> dict[str, Any]:
-    s = _service()
-    if isinstance(agent, dict) and str(agent.get("status") or "").strip() == "archived":
-        raise s.SessionValidationError("会话所属 Agent 已归档，此会话仅供只读查看。")
-    if not isinstance(agent, dict):
-        raise s.SessionValidationError("当前会话没有可用的 Agent 配置。")
-    return agent
-
-
 def get_session_budget_parameters_view(session_id: str) -> dict[str, Any]:
     """Return the session budget override view plus the current CAS revision."""
 
-    agent = _session_budget_agent(
-        session_id,
-        source="session.budget_parameters.get",
-        sync_wait=False,
-    )
+    agent = _session_parameter_agent(session_id, source="session.budget_parameters.get")
     return _budget_parameters_view(agent)
 
 
@@ -124,7 +97,7 @@ def update_session_budget_parameters(
         ):
             raise s.SessionNotFoundError(f"Session not found: {normalized_session_id}")
         bound_agent_id = str(conversation.get("agent_id") or conversation.get("agentId") or "").strip()
-        agent = _validate_budget_agent(s.agent_directory_service.get_agent_parameter_snapshot(bound_agent_id))
+        agent = _validate_parameter_agent(s.agent_directory_service.get_agent_parameter_snapshot(bound_agent_id))
         agent_id = str(agent.get("agentId") or "").strip()
         current = session_budget_parameters_from_agent(agent)
         next_max_calls = (

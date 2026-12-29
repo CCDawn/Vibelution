@@ -9,8 +9,7 @@ import {
   type SetStateAction,
 } from "react";
 
-import {
-} from "../../api/chat";
+import { prepareSessionSubmit } from "../../api/chat";
 import { queryKeys } from "../../api/queryKeys";
 import type {
   ConversationAttachment,
@@ -413,6 +412,11 @@ export function useChatComposerSubmitActions({
     // registry synchronously and reaches `sessionDrafts` only after the typing
     // pause. Submit and edit read the live value, so no keystroke is lost and
     // nothing is sent stale.
+    // Only the start of a direct draft can initiate a read. No polling while
+    // typing and no extra work on subsequent keystrokes or draft clearing.
+    if (value && !companionAgentId && !isTempSessionId(activeSessionId) && !liveComposerDraftOr(activeSessionId, "")) {
+      prepareSessionSubmit();
+    }
     writeLiveComposerDraft(activeSessionId, value);
     // Debounced localStorage persistence: drafts survive a reload/restart.
     scheduleSessionDraftSave(activeSessionId, value);
@@ -426,7 +430,7 @@ export function useChatComposerSubmitActions({
     setSessionComposerErrors((current) => (
       current[activeSessionId] ? { ...current, [activeSessionId]: "" } : current
     ));
-  }, [activeSessionId, setSessionComposerErrors, setSessionDrafts]);
+  }, [activeSessionId, companionAgentId, setSessionComposerErrors, setSessionDrafts]);
 
   const handleMentalModelEnabledChange = useCallback((enabled: boolean) => {
     setMentalModelEnabledForNextTurn(enabled);

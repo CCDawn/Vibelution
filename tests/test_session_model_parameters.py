@@ -25,10 +25,11 @@ def test_llm_options_model_and_parameters_share_one_agent_revision(monkeypatch, 
         return old if len(reads) == 1 else new
 
     monkeypatch.setattr(session_service, "_ensure_session_conversation_record", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda *_args: "agent-a")
-    monkeypatch.setattr(session_service, "get_agent", read_agent)
+    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda *_args, **_kwargs: "agent-a")
+    monkeypatch.setattr(session_service.agent_directory_service, "get_agent_parameter_snapshot", read_agent)
     monkeypatch.setattr(session_service, "_resolve_session_agent_llm", lambda *_args: SimpleNamespace(reasoning_effort_requested=runtime_effort))
-    monkeypatch.setattr(session_service, "_session_llm_model_choices", lambda: [
+    choices_reads = []
+    monkeypatch.setattr(session_service, "_session_llm_model_choices", lambda: choices_reads.append(True) or [
         {"modelId": ref, "modelRef": ref, "reasoningEffortValues": ["low", "high"], "defaultReasoningEffort": "low"}
         for ref in ("provider/model-a", "provider/model-b")
     ])
@@ -39,7 +40,7 @@ def test_llm_options_model_and_parameters_share_one_agent_revision(monkeypatch, 
 
     result = agent_runtime.get_session_llm_options("session-a")
 
-    assert len(reads) == 1
+    assert len(reads) == len(choices_reads) == 1
     assert result["model"]["modelRef"] == "provider/model-a"
     assert result["configRevision"] == 4
     assert result["contextWindow"] == 64000

@@ -72,7 +72,7 @@ import { useChatSessionMutations } from "./useChatSessionMutations";
 import { createChatWorkspaceCache } from "../chatWorkspaceCache";
 import type { AgentArchiveResponse } from "../agentWorkspaceCache";
 import { prefetchConversationView } from "../../components/conversation/prefetchConversationView";
-import { isSessionIndexQueryStaleAfterTurn } from "../../api/sessionQueryScope";
+import { shouldRefreshSessionAfterTurn } from "../../api/sessionQueryScope";
 import type { ActiveTurnStreamState } from "../../components/conversation/activeTurnStreamState";
 import type { ComposerQueueItem } from "../../components/conversation/composerFollowupQueueModel";
 import { FollowupQueueTogglePauseContext } from "../../components/conversation/ConversationFollowupQueueBar";
@@ -1826,12 +1826,12 @@ export function ChatCodingRouteWorkbench() {
     void Promise.all([
       queryClient.invalidateQueries({
         queryKey: queryKeys.sessions(),
-        predicate: (query) => isSessionIndexQueryStaleAfterTurn(query.queryKey),
+        predicate: (query) => shouldRefreshSessionAfterTurn(query.queryKey, activeSessionId, activeTurnSettledByDetail),
       }),
       queryClient.invalidateQueries({ queryKey: queryKeys.conversations() }),
       queryClient.invalidateQueries({ queryKey: queryKeys.runtimeSummary() }),
     ]);
-  }, [activeSessionId, queryClient, terminalIndexRefreshKey]);
+  }, [activeSessionId, activeTurnSettledByDetail, queryClient, terminalIndexRefreshKey]);
   useEffect(() => {
     if (!activeSessionId || !activeTurnSettledByDetail || !detail) {
       return;

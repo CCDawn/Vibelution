@@ -17,13 +17,28 @@ export function isSessionIndexQueryStaleAfterTurn(queryKey: readonly unknown[]):
     return true;
   }
   if (queryKey[1] !== "query") {
-    // Archived listing and any other members of the `sessions` family still
-    // describe the same session set, so a committed turn can change them.
-    return true;
+    // The same prefix also owns bootstrap, transcripts and editor settings.
+    // Only the list families reflect a turn's new status and recency.
+    return queryKey[1] === "agent" || queryKey[1] === "archived"
+      || queryKey[1] === "finance" || queryKey[1] === "finance-archived";
   }
   const search = queryKey[2];
   const cursor = queryKey[4];
   return !search && !cursor;
+}
+
+/** Keep terminal readback local to the session that ran the turn. */
+export function shouldRefreshSessionAfterTurn(
+  queryKey: readonly unknown[],
+  sessionId: string,
+  settledByDetail: boolean,
+): boolean {
+  if (isSessionIndexQueryStaleAfterTurn(queryKey)) return true;
+  if (queryKey[0] !== "sessions" || queryKey[1] !== sessionId) return false;
+  // A terminal delta can precede the persisted body. Once it is present,
+  // the layer settlement effect owns its one canonical readback.
+  if (queryKey.length === 2) return !settledByDetail;
+  return queryKey[2] !== "llm-options" && queryKey[2] !== "budget-parameters";
 }
 
 /** Whether a `sessions` key belongs to a search or deep-cursor page. */

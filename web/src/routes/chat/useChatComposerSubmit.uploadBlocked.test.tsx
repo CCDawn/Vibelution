@@ -45,6 +45,7 @@ vi.mock("../../api/chat", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/chat")>();
   return {
     ...actual,
+    prepareSessionSubmit: vi.fn(),
     stopSessionTurn: vi.fn(async (id: string, turnId: string) => ({
       id, activeTurnId: turnId, currentPhase: "stopping", stopRequested: true,
     }) as SessionDetail),

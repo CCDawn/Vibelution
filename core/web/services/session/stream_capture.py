@@ -156,12 +156,9 @@ _SESSION_UI_CAPTURE_CONTEXT: ContextVar[dict[str, Any]] = ContextVar(
 
 _SESSION_UI_CAPTURE_RESPONSE_BATCH_MIN_CHARS = 24
 
-# ZCode 协议合帧窗口是 30ms（continuous profile flushWindowMs=30，coalesce 保证
-# 合并后终态与逐条投递一致）；批量窗对齐 30ms 后最坏每帧只付一个窗口的固定延迟，
-# 不再叠加 120ms。字符阈值保留：快速流按下限即时冲刷（零附加延迟，冲刷更密只
-# 是帧更小，前端 rAF 调度器 smooth 每帧渲染一帧、积压≥8 或最老≥120ms 才追帧，
-# 天然合批不产生新抖动），窗口只兜慢速流的延迟上界；latency_min_chars=8 保持
-# 对 1-2 字符碎片冲刷的抑制。
+# Publish the first sanitized answer immediately. Pace subsequent snapshots
+# from the last publication, so an already slow stream does not wait for
+# another token just to start the next 30 ms window. Bursts still batch by size.
 _SESSION_UI_CAPTURE_RESPONSE_BATCH_MAX_LATENCY_SECONDS = 0.03
 
 _SESSION_UI_CAPTURE_RESPONSE_BATCH_LATENCY_MIN_CHARS = 8
@@ -1578,7 +1575,7 @@ class _SessionUiCaptureTextBatcher:
     _pending_thought_started_at: float = 0.0
     _published_thought_text: str = ""
     _pending_response_content: str = ""
-    _pending_response_started_at: float = 0.0
+    _response_published_at: float | None = None
     _published_response_content: str = ""
     _thought_sanitizer: _IncrementalStreamTextSanitizer | None = field(
         default=None, init=False, repr=False, compare=False
@@ -1641,7 +1638,6 @@ class _SessionUiCaptureTextBatcher:
             self.flush_thought(feedback_events=feedback_events)
 
     def note_response(self, content: str, *, done: bool = False) -> None:
-        s = _service()
         cleaned = self._response_sanitizer_state().sanitize(str(content or "").strip())
         if not cleaned:
             if done:
@@ -1649,8 +1645,6 @@ class _SessionUiCaptureTextBatcher:
             return
         self.flush_thought()
         self._pending_response_content = cleaned
-        if self._pending_response_started_at <= 0:
-            self._pending_response_started_at = s._perf_counter()
         if done or self._should_flush_response(cleaned):
             self.flush_response()
 
@@ -1684,12 +1678,10 @@ class _SessionUiCaptureTextBatcher:
         pending = self._pending_response_content
         if not pending:
             self._pending_response_content = ""
-            self._pending_response_started_at = 0.0
             return
         content = self._response_publish_sanitizer_state().sanitize(pending)
         if not content:
             self._pending_response_content = ""
-            self._pending_response_started_at = 0.0
             return
         if content != self._published_response_content:
             live_content = self._response_live_sanitizer_state().sanitize(content)
@@ -1701,8 +1693,8 @@ class _SessionUiCaptureTextBatcher:
                 content_sanitized=True,
             )
             self._published_response_content = content
+            self._response_published_at = s._perf_counter()
         self._pending_response_content = ""
-        self._pending_response_started_at = 0.0
 
     def clear_thought(self) -> None:
         s = _service()
@@ -1726,7 +1718,7 @@ class _SessionUiCaptureTextBatcher:
         if self._response_live_sanitizer is not None:
             self._response_live_sanitizer.reset()
         self._pending_response_content = ""
-        self._pending_response_started_at = 0.0
+        self._response_published_at = None
         self._published_response_content = ""
         s._set_session_live_output(self.session_id, turn_id=self.capture.turn_id, content="")
 
@@ -1755,15 +1747,11 @@ class _SessionUiCaptureTextBatcher:
         pending_chars = len(content if replace else pending_delta)
         if pending_chars >= max(1, int(self.response_batch_min_chars or 1)):
             return True
-        if self._pending_response_started_at <= 0:
-            return False
-        elapsed = s._perf_counter() - self._pending_response_started_at
-        if elapsed < max(0.0, float(self.response_batch_max_latency_seconds or 0.0)):
-            return False
-        latency_min_chars = max(1, int(self.response_batch_latency_min_chars or 1))
-        if pending_chars >= latency_min_chars:
-            return True
-        return pending_chars > 0
+        return pending_chars > 0 and (
+            self._response_published_at is None
+            or s._perf_counter() - self._response_published_at >= self.response_batch_max_latency_seconds
+        )
+
 
 def _seed_capture_from_live_feedback_events(session_id: str, capture: SessionTurnCapture) -> None:
     s = _service()
