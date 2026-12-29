@@ -7,7 +7,7 @@ from typing import Any, Union
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
-from core.web.routes.autonomous_research import router as autonomous_router
+from core.web.routes.autonomous_research import register_autonomous_research_routes
 from core.web.routes.dev_team_tasks import register_dev_team_task_routes
 from core.web.routes.generic_team_workflows import register_generic_team_workflow_routes
 from core.web.routes.teams_catalog_models import (
@@ -48,7 +48,7 @@ from core.web.services.team_service import (
 )
 
 router = APIRouter(tags=["teams"])
-router.include_router(autonomous_router)
+register_autonomous_research_routes(router)
 register_dev_team_task_routes(router)
 register_generic_team_workflow_routes(router)
 

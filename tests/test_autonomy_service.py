@@ -5,11 +5,11 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from core.research.autonomy.contracts import ROLES, Mission
-from core.web.routes.autonomous_research import router
+from core.web.routes.autonomous_research import register_autonomous_research_routes
 from core.web.services.team import team_admission
 from core.web.services.team_workflow.autonomous import (
     advice,
@@ -190,6 +190,8 @@ def test_stop_pending_cannot_resume_or_create_another_task(journal, monkeypatch)
 
 def test_http_does_not_trust_unprivileged_command(roster, monkeypatch):
     app = FastAPI()
+    router = APIRouter()
+    register_autonomous_research_routes(router)
     app.include_router(router)
     monkeypatch.setattr("core.web.control.validate_control_request", lambda r: "denied")
     with TestClient(app) as client:

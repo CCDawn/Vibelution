@@ -11,7 +11,7 @@ from core.web.services.team_workflow.research_runtime.operator_authorization imp
     server_operator_scope_from_http,
 )
 
-router = APIRouter(prefix="/teams/{team_id}/autonomous-research")
+PREFIX = "/teams/{team_id}/autonomous-research"
 
 
 class Start(Contract):
@@ -50,50 +50,47 @@ def _command(request, command, fn, *args, **kwargs):
         raise HTTPException(403, detail="command_forbidden") from exc
 
 
-@router.get("/runs", response_model=Runs)
-def runs(team_id: str):
-    return Runs(runs=_call(checkpoints.recent, team_id))
+def register_autonomous_research_routes(router: APIRouter) -> None:
+    @router.get(PREFIX + "/runs", response_model=Runs)
+    def runs(team_id: str):
+        return Runs(runs=_call(checkpoints.recent, team_id))
 
+    @router.post(PREFIX + "/preview", response_model=Plan)
+    def preview(team_id: str, payload: Mission):
+        return _call(service.preview, team_id, payload)
 
-@router.post("/preview", response_model=Plan)
-def preview(team_id: str, payload: Mission):
-    return _call(service.preview, team_id, payload)
+    @router.post(PREFIX + "/runs", response_model=RunView)
+    def start(request: Request, team_id: str, payload: Start):
+        return _command(
+            request,
+            "start_catalog_run",
+            service.start,
+            team_id,
+            payload.mission,
+            payload.planHash,
+            payload.requestId,
+        )
 
+    @router.post(PREFIX + "/runs/{run_id}/resume", response_model=RunView)
+    def resume(request: Request, team_id: str, run_id: str, payload: Revision):
+        return _command(
+            request,
+            "resume_run",
+            service.command,
+            team_id,
+            run_id,
+            payload.revision,
+            stop=False,
+        )
 
-@router.post("/runs", response_model=RunView)
-def start(request: Request, team_id: str, payload: Start):
-    return _command(
-        request,
-        "start_catalog_run",
-        service.start,
-        team_id,
-        payload.mission,
-        payload.planHash,
-        payload.requestId,
-    )
-
-
-@router.post("/runs/{run_id}/resume", response_model=RunView)
-def resume(request: Request, team_id: str, run_id: str, payload: Revision):
-    return _command(
-        request,
-        "resume_run",
-        service.command,
-        team_id,
-        run_id,
-        payload.revision,
-        stop=False,
-    )
-
-
-@router.post("/runs/{run_id}/stop", response_model=RunView)
-def stop(request: Request, team_id: str, run_id: str, payload: Revision):
-    return _command(
-        request,
-        "cancel_run",
-        service.command,
-        team_id,
-        run_id,
-        payload.revision,
-        stop=True,
-    )
+    @router.post(PREFIX + "/runs/{run_id}/stop", response_model=RunView)
+    def stop(request: Request, team_id: str, run_id: str, payload: Revision):
+        return _command(
+            request,
+            "cancel_run",
+            service.command,
+            team_id,
+            run_id,
+            payload.revision,
+            stop=True,
+        )
