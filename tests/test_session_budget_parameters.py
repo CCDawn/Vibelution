@@ -89,16 +89,31 @@ def test_budget_parameters_get_maps_not_found_and_validation(monkeypatch: pytest
     assert invalid.status_code == 422
 
 
+def test_budget_read_ensures_once_without_directory_wait_or_recency_change(monkeypatch):
+    calls = []
+    monkeypatch.setattr(session_service, "_ensure_session_conversation_record",
+                        lambda sid, **kwargs: calls.append((sid, kwargs)) or True)
+    monkeypatch.setattr(session_service, "load_session_chat_state", lambda *_: {"agentId": "a"})
+    monkeypatch.setattr(agent_directory_service, "get_agent_parameter_snapshot",
+                        lambda aid: {"agentId": aid, "configRevision": 5})
+    monkeypatch.setattr(session_service, "get_agent", lambda *_a, **_k: pytest.fail("hydrated activity"))
+
+    assert session_service.get_session_budget_parameters_view("session-a")["revision"] == 5
+    assert calls == [("session-a", {
+        "source": "session.budget_parameters.get", "sync_wait": False, "touch_recency": False,
+    })]
+
+
 def test_budget_agent_lookup_names_archived_agent_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
     """An archived Agent must surface the read-only archive reason, not a misleading 'no config'."""
 
     from core.web.services.session import budget_parameters as budget_parameters_module
 
     monkeypatch.setattr(session_service, "_ensure_session_conversation_record", lambda *_a, **_k: True)
-    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda _session_id: "agent-archived")
+    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda _session_id, **_kw: "agent-archived")
     monkeypatch.setattr(
-        session_service,
-        "get_agent",
+        agent_directory_service,
+        "get_agent_parameter_snapshot",
         lambda agent_id, **_kwargs: {"agentId": agent_id, "status": "archived"},
     )
     with pytest.raises(session_service.SessionValidationError, match="已归档"):
@@ -251,7 +266,7 @@ def budget_service_env(monkeypatch: pytest.MonkeyPatch):
     }
     stub = _BudgetRegistryStub(agent)
     monkeypatch.setattr(session_service, "_ensure_session_conversation_record", lambda *_a, **_k: True)
-    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda _sid: "agent-1")
+    monkeypatch.setattr(session_service, "_session_agent_id_snapshot", lambda _sid, **_kw: "agent-1")
     monkeypatch.setattr(session_service, "_ensure_session_mutable", lambda *_a, **_k: {"agent_id": "agent-1"})
     monkeypatch.setattr(session_service, "get_agent", lambda _aid, **_k: dict(agent))
     monkeypatch.setattr(agent_directory_service, "get_agent_parameter_snapshot", lambda _aid, **_k: dict(agent))

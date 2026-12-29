@@ -218,6 +218,16 @@ and frontend retry controls are not connected to this endpoint here.
 | SSE `assistant_delta` / `session_detail` publish | `publish.py` |
 | detail/list DTO projection | `projection.py` |
 
+Session parameter GETs resolve the binding once without waiting for the
+directory write or touching an existing row's recency. Both views read the
+repaired registry's parameter snapshot. The current model and menu share
+one candidate list. Mutation and execution callers retain synchronous ensure.
+
+The answer batcher publishes the first sanitized text immediately. Subsequent
+callbacks publish at 24 pending characters or 30 ms since the previous publish.
+This is a callback-driven window, with explicit flush on completion and segment
+boundaries. Thought batching follows its own thresholds.
+
 ## Sole-owner rules
 
 1. **One schedule/worker path** for a session turn — do not add a second executor that runs `run_single_turn` for the same session family.

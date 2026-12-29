@@ -374,14 +374,13 @@ def test_pure_read_chain_leaves_directory_recency_untouched(tmp_path, monkeypatc
 
         # The exact probe the financial GET chain runs (config collaborators
         # faked; the ensure/sync path under test stays real).
-        monkeypatch.setattr(session_service, "get_agent", lambda *_args, **_kwargs: dict(agent))
+        monkeypatch.setattr(session_service.agent_directory_service, "get_agent_parameter_snapshot", lambda *_args, **_kwargs: dict(agent))
         monkeypatch.setattr(
             session_service,
             "_resolve_session_agent_llm",
             lambda *_args, **_kwargs: SimpleNamespace(reasoning_effort_requested=""),
         )
         monkeypatch.setattr(session_service, "_session_llm_model_choices", lambda: [fake_model_choice("")])
-        monkeypatch.setattr(session_service, "_session_fixed_model_choice", fake_model_choice)
         monkeypatch.setattr(
             session_service,
             "_conversation_agent_dialogue_context_window_payload",
@@ -389,6 +388,7 @@ def test_pure_read_chain_leaves_directory_recency_untouched(tmp_path, monkeypatc
         )
         options = agent_runtime.get_session_llm_options("session-new")
         assert options["sessionId"] == "session-new"
+        assert session_service.get_session_budget_parameters_view("session-old")["revision"] == 4
 
         # The read changed neither recency nor the recency-ordered list.
         assert recencies() == recency_before

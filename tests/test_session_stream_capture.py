@@ -1066,20 +1066,37 @@ def _window_batcher(monkeypatch, published: list[dict], clock: dict):
     return stream_capture._SessionUiCaptureTextBatcher(session_id="cap-window", capture=capture)
 
 
-def test_response_flush_waits_for_30ms_window_then_flushes_any_pending(monkeypatch) -> None:
+def test_response_first_frame_is_immediate_and_bursts_coalesce_from_last_publish(monkeypatch) -> None:
     published: list[dict] = []
-    clock = {"now": 100.0}
+    clock = {"now": 0.0}
     batcher = _window_batcher(monkeypatch, published, clock)
 
     batcher.note_response("你好")
-    assert published == []  # 窗口未到、字符未到下限：不冲刷
+    assert [item["content"] for item in published] == ["你好"]
     clock["now"] += 0.02
     batcher.note_response("你好世界")
-    assert published == []  # 距首帧 20ms < 30ms：继续等
-    clock["now"] += 0.02  # 累计 40ms >= 30ms
+    assert len(published) == 1
+    clock["now"] += 0.02
     batcher.note_response("你好世界啊")
-    assert len(published) == 1  # 窗口到期后任意非空 pending 都冲刷
-    assert published[0].get("content")
+    assert published[-1]["content"] == "你好世界啊"
+    clock["now"] += 0.04
+    batcher.note_response("你好世界啊！")
+    assert len(published) == 3
+    assert published[-1]["content"] == "你好世界啊！"
+    batcher.note_response("你好世界啊！", done=True)
+    assert len(published) == 3
+
+
+def test_response_clear_resets_first_frame_and_keeps_partial_tags_hidden(monkeypatch) -> None:
+    published: list[dict] = []
+    batcher = _window_batcher(monkeypatch, published, {"now": 1.0})
+    batcher.note_response("<thi")
+    assert not published
+    batcher.note_response("<think>hidden</think>可见")
+    assert published[-1]["content"] == "可见"
+    batcher.clear_response()
+    batcher.note_response("下一段")
+    assert published[-1]["content"] == "下一段"
 
 
 def test_thought_flush_after_window_requires_latency_min_chars(monkeypatch) -> None:
