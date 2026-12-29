@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
-import { Globe } from "lucide-react";
+import { Database, FileArchive, Globe } from "lucide-react";
 import { readSantaData, santaDataCommand, type Competition, type SantaDataAction } from "../../api/kaggle";
 import { VButton, VMetricChip, VPanel, VStatusChip } from "../../components/vui";
 import { KaggleWindow } from "./KaggleWindow";
 import { SantaResearchPanel } from "./SantaResearchPanel";
 import styles from "./SantaDataPanel.styles";
 
-export function SantaDataPanel({item,zh}:{item:Competition;zh:boolean}) {
+export function SantaDataPanel({item,zh,projects}:{item:Competition;zh:boolean;projects?:()=>void}) {
   const t=(cn:string,en:string)=>zh?cn:en;
   const [open,setOpen]=useState(false);
   const close=useCallback(()=>setOpen(false),[]);
@@ -34,35 +34,40 @@ export function SantaDataPanel({item,zh}:{item:Competition;zh:boolean}) {
   };
   const disabled=mutation.isPending || !s || query.isError;
   const toggle=()=>mutation.mutate(busy?"cancel":"wait_for_download");
-  return <VPanel ariaLabel="Santa 2026" className={styles.panel}>
-    <div className={styles.row}>
-      <h2 className={styles.title}>Santa 2026</h2>
+  const title=t("比赛题集","Competition dataset");
+  const files=<VPanel ariaLabel={title} className={styles.card+" "+styles.files}>
+    <div className={styles.line}>
+      <h2><Database/>{title}</h2>
       {s && <VStatusChip tone={s.status==="verified"?"success":s.status==="failed"?"warning":"neutral"}>{labels[s.status]}</VStatusChip>}
-      <span className={styles.note}>{t("最小化总步数 · 提交已关闭","Minimize total steps · Submissions off")}</span>
     </div>
+    <div className={styles.file}><FileArchive size={20}/><div><b>santa-2026.zip</b>
+      {s?.updatedAt && <small>{t("最近检查 ","Last check ")+new Date(s.updatedAt).toLocaleString()}</small>}
+    </div></div>
     {dataset && <>
-      <div className={styles.row}>
+      <div className={styles.dataset}>
         <VMetricChip label={t("题目","Puzzles")} value={String(dataset.rows)}/>
         <VMetricChip label={t("练习题","Practice")} value={String(dataset.practice)}/>
         <VMetricChip label={t("样例步数","Sample steps")} value={String(dataset.sampleScore)}/>
       </div>
-      <p className={styles.note}>{t("最近核验的服务器文件，仅为本地复算，来源及官方成绩未确认。","Last verified local file. Origin and official score unconfirmed.")} {new Date(dataset.verifiedAt).toLocaleString()}</p>
+      <p>{t("最近核验的服务器文件，仅为本地复算，来源及官方成绩未确认。","Last verified local file. Origin and official score unconfirmed.")} {new Date(dataset.verifiedAt).toLocaleString()}</p>
     </>}
-    {(!dataset || busy) && <p className={styles.note}>{waiting
+    {(!dataset || busy) && <p>{waiting
       ? t("请在 Kaggle 数据页下载 ZIP。关闭工作台后服务器仍会等待到 ","Download the ZIP in Kaggle. The server will keep watching until ")+new Date(s.deadlineAt!).toLocaleTimeString()
-      : t("打开 Kaggle，在比赛的 Data 页下载全部数据，再检查服务器上的 santa-2026.zip。","Open Kaggle, download all data on the Data page, then check santa-2026.zip on the server.")}</p>}
+      : t("在 Kaggle 下载题集后，回到这里检查文件。合成实验无需下载。","Open Kaggle, download all data on the Data page, then check santa-2026.zip on the server.")}</p>}
     {s?.status==="failed" && <p role="status">{s.reason==="file_missing"
       ? t("服务器下载目录中还没有 santa-2026.zip。","santa-2026.zip is missing on the server.")
       : t("文件或比赛版本未通过核验，请重新下载完整题集。","The file or competition version could not be verified. Download the complete archive again.")}</p>}
     {(mutation.isError || query.isError) && <p role="alert">{t("无法更新数据状态，请在服务器工作台重试。","Cannot update data status. Retry on the server.")}</p>}
-    <div className={styles.row}>
-      <VButton variant="primary" icon={<Globe size={15}/>} onPress={()=>setOpen(true)}>{t("打开 Kaggle","Open Kaggle")}</VButton>
+    <div className={styles.fileButtons}>
       {!busy && <VButton onPress={()=>mutation.mutate("import_existing")} isDisabled={disabled}>{t("检查服务器文件","Check server file")}</VButton>}
       <VButton variant="secondary" onPress={toggle} isDisabled={disabled}>{busy?t("取消等待","Cancel"):t("等待新下载 · 10 分钟","Watch downloads · 10 min")}</VButton>
     </div>
-    {s?.updatedAt && <span className={styles.note}>{t("最近检查 ","Last check ")+new Date(s.updatedAt).toLocaleString()}</span>}
-    <SantaResearchPanel item={item} zh={zh} datasetVerified={s?.status==="verified" && !!dataset?.contract && !query.isError}/>
+  </VPanel>;
+  return <>
+    <SantaResearchPanel item={item} zh={zh} projects={projects} files={files}
+      browser={<VButton icon={<Globe size={15}/>} onPress={()=>setOpen(true)}>{t("打开 Kaggle","Open Kaggle")}</VButton>}
+      datasetVerified={s?.status==="verified" && !!dataset?.contract && !query.isError && !mutation.isPending}/>
     {open && <KaggleWindow zh={zh} close={close} url={item.snapshot.url} watching={busy}
       toggleWatch={disabled?undefined:toggle} replayed={s?.status==="verified"?dataset?.rows:undefined}/>}
-  </VPanel>;
+  </>;
 }

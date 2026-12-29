@@ -276,3 +276,9 @@ Contracts: `composers.contract.test.ts`, `source-collection/createSourceCollecti
 `generic/useWorkflowWorkspace` owns saved-definition/run queries, independent drafts, CAS errors and cache convergence. Transport and DTOs live in `api/genericTeamWorkflows.ts` and `types/genericTeamWorkflow.ts`. Input labels, types and requirements belong to the selected flow; templates are optional and bind to the team's actual members. `WorkflowArtifactDialog` renders plain-text projections from canonical Session results without storing transcript copies. Production progress has no UI timer or simulated scene selector.
 
 Layout uses VUI `VCanvasWorkbenchPage`, `WORKBENCH_LAYOUT_IDS.teams` and shared pane persistence. Each component has an adjacent `.styles.ts`; `workspace.css` only scopes the approved accent and narrow-screen touch sizes.
+
+## Shared research dashboard
+
+`TeamResearchOverview` remains read-only. Its team-scoped queries feed `TeamResearchDashboard` (latest active project or autonomous run) or the active competition summary. `ResearchDashboard` and `ResearchTrend` render member activity, counts, trend points, actions and optional details. Keep query ownership, scoring units and mutation guards in the domain adapter. Do not combine metrics across teams, projects, datasets or runs.
+
+The Santa controls reuse the same components. The campaign-local optional `proxy-comparison.json` is a server-provisioned study_store envelope containing the scoped operator, competition snapshot, proxy version and aggregate replay results only. The comparison is display-only. The job still replays the separate synthetic CSV and dataset runs never use the synthetic comparison. A missing, mismatched or unreadable comparison leaves controls and current results usable.

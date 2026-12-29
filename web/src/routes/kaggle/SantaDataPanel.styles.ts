@@ -1,1 +1,1 @@
-export { default } from "./kagglePanels.styles";
+export { default } from "../teams/ResearchDashboard.module.css";

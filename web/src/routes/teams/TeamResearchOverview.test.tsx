@@ -405,6 +405,9 @@ describe("research overview", () => {
       await act(async () => {});
       expect(section("Research ledger")).toContain("New result");
     });
+    expect(section("Team agents")).toContain("Ledger project");
+    expect(section("Agent progress")).toContain("Agent dawn");
+    expect(section("Recent experiments")).toContain("Passed");
     const ledger = section("Research ledger");
     expect(ledger).toContain("external");
     expect(ledger).toContain("Agent dawn");

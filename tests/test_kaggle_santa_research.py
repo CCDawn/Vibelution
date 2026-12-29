@@ -239,3 +239,51 @@ def test_proxy_reference_is_private_and_replayed_before_dispatch(project, monkey
     run.ds = object()
     monkeypatch.setattr(santa_research, "_load_data", lambda *_: (puzzles, initial))
     assert run._inputs() == (puzzles, initial)
+
+
+def test_proxy_comparison_scoped_and_optional(project, monkeypatch):
+    api, url, scope, body = project
+    locate = santa_research._location
+    observed = {}
+
+    def capture(cx):
+        home, campaign = locate(cx)
+        observed.update(
+            home=home,
+            scope=cx.model_dump(),
+            owner=santa_research.require_server_operator().operator_id,
+        )
+        return home, campaign
+
+    monkeypatch.setattr(santa_research, "_location", capture)
+    assert api.get(url, params=scope).json()["proxyHistory"] == []
+    home = observed.pop("home")
+    home.mkdir(exist_ok=True)
+    path = home / "proxy-comparison.json"
+    sample = [{"name": "run", "steps": 250, "improved": 10, "worse": 0}]
+    record = dict(
+        observed,
+        proxy=santa_trials.PROXY_VERSION,
+        snapshotId=body["snapshotId"],
+        comparisons=sample,
+    )
+    study_store.write(path, record)
+    assert api.get(url, params=scope).json()["proxyHistory"] == sample
+    for patch in (
+        {"owner": "another"},
+        {"scope": {}},
+        {"proxy": "obsolete"},
+        {"snapshotId": ""},
+        {"comparisons": sample * 21},
+        {"comparisons": [dict(sample[0], worse=1000)]},
+    ):
+        study_store.write(path, {**record, **patch})
+        assert api.get(url, params=scope).json()["proxyHistory"] == []
+    path.write_text("broken")
+    assert api.get(url, params=scope).json()["status"] == "idle"
+    study_store.write(path, record)
+    monkeypatch.setattr(
+        santa_research, "_current", lambda *_: santa_research.Status(source="dataset")
+    )
+    assert api.get(url, params=scope).json()["proxyHistory"] == []
+    assert not (home / "current.json").exists()

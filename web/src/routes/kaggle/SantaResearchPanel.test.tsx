@@ -136,9 +136,11 @@ describe("Santa I5 team experiment", () => {
     expect(host.textContent).toContain("4 / 15");
     const agents = host.querySelector('[aria-label="团队进展"]');
     expect(agents?.querySelectorAll("li")).toHaveLength(5);
-    expect(agents?.textContent).toContain("科研负责人等待");
-    expect(agents?.textContent).toContain("实验工程师运行中正在复算");
-    expect(agents?.textContent).toContain("独立评审员失败评审超时");
+    expect(agents?.textContent).toContain("科研负责人根据结果判断是否继续等待");
+    expect(agents?.textContent).toContain("实验工程师正在复算运行中");
+    expect(agents?.textContent).toContain("独立评审员评审超时失败");
+    expect(button("第 1 轮").getAttribute("aria-expanded")).toBe("false");
+    await press("第 1 轮");
     const round = host.querySelector('[aria-label="第 1 轮"]');
     expect(round?.querySelector("dl")?.textContent).toBe("路线 A280路线 B—组合250");
     expect(round?.textContent).toContain("改进题 50");
@@ -156,6 +158,34 @@ describe("Santa I5 team experiment", () => {
     await advance(1550);
     expect(host.textContent).toContain("已停止");
     expect(button("运行合成实验").disabled).toBe(false);
+  });
+
+  it("separates synthetic replay from live rounds and never writes on chart interactions", async () => {
+    const proxyHistory = [
+      { name: "first", steps: 41000, improved: 0, worse: 0 },
+      { name: "second", steps: 35000, improved: 120, worse: 0 },
+    ];
+    research = { ...idle, proxyHistory, runId: "batch", status: "completed", source: "proxy",
+      baseline: 35000, best: 35000, importedReference: true, rounds: [
+        { round: 1, a: 35000, b: null, best: 35000, improved: 0, overlap: 0, stepsSaved: 0, plans: [] },
+      ] };
+    await render();
+    expect(host.textContent).not.toContain("41,000");
+    expect(host.querySelector("svg[role=img]")?.getAttribute("aria-label")).toContain("35,000");
+    await press("节省步数");
+    expect(host.querySelector("svg[role=img]")?.getAttribute("aria-label")).toContain("节省步数 0");
+    expect(host.innerHTML).not.toMatch(/NaN|Infinity/);
+    await press("查看历史对照");
+    expect(host.textContent).toContain("41,000");
+    await press("second");
+    expect(host.textContent).toContain("120 题变短");
+    await press("返回本批");
+    expect(host.textContent).not.toContain("41,000");
+    research = { ...research, source: "dataset", importedReference: false };
+    await advance(15100);
+    expect(host.textContent).not.toContain("查看历史对照");
+    expect(host.textContent).not.toContain("41,000");
+    expect(posts()).toEqual([]);
   });
 
   it("enables dataset runs after the old verification action and sends the previous run ID", async () => {

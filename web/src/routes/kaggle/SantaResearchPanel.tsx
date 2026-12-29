@@ -3,8 +3,12 @@ import {
   readSantaResearch, santaResearchCommand,
   type Competition, type SantaResearch, type SantaResearchAction,
 } from "../../api/kaggle";
+import { type ReactNode } from "react";
+import { ArrowDownRight, Check, ChevronDown, ClipboardCheck, Clock3, CodeXml, Compass, FlaskConical, Layers3, LockKeyhole, Play, ScanSearch, Square } from "lucide-react";
 import { VButton, VMetricChip, VPanel, VStatusChip } from "../../components/vui";
+import { ResearchDashboard, type ResearchMember } from "../teams/ResearchDashboard";
 import styles from "./SantaResearchPanel.styles";
+import { num, useSantaResults } from "./SantaResults";
 
 type Translate = (cn: string, en: string) => string;
 const phases = [
@@ -27,61 +31,36 @@ function isActive(status: SantaResearch["status"] | undefined) {
   return status === "running" || status === "stopping";
 }
 
-function percent(value: number, limit: number) {
-  return limit > 0 ? Math.min(100, Math.max(0, 100 * value / limit)) + "%" : "0%";
+export function santaMembers(state: SantaResearch | undefined, t: Translate) {
+  const agentStatus = {
+    waiting: t("等待", "Waiting"),
+    running: t("运行中", "Running"),
+    done: t("已完成", "Done"),
+    failed: t("失败", "Failed"),
+  };
+
+  const members: ResearchMember[] = roles.map(([role, cn, en], i) => {
+    const agent = state?.agents.find(entry => entry.role === role);
+    const progress = agent?.status ?? "waiting";
+    const task = [
+      t("提出新搜索策略", "Propose strategies"), t("设计对照实验", "Design experiments"),
+      t("寻找反例", "Find counterexamples"), t("独立复核实验方案", "Review methods"),
+      t("根据结果判断是否继续", "Decide whether to continue"),
+    ][i];
+    return {
+      id: role, name: t(cn, en), icon: [FlaskConical, CodeXml, ScanSearch, ClipboardCheck, Compass][i],
+      status: agentStatus[progress as keyof typeof agentStatus] ?? progress,
+      tone: progress === "failed" ? "danger" : progress === "running" ? "accent" : progress === "done" ? "success" : "neutral",
+      note: agent?.note || task, detail: agent?.note ? task : undefined,
+    };
+  });
+  return members;
 }
 
-function RoundScores({ rounds, rows, t, format }: {
-  rounds: SantaResearch["rounds"];
-  rows: number;
-  t: Translate;
-  format: (score: number | null) => string;
-}) {
-  const maxScore = Math.max(0, ...rounds.flatMap(({ a, b, best }) => [a ?? 0, b ?? 0, best]));
-  return <div className={styles.rounds} aria-label={t("各轮结果", "Round results")}>
-    {rounds.map(({ round, a, b, best, improved, overlap, plans, stepsSaved, verdict, choice, decision }) => {
-      const title = t(`第 ${round} 轮`, `Round ${round}`);
-      const bars = [
-        [t("路线 A", "Route A"), a, styles.laneA],
-        [t("路线 B", "Route B"), b, styles.laneB],
-        [t("组合", "Combined"), best, styles.combined],
-      ] as const;
-      return <section key={round} className={styles.round} aria-label={title}>
-        <h4 className={styles.title}>{title}</h4>
-        {stepsSaved != null && <div className={styles.row}>
-          <VMetricChip label={t("本轮节省", "Steps saved")} value={format(stepsSaved)}/>
-          {verdict && <VMetricChip label={t("准入", "Admitted")} value={verdict === "both" ? "A + B" : verdict === "none" ? t("无", "None") : verdict}/>}
-          {choice && <VMetricChip label={t("负责人决策", "Lead decision")} value={choice === "stop" ? t("结束", "Stop") : t("继续", "Continue")}/>}
-        </div>}
-        {decision && <p className={styles.hint}>{decision}</p>}
-        <dl className={styles.bars}>
-          {bars.map(([label, score, tone]) => <div key={label}>
-            <div className={styles.barLabel}>
-              <dt>{label}</dt>
-              <dd className={styles.value}>{format(score)}</dd>
-            </div>
-            <div className={styles.track} aria-hidden="true">
-              {score !== null && <span className={`${styles.fill} ${tone}`} style={{ width: percent(score, maxScore) }}/>}
-            </div>
-          </div>)}
-        </dl>
-        <div>
-          <div className={styles.barLabel}>
-            <span>{t("改进题", "Improved")} <b className={styles.value}>{format(improved)}</b></span>
-            <span>{t("重叠改进题", "Overlap")} <b className={styles.value}>{format(overlap)}</b></span>
-          </div>
-          <div className={styles.track} aria-hidden="true">
-            <span className={`${styles.fill} ${styles.combined}`} style={{ width: percent(improved, rows) }}/>
-            <span className={styles.overlap} style={{ width: percent(overlap, rows) }}/>
-          </div>
-        </div>
-        {plans.some(Boolean) && <p className={styles.hint}>{plans.filter(Boolean).join(" · ")}</p>}
-      </section>;
-    })}
-  </div>;
-}
-
-export function SantaResearchPanel({ item, zh, datasetVerified }: {
+export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, projects }: {
+  browser: ReactNode;
+  files: ReactNode;
+  projects?: () => void;
   item: Competition;
   zh: boolean;
   datasetVerified: boolean;
@@ -103,9 +82,9 @@ export function SantaResearchPanel({ item, zh, datasetVerified }: {
   });
   const state = query.data;
   const active = isActive(state?.status);
-  const canStart = !!state && !active && !command.isPending && !query.isError;
+  const canStart = !!state && state.submissionEligible === false && !active && !command.isPending && !query.isError;
   const send = (action: SantaResearchAction) => command.mutate({ action, runId: state?.runId ?? null });
-  const format = (score: number | null) => score === null ? "—" : score.toLocaleString(zh ? "zh-CN" : "en-US");
+  const { trend, records } = useSantaResults(state, t);
   const status = {
     idle: t("待启动", "Ready"),
     running: t("运行中", "Running"),
@@ -114,88 +93,69 @@ export function SantaResearchPanel({ item, zh, datasetVerified }: {
     completed: t("已完成", "Completed"),
     failed: t("失败", "Failed"),
   };
-  const agentStatus = {
-    waiting: t("等待", "Waiting"),
-    running: t("运行中", "Running"),
-    done: t("已完成", "Done"),
-    failed: t("失败", "Failed"),
-  };
-
-  return <VPanel ariaLabel={t("I5 团队实验", "I5 team experiment")} className={styles.panel}>
-    <div className={styles.header}>
-      <div className={styles.row}>
-        <h3 className={styles.title}>{t("I5 团队实验", "I5 team experiment")}</h3>
-        {state && <VStatusChip role="status" tone={
-          state.status === "failed" ? "danger" : active ? "accent" : "neutral"
-        }>{status[state.status]}</VStatusChip>}
-        {query.isPending && <span className={styles.hint}>{t("读取状态中", "Loading status")}</span>}
-      </div>
-      <div className={styles.row}>
-        {active ? <VButton
-          onPress={() => send("stop")}
-          isDisabled={command.isPending || state?.status !== "running" || !state.runId}
-        >{t("停止实验", "Stop experiment")}</VButton> : <>
-          <VButton variant="primary" onPress={() => send("start_proxy")} isDisabled={!canStart}>
-            {t("运行合成实验", "Run synthetic experiment")}
-          </VButton>
-          <VButton variant="secondary" onPress={() => send("start_dataset")} isDisabled={!canStart || !datasetVerified}>
-            {t("运行题集实验", "Run dataset experiment")}
-          </VButton>
-        </>}
-      </div>
-    </div>
-    {(query.isError || command.isError) && <p role="alert" className={styles.hint}>
-      {query.isError ? t("无法读取实验状态", "Could not read experiment status") : t("实验指令未确认，请检查团队成员模型绑定和题集状态。", "Check team model bindings and the dataset before retrying.")}
-    </p>}
-    {!datasetVerified && !active && <p className={styles.hint}>{t("题集实验需要先核验 ZIP。", "Verify the ZIP to run a dataset experiment.")}</p>}
-    {state && <div className={styles.body}>
-      <div className={styles.row}>
-        <VMetricChip label={t("轮次", "Round")} value={`${state.round} / ${state.roundLimit}`}/>
-        <VMetricChip label={t("模型调用", "Model calls")} value={`${state.calls} / ${state.callLimit}`}/>
-        {state.source && <VMetricChip label={t("题数", "Puzzles")} value={format(state.rows)}/>}
-        {state.runId && state.tokens != null && <VMetricChip label={t("已核实用量", "Verified usage")} value={format(state.tokens) + " tokens"}/>}
-        {state.runId && state.elapsedSeconds != null && <VMetricChip label={t("已用时", "Elapsed")} value={state.elapsedSeconds + " s"}/>}
-        {state.model && <VMetricChip label={t("模型", "Model")} value={state.model}/>}
-      </div>
-      <ol className={styles.phases} aria-label={t("实验阶段", "Experiment phases")}>
-        {phases.map(([phase, cn, en]) => <li
-          key={phase}
-          aria-current={state.phase === phase ? "step" : undefined}
-          className={state.phase === phase ? styles.phaseCurrent : styles.phase}
-        >{t(cn, en)}</li>)}
-      </ol>
-      <ul className={styles.agents} aria-label={t("团队进展", "Team progress")}>
-        {roles.map(([role, cn, en]) => {
-          const agent = state.agents.find(entry => entry.role === role);
-          const progress = agent?.status ?? "waiting";
-          return <li key={role} className={styles.agent}>
-            <h4 className={styles.title}>{t(cn, en)}</h4>
-            <VStatusChip tone={progress === "failed" ? "danger" : progress === "running" ? "accent" : "neutral"}>
-              {agentStatus[progress as keyof typeof agentStatus] ?? progress}
-            </VStatusChip>
-            {agent?.note && <p className={styles.hint}>{agent.note}</p>}
-          </li>;
-        })}
-      </ul>
-      {state.source && <>
-        <div className={styles.row}>
-          <span className={styles.hint}>{t("总步数越低越好", "Lower total steps is better")}</span>
-          <VMetricChip label={state.importedReference ? t("历史合成对照", "Prior synthetic run") : t("基线", "Baseline")} value={format(state.baseline)}/>
-          {state.baseline != null && state.best != null && <VMetricChip label={t("累计节省", "Total steps saved")} value={format(state.baseline - state.best)}/>}
-          <VMetricChip label={t("最佳", "Best")} value={format(state.best)}/>
-          {state.source === "dataset" && <>
-            <VMetricChip label={t("历史公榜第 794 名", "Historical public rank 794")} value={format(state.bronze)}/>
-            {state.best !== null && <VMetricChip label={t("差距（最佳 − 参考）", "Gap (best − reference)")}
-              value={format(state.best - state.bronze)}/>}
-            <time className={styles.hint} dateTime={state.bronzeAt}>{state.bronzeAt.slice(0, 10)}</time>
-          </>}
+  const members = santaMembers(state, t);
+  const index = phases.findIndex(([id]) => id === state?.phase);
+  const title = t("切换比赛", "Switch competition");
+  const dataset = state?.source === "dataset";
+  return <ResearchDashboard zh={zh} label="Santa 2026" members={members} trend={trend} records={records}
+    heading={<>
+      <h1>{projects ? <VButton contentLayout="plain" variant="ghost" aria-label={title} onPress={projects}>
+        Santa 2026<ChevronDown size={20}/>
+      </VButton> : "Santa 2026"}</h1>
+      {state && <VStatusChip role="status" tone={state.status === "failed" ? "danger" : active ? "accent" :
+        state.status === "completed" ? "success" : "neutral"}>{status[state.status]}</VStatusChip>}
+      {query.isPending && <span>{t("读取状态中", "Loading status")}</span>}
+    </>}
+    meta={<>
+      <span><Layers3/>{dataset ? t("本地题集", "Local dataset") : t("合成题集", "Synthetic")}
+        {state && (state.rows || !dataset) ? " · " + num(state.rows || 1000) + t(" 题", " puzzles") : ""}</span>
+      <span><ArrowDownRight/>{t("总步数越低越好", "Lower is better")}</span>
+      <span><LockKeyhole/>{t("不提交", "Submissions off")}</span>
+    </>}
+    actions={<>
+      {active ? <VButton className={styles.cta} variant="secondary" icon={<Square size={14}/>}
+        onPress={() => send("stop")} isDisabled={command.isPending || state?.status !== "running" || !state.runId}>
+        {t("停止实验", "Stop experiment")}
+      </VButton> : <VButton variant="primary" icon={<Play size={14} fill="currentColor"/>}
+        onPress={() => send("start_proxy")} isDisabled={!canStart}>{t("运行合成实验", "Run synthetic experiment")}</VButton>}
+      {browser}
+    </>}
+    progress={<>
+      {(query.isError || command.isError) && <p role="alert">
+        {query.isError ? t("无法读取实验状态", "Could not read experiment status") :
+          t("实验指令未确认，请检查团队成员模型绑定和题集状态。", "Check team model bindings and dataset before retrying.")}
+      </p>}
+      {state?.runId && <VPanel className={styles.timeline} ariaLabel={t("本批进度", "Batch progress")}>
+        <div className={styles.runMeta}>
+          <b>{t("轮次", "Round")} {state.round} / {state.roundLimit}</b>
+          <span>{state.model}</span>
+          {state.tokens != null && <span>{num(state.tokens)} tokens</span>}
+          {state.elapsedSeconds != null && <span><Clock3 size={14}/>{state.elapsedSeconds} s</span>}
         </div>
-        <p className={styles.hint}>{state.source === "proxy"
-          ? t("1,000 道合成题，无法推算公榜排名。", "1,000 synthetic puzzles. Leaderboard rank cannot be inferred.")
-          : t("已核验的本地题集，分数与差距仅供参考。", "Verified local dataset. Scores and gaps are for reference only.")}</p>
-      </>}
-      {state.rounds.length > 0 && <RoundScores rounds={state.rounds} rows={state.rows} t={t} format={format}/>}
-      {state.reason && <p className={styles.hint}>{state.reason}</p>}
-    </div>}
-  </VPanel>;
+        <ol aria-label={t("实验阶段", "Experiment phases")}>
+          {phases.map(([id, cn, en], i) => {
+            const done = state.status === "completed" || (i < index && active && state.phase !== "done");
+            return <li key={id} aria-current={i === index ? "step" : undefined}
+              className={done ? styles.finished : i === index ? styles.current : ""}>
+              <i aria-hidden="true">{done ? <Check size={13}/> : null}</i>{t(cn, en)}
+            </li>;
+          })}
+        </ol>
+      </VPanel>}
+      {state?.reason && <p role="status">{state.reason}</p>}
+      {dataset && state && <div className={styles.reference}>
+        <VMetricChip label={t("历史公榜第 794 名", "Historical public rank 794")} value={num(state.bronze)}/>
+        {state.best !== null && <VMetricChip label={t("差距（最佳 − 参考）", "Gap (best − reference)")} value={num(state.best - state.bronze)}/>}
+        <time dateTime={state.bronzeAt}>{state.bronzeAt.slice(0, 10)}</time>
+      </div>}
+    </>}
+    usage={state ? { label: t("模型调用", "Model calls"), used: state.calls, limit: state.callLimit } : undefined}
+    aside={<>
+      {files}
+      {!active && <VButton variant="secondary" onPress={() => send("start_dataset")} isDisabled={!canStart || !datasetVerified}
+        disabledReason={!datasetVerified ? t("题集实验需要先核验 ZIP。", "Verify the ZIP first.") : undefined}>
+        {t("运行题集实验", "Run dataset experiment")}
+      </VButton>}
+      {projects && <VButton variant="ghost" className={styles.new} onPress={projects}>{t("＋ 添加比赛", "+ Add competition")}</VButton>}
+    </>}/>;
 }
