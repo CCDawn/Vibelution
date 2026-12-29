@@ -85,6 +85,17 @@ describe("research overview", () => {
     return fetchJson.mock.calls.map(([path]) => String(path));
   }
 
+  it("counts active ledger rounds when the autonomous queue is empty", async () => {
+    fetchJson.mockImplementation(async (path) => String(path).endsWith("/research-r3/workflow")
+      ? { teamId: "team-a", projects: [{ projectId: "p", title: "Ledger", rounds:
+        ["completed", "running", "reviewing", "running"].map((status, i) => ({
+          roundId: String(i), title: "Round " + i, updatedAt: "2026-12-20T00:00:00Z", status, experiments: [],
+        })) }] } : emptyResponse(String(path)));
+    await renderHome("team-a", "teamId=team-a&teamView=research");
+    await vi.waitFor(() => expect(host.textContent).toContain("Active rounds3"));
+    expect(host.textContent).not.toContain("Active runs0");
+  });
+
   it("opens the same read-only tab for a regular team and mounts controls only after a click", async () => {
     await renderHome("team-a", "teamId=team-a&teamView=research");
     expect(host.querySelector('[aria-label="Research overview"]')).toBeTruthy();

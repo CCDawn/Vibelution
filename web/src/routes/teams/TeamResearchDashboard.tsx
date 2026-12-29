@@ -64,7 +64,10 @@ export function TeamResearchDashboard({ team, lang, agentsById, ledger, runs, on
       { label: t("实验数", "Trials"), value: useRun || current ? String(experiments) : "—" },
       { label: t("轮次", "Rounds"), value: String(points.length) },
       { label: t("成员", "Members"), value: String(members.length) },
-      { label: t("自主运行中", "Active runs"), value: runs ? String(runs.filter(r => r.status === "running").length) : "—" },
+      useRun
+        ? { label: t("自主运行中", "Active runs"), value: String(runs?.filter(r => r.status === "running").length ?? 0) }
+        : { label: t("进行中轮次", "Active rounds"), value: ledger
+          ? String(sorted.filter(({ round }) => round.status === "running" || round.status === "reviewing").length) : "—" },
     ],
     source: source || t("团队科研记录", "Team research activity"),
     empty: t("暂无可绘制的轮次记录", "No round data to plot yet"),
