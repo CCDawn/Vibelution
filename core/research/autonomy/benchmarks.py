@@ -33,7 +33,28 @@ def protocol_digest(domain: str) -> str:
     )
 
 
-def _evaluate(domain: str, candidate: str, protocol_key: str) -> Observation:
+def measurement_protocol(domain: str) -> dict:
+    """Public measurement facts only. No raw fixtures or proposed conclusions."""
+    benchmark = _benchmark(domain)
+    protocol = benchmark.protocol()
+    return {
+        "digest": protocol_digest(domain),
+        "baseline": benchmark.BASELINE,
+        "metric": benchmark.METRIC_NAME,
+        "direction": benchmark.DIRECTION,
+        "samples": benchmark.SAMPLE_COUNT,
+        "paired": "同一固定样本，按相同顺序逐项测量，只能更换候选",
+        "measurement": protocol.get("measurement")
+        or f"{protocol['ranking']}, per-query rank, zero for misses beyond cutoff {protocol['cutoff']}",
+    }
+
+
+def _evaluate(
+    domain: str,
+    candidate: str,
+    protocol_key: str,
+    sample_results: dict[str, list[int]] | None = None,
+) -> Observation:
     benchmark = _benchmark(domain)
     baseline, baseline_results = benchmark.measure(benchmark.BASELINE)
     value, results = benchmark.measure(candidate)
@@ -53,6 +74,12 @@ def _evaluate(domain: str, candidate: str, protocol_key: str) -> Observation:
             "results": results,
         }
     )
+    if sample_results is not None:
+        if sample_results.setdefault(
+            benchmark.BASELINE, list(baseline_results)
+        ) != list(baseline_results):
+            raise ValueError("基线逐样本结果不一致")
+        sample_results[candidate] = list(results)
     return Observation(
         candidate=candidate,
         evidence=Evidence(
@@ -65,10 +92,12 @@ def _evaluate(domain: str, candidate: str, protocol_key: str) -> Observation:
     )
 
 
-def evaluate(domain: str, candidate: str) -> Observation:
+def evaluate(
+    domain: str, candidate: str, *, sample_results: dict[str, list[int]] | None = None
+) -> Observation:
     if candidate not in candidates(domain):
         raise ValueError("未知实验候选")
-    return _evaluate(domain, candidate, protocol_digest(domain))
+    return _evaluate(domain, candidate, protocol_digest(domain), sample_results)
 
 
 def review(domain: str, trials: list[Observation]) -> tuple[str, str]:

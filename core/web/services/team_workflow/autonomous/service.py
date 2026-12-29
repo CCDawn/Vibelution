@@ -8,7 +8,7 @@ from core.research.autonomy.contracts import Mission, RunView
 from core.web.services.team import team_admission
 
 from ..generic import native, runtime, store
-from . import advice, checkpoints, formation, ledger
+from . import advice, checkpoints, formation, ledger, rounds
 from .checkpoints import Checkpoint
 
 
@@ -17,14 +17,14 @@ def _plan(team_id, mission):
         plan = formation.plan(store.team(team_id), mission)
     except ValueError as exc:
         raise store.WorkflowError(str(exc)) from exc
-    for member in plan.members:
+    for member in plan.members + plan.pool:
         native.validate_owner(team_id, member.agentId)
     pins = advice.pins(plan)
     identity = sha256_hex(
         [
             plan.planHash,
             pins,
-            checkpoints.STRUCTURE,
+            checkpoints.structure(plan.version),
             benchmarks.protocol_digest(mission.domain),
             benchmarks.candidates(mission.domain),
         ]
@@ -59,11 +59,13 @@ def start(team_id: str, mission: Mission, plan_hash: str, request_id: str):
             plan=plan,
             status="running",
             stage="plan",
+            modelLimit=mission.maxRounds * 6 if plan.version == 2 else 0,
             revision=1,
             createdAt=datetime.now(UTC).isoformat(),
         )
         with team_admission.workflow_commit_admission(team_id):
-            if formation.plan(store.team(team_id), mission).members != plan.members:
+            fresh = formation.plan(store.team(team_id), mission)
+            if fresh.members != plan.members or fresh.pool != plan.pool:
                 raise store.Conflict("团队分工已变化。")
             checkpoints.append(Checkpoint(view=view, pins=pins), new=True)
     runtime.wake()
@@ -71,6 +73,8 @@ def start(team_id: str, mission: Mission, plan_hash: str, request_id: str):
 
 
 def _save(state, **updates):
+    if state.view.plan.version == 2:
+        updates["modelCalls"] = sum(bool(a["turnId"]) for a in state.turns.values())
     state.view = state.view.model_copy(
         update={**updates, "revision": state.view.revision + 1}
     )
@@ -109,7 +113,7 @@ def command(team_id: str, run_id: str, revision: int, *, stop: bool):
                     stopping=True,
                     reason="已请求停止，请等待模型结束后再次确认停止。",
                 )
-            if view.roundId:
+            if view.roundId or view.stage == "execute":
                 ledger.close(path.with_name("science.sqlite3"), view)
             return _save(
                 state, status="stopped", stopping=False, reason="已停止，保留已有结果。"
@@ -130,6 +134,8 @@ def command(team_id: str, run_id: str, revision: int, *, stop: bool):
 
 def _step(state, db):
     view = state.view
+    if view.plan.version == 2:
+        return rounds.step(state, db)
     mission = view.plan.mission
     use_model = mission.mode == "native"
     if view.stage == "plan":

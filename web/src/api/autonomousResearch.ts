@@ -7,19 +7,21 @@ export type Mission = {
   domain: "retrieval" | "compression";
   mode: "local" | "native";
   maxTrials: number;
+  maxRounds?: number;
 };
 
 export type Binding = {
-  role: "lead" | "proposer" | "executor" | "reviewer";
+  role: "lead" | "proposer" | "executor" | "reviewer" | "critic";
   agentId: string;
   name: string;
 };
 
 export type Plan = {
-  version: 1;
+  version: 1 | 2;
   teamId: string;
   mission: Mission;
   members: Binding[];
+  pool?: Binding[];
   planHash: string;
 };
 
@@ -40,13 +42,34 @@ export type Evidence = {
   readOnly: boolean;
 };
 
+type Observation = { candidate: string; evidence: Evidence };
+
+export type RoundView = {
+  number: number;
+  sampleResults?: Record<string, number[]>;
+  proposals: { agentId: string; name: string; candidate: string; reason: string; error: string }[];
+  critic: Binding;
+  challenge: string;
+  allocation: string;
+  options: string[];
+  trials: Observation[];
+  review: string;
+  decision: string;
+  reason: string;
+  roundId: string;
+  experimentId: string;
+};
+
 export type RunView = {
   runId: string;
   plan: Plan;
   status: "running" | "completed" | "failed" | "blocked" | "stopped";
   stopping?: boolean;
-  stage: "plan" | "propose" | "execute" | "review" | "decide" | "done";
-  trials: { candidate: string; evidence: Evidence }[];
+  stage: "plan" | "propose" | "challenge" | "allocate" | "execute" | "review" | "decide" | "done";
+  rounds?: RoundView[];
+  modelCalls?: number;
+  modelLimit?: number;
+  trials: Observation[];
   review: string;
   decision: string;
   reason: string;
