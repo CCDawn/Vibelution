@@ -472,7 +472,7 @@ async def _run_runtime_scene_retention_after_routes_ready(
 # Aligns with wait_for_web_routes / WaitForWebRoutesMiddleware (route_bootstrap).
 _ROUTES_READY_WAIT_TIMEOUT_SECONDS = 120.0
 _DEFAULT_STARTUP_PREWARM_STAGGER_SECONDS = 12.0
-_PRIMARY_SDK_GRACE_SECONDS = 2.25
+_PRIMARY_SDK_GRACE_SECONDS = 1.0
 
 
 def _startup_cache_prewarm_gate_enabled() -> bool:
@@ -774,7 +774,7 @@ async def _run_llm_warmup_after_routes_ready(
             )
             if imports is None:
                 return None
-            # Give a cold submit the CPU until its durable acknowledgement.
+            # Use the existing idle grace, ending early on a durable acknowledgement.
             # A message accepted during local imports also wakes this wait.
             # Foreground calls still load on demand, independently of this gate.
             grace = min(_PRIMARY_SDK_GRACE_SECONDS, _startup_prewarm_stagger_seconds())
