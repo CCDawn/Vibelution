@@ -1,0 +1,15 @@
+export default {
+  metric: "grid grid-cols-[5rem_minmax(2rem,1fr)_6.5rem] items-center gap-2 text-vui-2xs",
+  track: "relative h-2 rounded-full bg-vui-surface-inset",
+  value: "text-right tabular-nums",
+  section: "grid gap-2",
+  title: "font-semibold",
+  muted: "text-vui-fg-secondary",
+  heading: "break-words font-semibold",
+  direction: "ml-2 text-vui-2xs font-normal text-vui-fg-secondary",
+  source: "break-words text-vui-2xs text-vui-fg-secondary",
+  item: "grid gap-1 border-t border-vui-border-subtle pt-2",
+  name: "break-words text-vui-xs",
+  baseline: "absolute h-full rounded-full bg-vui-fg-tertiary",
+  candidate: "absolute h-full rounded-full bg-vui-accent-cool",
+} as const;

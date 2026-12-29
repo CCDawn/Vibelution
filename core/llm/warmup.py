@@ -5,8 +5,8 @@ Measured on this repo (2026-10): ``from litellm import completion`` inside
 ``_default_completion_backend`` costs ~5.1s in a warm process (~8.4s cold
 disk cache), and LiteLLM initializes each provider adapter lazily on first
 use. Together they produced an 11.8s pre-connect gap (before the first real
-call's ``connect_tcp.started``). This module pays those costs once, inside
-the startup stagger window, off the request path:
+call's ``connect_tcp.started``). Local imports can overlap typing while provider probes
+remain behind the full route gate and startup stagger:
 
 1. ``prewarm_llm_imports`` imports the heavy modules that ``client.py``
    still lazy-imports inside function bodies (litellm/httpx/openai plus the
@@ -14,8 +14,8 @@ the startup stagger window, off the request path:
    preload they hit ``sys.modules``.
 2. ``warmup_provider`` fires one minimal non-streaming request per active,
    credentialed provider through the normal ``LLMClient.invoke`` path, so
-   LiteLLM provider adapters, the proxy env lease and TLS all initialize
-   before the first user turn. Warmup invocations carry the
+   LiteLLM provider adapters, the proxy env lease and TLS can initialize
+   before a later user turn. Warmup invocations carry the
    ``LLM_WARMUP_METADATA_KEY`` marker; ``_record_usage_ledger_event`` skips
    them so the usage ledger, quota and cost rollups never count warmup.
 
@@ -54,8 +54,8 @@ _WARMUP_STATE_LOCK = threading.Lock()
 _WARMED_PROVIDER_IDS: set[str] = set()
 
 # Direct chat and restart recovery share the early transport and Agent jobs.
-# Leave the general provider library to the staggered worker. Backends that
-# need it sooner still import it on demand in client.py.
+# The optional SDK preload follows these groups independently of readiness.
+# Network probes always stay on the staggered worker.
 _ImportSpec = Tuple[str, str, Optional[str]]
 _HTTP_IMPORTS: Tuple[_ImportSpec, ...] = (
     ("httpx", "httpx", None),
@@ -339,6 +339,30 @@ def _preload_litellm_dependencies() -> Dict[str, Dict[str, Any]]:
             gc.set_threshold(*previous)
 
 
+def preload_primary_provider_sdk() -> Dict[str, Dict[str, Any]]:
+    """Overlap local imports with typing for routes that use LiteLLM."""
+    if not llm_startup_warmup_enabled():
+        return {}
+    try:
+        from config import get_config
+        from config.chatgpt_subscription import is_subscription_provider
+
+        config = get_config()
+        if not llm_startup_warmup_enabled(config):
+            return {}
+        provider = config.llm.get_provider(role="primary")
+        if (
+            not provider.enabled
+            or provider.kind in {"deepseek", "anthropic"}
+            or is_subscription_provider(provider)
+        ):
+            return {}
+    except Exception as exc:
+        logger.info("Primary SDK preload skipped (%s).", type(exc).__name__)
+        return {}
+    return _preload_litellm_dependencies()
+
+
 def preload_agent_dependencies() -> Dict[str, Dict[str, Any]]:
     return prewarm_llm_imports(_AGENT_IMPORTS)
 
@@ -373,7 +397,7 @@ def run_llm_startup_warmup(
 
     if preload is None:
         preload = prewarm_llm_imports()
-    else:
+    elif not all(label in preload for label, *_ in _LITELLM_IMPORTS):
         preload = {**preload, **_preload_litellm_dependencies()}
     preload_failures = sorted(label for label, entry in preload.items() if not entry["ok"])
     provider_summaries = [

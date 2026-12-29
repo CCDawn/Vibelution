@@ -15,6 +15,7 @@ import {
   VStatusChip,
   type VStatusTone,
 } from "../../components/vui";
+import { AutonomousResearchPanel } from "./autonomous/AutonomousResearchPanel";
 import { EvidenceArchive } from "./TeamEvidence";
 import { TeamResearchHistory } from "./TeamResearchHistory";
 import { TeamResearchWorkflow } from "./TeamResearchWorkflow";
@@ -470,17 +471,20 @@ export type TeamResearchLedgerProps = {
 
 export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerProps) {
   const scopedTeamId = cleanText(teamId);
+  const [experimentTeam, setExperimentTeam] = useState("");
+  const showExperiments = Boolean(scopedTeamId) && experimentTeam === scopedTeamId;
   const [statusFilter, setStatusFilter] = useState<TeamResearchLedgerRoundFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   useEffect(() => {
     setStatusFilter("all");
     setSearchQuery("");
+    setExperimentTeam("");
   }, [scopedTeamId]);
   const query = useQuery({
     queryKey: teamResearchLedgerQueryKey(scopedTeamId),
     queryFn: ({ signal }) => getTeamResearchLedgerWorkflow(scopedTeamId, { signal }),
-    enabled: active && Boolean(scopedTeamId),
-    refetchInterval: active ? TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS : false,
+    enabled: active && !showExperiments && Boolean(scopedTeamId),
+    refetchInterval: active && !showExperiments ? TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS : false,
     refetchIntervalInBackground: false,
   });
 
@@ -566,6 +570,10 @@ export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerP
       : "R4 uses the CPU validation runtime and does not schedule GPU")
     : undefined;
 
+  if (showExperiments) {
+    return active ? <AutonomousResearchPanel teamId={scopedTeamId} lang={lang} onBack={() => setExperimentTeam("")} /> : null;
+  }
+
   return (
     <section
       className={styles.root}
@@ -586,6 +594,10 @@ export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerP
           </div>
         </div>
         <div className={styles.statusGroup}>
+          <VButton type="button" variant="primary" density="compact" isDisabled={!scopedTeamId}
+            onPress={() => setExperimentTeam(scopedTeamId)}>
+            {lang === "zh" ? "自主科研" : "Autonomous research"}
+          </VButton>
           {data ? (
             <VStatusChip
               data-testid="research-ledger-r4-status"

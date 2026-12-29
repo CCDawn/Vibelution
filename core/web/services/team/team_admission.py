@@ -42,6 +42,10 @@ def _workflow_records(team_id: str) -> list[dict]:
 
 
 def _require_settled_workflows(s, team_id: str) -> None:
+    if (s._teams_root() / team_id / "generic-workflows" / "autonomous-research" / "workflow.sqlite3").is_file():
+        from core.web.services.team_workflow.autonomous import checkpoints
+        if checkpoints.unsettled(team_id):
+            raise s.TeamLockedError("Stop the autonomous research run before archiving this team.")
     records = _workflow_records(team_id)
     if len(records) >= 201:
         raise s.TeamLockedError("Team workflow activity check is incomplete; archive is blocked.")

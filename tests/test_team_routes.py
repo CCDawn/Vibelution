@@ -275,7 +275,11 @@ def test_team_list_route_reports_ready_when_system_teams_exist(tmp_path, monkeyp
     assert response.status_code == 200, response.text
     payload = response.json()
     teams = {team["teamId"]: team for team in payload["teams"]}
-    assert {"self-evolution-team", "supervised-evolution-team", "ai-search-team", "knowledge-expansion-team"}.issubset(teams)
+    assert {"research-team", "kaggle-research", "ai-search-team", "knowledge-expansion-team"}.issubset(teams)
+    # Legacy evolution teams are archived by compact repair. They must remain
+    # recoverable via the archive list without reappearing as active owners.
+    retired = {"self-evolution-team", "supervised-evolution-team"}
+    assert retired.isdisjoint(teams)
     assert payload["systemTeamBootstrap"]["status"] == "running"
     assert payload["systemTeamBootstrap"]["requiredSteps"] == []
     thread = team_service._TEAM_SYSTEM_BOOTSTRAP_THREAD
@@ -287,6 +291,10 @@ def test_team_list_route_reports_ready_when_system_teams_exist(tmp_path, monkeyp
         team_service._TEAM_SYSTEM_BOOTSTRAP_THREAD = None
     assert ready["status"] == "ready"
     assert ready["requiredSteps"] == []
+    archived = client.get("/api/teams", params={"includeArchived": "true"})
+    assert archived.status_code == 200
+    statuses = {item["teamId"]: item["status"] for item in archived.json()["teams"]}
+    assert all(statuses[team_id] == "archived" for team_id in retired)
 
 
 def test_team_routes_save_canvas(tmp_path, monkeypatch):
