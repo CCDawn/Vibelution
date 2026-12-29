@@ -214,7 +214,9 @@ class Run:
         if bindings and all("routes" in row for row in bindings.values()):
             for agent in self.view.agents:
                 agent.modelId = bindings[agent.role]["routes"]["base"]["modelId"]
-            self.view.model = ", ".join(dict.fromkeys(a.modelId for a in self.view.agents))
+            self.view.model = ", ".join(
+                dict.fromkeys(a.modelId for a in self.view.agents)
+            )
         self.scope = scope
         self.ds = ds
         self.bindings = bindings
@@ -295,6 +297,13 @@ class Run:
 
         try:
             self.check()
+            if self.view.source == "dataset":
+                from . import santa_director
+
+                if santa_director.policy(self.home, self.record) != self.record.get(
+                    "director"
+                ):
+                    raise ValueError("研究负责人配置已改变")
             execute(self, *self._inputs())
             self.check()
             self.view.status = "completed"
@@ -365,11 +374,46 @@ def command(scope, action, snapshot_id, run_id, *, role_models=None):
                 bindings = santa_native.configure(bindings, role_models)
             except ValueError as exc:
                 raise campaigns.CampaignConflict(str(exc)) from exc
+        director = None
+        if ds:
+            from . import santa_director
+
+            try:
+                director = santa_director.policy(
+                    home,
+                    {
+                        "scope": scope.model_dump(),
+                        "owner": require_server_operator().operator_id,
+                        "snapshotId": view.snapshotId,
+                        "sourceId": ds.archiveSha256,
+                    },
+                )
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                raise campaigns.CampaignConflict(
+                    "请核对当前题集科研负责人配置"
+                ) from exc
+            if director and role_models is not None:
+                raise campaigns.CampaignConflict(
+                    "该题集已绑定专用科研负责人，不可同时覆盖五个角色"
+                )
         run = Run(home, scope, view.snapshotId, ds, bindings)
+        if director:
+            run.record["director"] = director
+            for agent in run.view.agents:
+                agent.modelId = (
+                    santa_director.label(director)
+                    if agent.role == "lead"
+                    else bindings[agent.role]["modelId"]
+                )
+            run.view.model = ", ".join(
+                dict.fromkeys(agent.modelId for agent in run.view.agents)
+            )
         if role_models is not None:
             run.record["roleModels"] = {
-                key: {"modelRef": row["routes"]["base"]["modelId"],
-                      "escalateTo": row["routes"].get("upgrade", {}).get("modelId")}
+                key: {
+                    "modelRef": row["routes"]["base"]["modelId"],
+                    "escalateTo": row["routes"].get("upgrade", {}).get("modelId"),
+                }
                 for key, row in bindings.items()
             }
         run.save()

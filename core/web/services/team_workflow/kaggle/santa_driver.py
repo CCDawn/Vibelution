@@ -18,10 +18,25 @@ from core.research.kaggle import (
 )
 from core.research.kaggle.channels import digest
 
-from . import santa_native, santa_recall, santa_validation
+from . import santa_director, santa_native, santa_recall, santa_validation
 from .santa_research import Round
 
 _AUTHORS = {"A": "method", "B": "engineer"}
+
+
+def _dispatch(run, role, context, call_no):
+    if role == "lead" and (settings := run.record.get("director")):
+        return santa_director.ask(settings, context, run.stopped, call_no)
+    return santa_native.ask(
+        team_id=run.scope.teamId,
+        bindings=run.bindings,
+        run_id=run.view.runId,
+        role=role,
+        round_no=run.view.round,
+        call_no=call_no,
+        context=context,
+        stopped=run.stopped,
+    )
 
 
 def _ask(run, contexts):
@@ -65,15 +80,11 @@ def _ask(run, contexts):
             tasks = {
                 pool.submit(
                     copy_context().run,
-                    santa_native.ask,
-                    team_id=run.scope.teamId,
-                    bindings=run.bindings,
-                    run_id=view.runId,
-                    role=role,
-                    round_no=view.round,
-                    call_no=jobs[role]["callNo"],
-                    context=context,
-                    stopped=run.stopped,
+                    _dispatch,
+                    run,
+                    role,
+                    context,
+                    jobs[role]["callNo"],
                 ): role
                 for role, context in pending.items()
             }
@@ -127,8 +138,24 @@ def _directions(history, profile):
     )
 
 
-def _propose(run, common):
+def _propose(run, common, design=None):
     directions = _directions(common["history"], common["profile"])
+    if design:
+        directions = {
+            role: (
+                "负责人指定的研究方向："
+                + design[role]
+                + (" " + hint if common["profile"].get("synthesis") else "")
+            )
+            for role, hint in directions.items()
+        }
+    fixed = {role: santa_director.paired_plan(design, role) for role in directions}
+    for role, config in fixed.items():
+        if config:
+            directions[role] += (
+                "。逐项沿用以下固定配方，只补充 note 说明可证伪预测。"
+                + json.dumps(config)
+            )
     contexts = {
         role: {**common, "direction": direction}
         for role, direction in directions.items()
@@ -144,7 +171,11 @@ def _propose(run, common):
         family = "fork" if key == "A" else "chain"
         for attempt in range(2):
             method, features = santa_trials.signature(proposal)
-            if synthesis:
+            if fixed[role] and any(
+                proposal.get(k) != v for k, v in fixed[role].items()
+            ):
+                reason = "配对对照必须严格复制 direction 中的参数和策略，只补充 note。"
+            elif synthesis:
                 used = {
                     t
                     for p in known
@@ -317,7 +348,8 @@ def execute(run, puzzles, initial):
     current = initial
     for n in range(1, view.roundLimit + 1):
         run.check()
-        if view.callLimit - view.calls < 5:
+        director = run.record.get("director")
+        if view.callLimit - view.calls < (6 if director else 5):
             view.reason = "剩余额度不足以完成下一轮"
             break
         view.round = n
@@ -333,11 +365,41 @@ def execute(run, puzzles, initial):
                 "remaining": view.roundLimit - n,
             },
         }
-        if santa_joint.active(common["history"], profile):
+        joint = santa_joint.active(common["history"], profile)
+        design = None
+        if director:
+            families = ["stop"]
+            if joint:
+                families.extend(("joint", "paired"))
+            if not bank:
+                families.extend(("classic", "synthesis"))
+            context = {
+                **common,
+                "families": families,
+                "prior": director["brief"],
+                "previousDecision": view.rounds[-1].decision if view.rounds else "",
+                "remainingCalls": view.callLimit - view.calls,
+            }
+            design = _ask(run, {"lead": context})["lead"]
+            if design["family"] == "stop":
+                view.round = n - 1
+                view.reason = "科研负责人结束设计 · " + design["note"]
+                break
+            common["profile"]["researchDesign"] = {
+                "family": design["family"],
+                "hypothesis": design["note"],
+                "falsifier": design["falsifier"],
+            }
+            joint = design["family"] in ("joint", "paired")
+        if joint:
             common["profile"]["jointSearch"] = True
-        elif santa_trials.synthesizing(common["history"]):
+        elif (
+            design["family"] == "synthesis"
+            if design
+            else santa_trials.synthesizing(common["history"])
+        ):
             common["profile"]["synthesis"] = True
-        plans = _propose(run, common)
+        plans = _propose(run, common, design)
         view.phase = "review"
         review = _ask(
             run, {role: {**common, "plans": plans} for role in ("critic", "reviewer")}
@@ -347,6 +409,12 @@ def execute(run, puzzles, initial):
             run, puzzles, current, plans, review["reviewer"]["verdict"]
         )
         view.phase = "decide"
+        if design:
+            run.record["history"][-1]["design"] = design
+            view.rounds[-1].plans.insert(
+                0,
+                "研究设计 · " + design["note"] + " · 停止条件：" + design["falsifier"],
+            )
         decision = {
             **common,
             "plans": run.record["history"][-1]["plans"],
@@ -357,10 +425,27 @@ def execute(run, puzzles, initial):
             santa_recall.brief(run), profile
         )
         if not exhausted and n < view.roundLimit and view.callLimit - view.calls >= 6:
-            decision["nextDirections"] = _directions(santa_recall.brief(run), profile)
+            if director:
+                if (
+                    view.best >= director["goalBelow"]
+                    and view.callLimit - view.calls >= 7
+                ):
+                    decision["nextDirections"] = families[1:]
+            else:
+                decision["nextDirections"] = _directions(
+                    santa_recall.brief(run), profile
+                )
+        if director:
+            decision["costSeconds"] = {
+                key: round((end - start) / 1e9, 2)
+                for key, (start, end) in run.record["timing"][-1].items()
+            }
+            decision["reviews"] = {key: item["note"] for key, item in review.items()}
         critique = quality.challenge_status(review["critic"]["challenge"], facts)
         lead = _ask(run, {"lead": {**decision, "critique": critique}})["lead"]
         if not quality.grounded(lead, facts):
+            if director:
+                raise ValueError("负责人决策与复算结果矛盾")
             checked = _ask(run, {"reviewer": {**decision, "disputed": lead}})[
                 "reviewer"
             ]

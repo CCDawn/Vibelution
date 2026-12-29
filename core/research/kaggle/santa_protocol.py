@@ -26,7 +26,16 @@ _FIELDS = {
     "engineer": ("direction",),
     "critic": ("plans",),
     "reviewer": ("plans",),
-    "lead": ("plans", "results", "critique", "facts", "disputed", "nextDirections"),
+    "lead": (
+        "plans",
+        "results",
+        "critique",
+        "facts",
+        "disputed",
+        "nextDirections",
+        "costSeconds",
+        "reviews",
+    ),
 }
 _INSTRUCTIONS = {
     "method": "独立选择基数与目标顺序，提出一个可用指令数检验的假设。",
@@ -126,6 +135,14 @@ def prompt(role: str, context: dict) -> str:
     except (TypeError, ValueError, RecursionError, KeyError, AttributeError) as exc:
         raise ValueError("Santa 上下文须为有界的有限 JSON 数据") from exc
     instruction = _INSTRUCTIONS[role]
+    if (
+        isinstance(profile, dict)
+        and profile.get("researchDesign")
+        and role in _PROPOSERS
+    ):
+        instruction += (
+            "遵循 direction 的科研设计，用允许的参数实现，并自主选择未指定细节。"
+        )
     if role in _PROPOSERS and synthesis:
         instruction = "依据 direction 独立设计两条新规则。每条按①②③依次写三个运算符（+-*/），避开 tried 中的旧组合。"
         shape = '仅填 strategy（固定为 "synthesize"）、rules（1 至 4 个不同规则字符串的数组）和 note。'
@@ -176,6 +193,8 @@ def prompt(role: str, context: dict) -> str:
             "语法已由程序验证，指出一种不适用的数值条件即可，无需证明或枚举。"
         )
     if role == "lead" and "facts" in facts:
+        if profile and profile.get("researchDesign"):
+            instruction += "按 researchDesign 检验假设和停止条件，结合耗时和复核意见核算收益。没有 nextDirections 时必须 stop，不能把未测量的推断当作事实。"
         shape = "填写 choice 和 note。" + quality.DECISION
         if "disputed" in facts:
             instruction = (
