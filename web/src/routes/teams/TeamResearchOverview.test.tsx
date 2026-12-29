@@ -430,6 +430,13 @@ describe("research overview", () => {
         { name: "Squares", slug: "squares-in-squares", researchProjectId: "kaggle-squares-in-squares", campaignId: "kg-123" },
         { name: "Unknown", slug: "other", researchProjectId: "other", campaignId: "other" },
       ];
+      if (path.includes("/workflows/kaggle-offline/")) return {
+        workflowId: "kaggle-offline",
+        runs: ["check-one", "check-two"].map((runId) => ({
+          runId, status: "completed", workflowId: "kaggle-offline", teamId: kaggleTeamId, questionId: "Squares",
+          updatedAt: "2026-12-28T15:04:00Z",
+        })),
+      };
       if (path === monitor) return {
         status: "completed", runId: "run-1", baseline: { score: 32 }, best: { score: 29 }, history: [],
         council: { evolution: true, phase: "done", rounds: [1, 2].map((round) => ({
@@ -445,6 +452,8 @@ describe("research overview", () => {
       await act(async () => {});
       expect(section("Squares")).toContain("outcome-2");
     });
+    expect(section("Kaggle offline verification")).toContain("check-one");
+    expect(section("Kaggle offline verification")).toContain("check-two");
     expect(section("Squares")).toContain("Lead preference · A");
     expect(section("Squares")).toContain("Winning candidate · B");
     expect(section("Squares")).toContain("28.500000000");

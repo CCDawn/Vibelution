@@ -155,6 +155,12 @@ function ScopedWorkflow({ workflowId, teamId, text, supplement }: {
           <strong className={styles.item}>{run.questionId || run.projectId || run.runId}</strong>
           <Status status={run.status} text={text} />
         </div>
+        {workflowId === "kaggle-offline" && <div className={styles.row}>
+          <code className={styles.runId} title={run.runId}>{run.runId}</code>
+          {run.updatedAt && <time dateTime={run.updatedAt} className={styles.note}>
+            {new Date(run.updatedAt).toLocaleString()}
+          </time>}
+        </div>}
         {run.runtimeCurrentNodeIds?.[0] &&
           <WorkflowNode id={run.runtimeCurrentNodeIds[0]} text={text} />}
       </li>)}</ul>
