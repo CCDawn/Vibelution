@@ -38,7 +38,7 @@ from .message_projector import message_to_openai_dict as project_message_to_open
 from .payload_builder import PayloadBuildInput, compose_runtime_wire_payload
 from .payload_trace import build_llm_payload_trace
 from .payload_validator import payload_protocol_summary
-from .protocol_resolver import ProtocolResolutionError, resolve_model_protocol
+from .protocol_resolver import LOCAL_CHAT_BACKEND, ProtocolResolutionError, resolve_model_protocol
 from .protocols import ModelProtocol, WireProtocol
 from .prompt_cache_observation import (
     CACHE_KEEPALIVE_PROMPT_PURPOSE,
@@ -2630,12 +2630,23 @@ def _deepseek_completion_backend(payload: Dict[str, Any]) -> Any:
     _raise_if_llm_cancelled()
     if not payload.get("base_url") or not payload.get("api_key"):
         raise LLMError("configuration_error", "DeepSeek requires an endpoint and credential", retryable=False)
+    return _direct_chat_completion(payload, local=False)
+
+
+def _local_completion_backend(payload: Dict[str, Any]) -> Any:
+    _raise_if_llm_cancelled()
+    if not payload.get("base_url"):
+        raise LLMError("configuration_error", "Local chat requires an endpoint", retryable=False)
+    return _direct_chat_completion(payload, local=True)
+
+
+def _direct_chat_completion(payload: Dict[str, Any], *, local: bool) -> Any:
     _ensure_no_proxy_for_local_base_url(payload["base_url"])
     body = dict(payload)
     injected = body.pop("client", None)
     for key in ("base_url", "api_key", "ssl_verify"):
         body.pop(key, None)
-    model = body.pop("model").removeprefix("deepseek/")
+    model = body.pop("model").removeprefix("openai/" if local else "deepseek/")
     messages = body.pop("messages")
     headers = body.pop("extra_headers", None)
     timeout = body.pop("timeout", None)
@@ -2643,11 +2654,21 @@ def _deepseek_completion_backend(payload: Dict[str, Any]) -> Any:
     # The wire builder already projected tools, thinking, usage and vendor
     # extensions. Keep those fields intact, including reasoning history.
     body.update(body.pop("extra_body", None) or {})
-    client = injected if injected is not None else _new_cancellable_completion_http_handler(payload)
+    if local and not payload.get("api_key"):
+        from openai import omit
+
+        # Omit the SDK's default bearer on credential-free local endpoints.
+        if not any(key.lower() == "authorization" for key in (headers or {})):
+            headers = {**(headers or {}), "Authorization": omit}
+    # Non-stream local requests historically omitted the stream field.
+    stream_option = {"stream": stream} if stream or not local else {}
+    factory = _new_local_chat_http_client if local else _new_cancellable_completion_http_handler
+    client = injected if injected is not None else factory(payload)
     try:
         result = client.chat.completions.create(
-            model=model, messages=messages, stream=stream, timeout=timeout,
+            model=model, messages=messages, timeout=timeout,
             extra_headers=headers, extra_body=body,
+            **stream_option,
         )
         if stream and injected is None:
             return _CancellableProviderStream(result, client.close)
@@ -2897,6 +2918,24 @@ def _new_cancellable_responses_http_handler(payload: Dict[str, Any]) -> Any:
     return handler
 
 
+def _new_local_chat_http_client(payload: Dict[str, Any]) -> Any:
+    # None would make OpenAI read the ambient cloud credential. The direct
+    # backend explicitly omits Authorization when no local key is configured.
+    if not payload.get("api_key"):
+        payload = dict(payload, api_key="local-no-auth")
+    return _new_cancellable_completion_http_handler(payload)
+
+
+def _chat_http_factory(backend: Any, native_adapter: bool) -> Callable[..., Any] | None:
+    if native_adapter:
+        return _new_cancellable_anthropic_http_client if backend is _default_anthropic_native_backend else None
+    if backend is _local_completion_backend:
+        return _new_local_chat_http_client
+    if backend is _default_completion_backend or backend is _deepseek_completion_backend:
+        return _new_cancellable_completion_http_handler
+    return None
+
+
 def _new_cancellable_completion_http_handler(payload: Dict[str, Any]) -> Any:
     """Create an interruptible Chat Completions client as an openai SDK client.
 
@@ -3141,9 +3180,6 @@ class LLMClient:
         self.provider = self.config.llm.get_provider(self.profile.provider_id)
         self.bound_tools = list(bound_tools or [])
         self.adapter = get_provider_adapter(self.provider, self.profile)
-        self._backend = backend or (
-            _deepseek_completion_backend if isinstance(self.adapter, DeepSeekAdapter) else _default_completion_backend
-        )
         self._responses_backend = responses_backend or backend or _default_responses_backend
         from config.chatgpt_subscription import is_subscription_provider
 
@@ -3189,6 +3225,14 @@ class LLMClient:
                 provider=self.provider.provider_id,
                 model=self.profile.model,
             ) from exc
+        if backend is not None:
+            self._backend = backend
+        elif self.protocol_route.backend_identity == LOCAL_CHAT_BACKEND:
+            self._backend = _local_completion_backend
+        elif isinstance(self.adapter, DeepSeekAdapter):
+            self._backend = _deepseek_completion_backend
+        else:
+            self._backend = _default_completion_backend
         _record_llm_scene_event(
             "protocol",
             "llm.protocol.resolved",
@@ -3536,31 +3580,22 @@ class LLMClient:
         abort_enabled = _chat_provider_abort_enabled(checker)
         native_adapter = self.protocol_route.adapter_id == "anthropic_messages_native"
         request_backend = self._anthropic_backend if native_adapter else self._backend
-        backend_supported = (
-            request_backend is _default_anthropic_native_backend
-            if native_adapter
-            else request_backend is _default_completion_backend or request_backend is _deepseek_completion_backend
-        )
-        if abort_enabled and not backend_supported:
+        factory = _chat_http_factory(request_backend, native_adapter)
+        if abort_enabled and factory is None:
             self._record_provider_abort_unavailable_once(
                 "chat_stream",
                 reason="backend_not_default",
                 backend=request_backend,
             )
-        if not abort_enabled or not backend_supported:
+        if not abort_enabled or factory is None:
             return payload, lambda: None
 
-        handler_factory = (
-            _new_cancellable_anthropic_http_client
-            if native_adapter
-            else _new_cancellable_completion_http_handler
-        )
         self._acquire_cancellable_request_lock(self._cancellable_completion_stream_lock, checker)
         try:
             with self._cancellable_completion_http_handler_lock:
                 handler = self._get_or_create_cancellable_client(
                     "_cancellable_completion_http_handler",
-                    handler_factory,
+                    factory,
                     payload,
                 )
         except Exception:
@@ -3644,26 +3679,17 @@ class LLMClient:
             abort_enabled = _chat_provider_abort_enabled(checker)
             native_adapter = self.protocol_route.adapter_id == "anthropic_messages_native"
             request_backend = self._anthropic_backend if native_adapter else self._backend
-            backend_supported = (
-                request_backend is _default_anthropic_native_backend
-                if native_adapter
-                else request_backend is _default_completion_backend or request_backend is _deepseek_completion_backend
-            )
-            if abort_enabled and not backend_supported:
+            factory = _chat_http_factory(request_backend, native_adapter)
+            if abort_enabled and factory is None:
                 self._record_provider_abort_unavailable_once(
                     "non_stream_chat",
                     reason="backend_not_default",
                     backend=request_backend,
                 )
-            enabled = abort_enabled and backend_supported
+            enabled = abort_enabled and factory is not None
             handler_attr = "_cancellable_completion_http_handler"
             handler_lock = self._cancellable_completion_http_handler_lock
             request_lock = self._cancellable_completion_request_lock
-            factory = (
-                _new_cancellable_anthropic_http_client
-                if native_adapter
-                else _new_cancellable_completion_http_handler
-            )
         else:
             enabled = False
             handler_attr = ""

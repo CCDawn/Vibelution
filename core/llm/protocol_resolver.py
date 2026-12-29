@@ -22,6 +22,9 @@ from .protocols import (
 )
 
 
+LOCAL_CHAT_BACKEND = "local_openai_chat_completions"
+
+
 class ProtocolResolutionError(ValueError):
     def __init__(self, code: str, message: str, *, provider_id: str, model_ref: str) -> None:
         super().__init__(message)
@@ -688,6 +691,19 @@ def resolve_model_protocol(
     service_class = _read_optional_string(provider, "service_class") or "official_api"
     driver = _read_optional_string(provider, "driver") or "openai"
     backend_identity = _backend_identity(wire_protocol, adapter_id)
+    if (
+        service_class == "local_runtime"
+        and provider_kind == "local"
+        and driver == "openai"
+        and adapter_id == "chat_completions"
+        and not basic_chat_fallback
+    ):
+        # A qualified vendor model can still require LiteLLM translation even
+        # on a local server. Use the same routing name as the wire builder.
+        from .adapters import get_provider_adapter
+
+        if get_provider_adapter(provider, profile).litellm_model_name().startswith("openai/"):
+            backend_identity = LOCAL_CHAT_BACKEND
     route_fingerprint = _route_fingerprint(
         {
             "providerId": _read_optional_string(provider, "provider_id") or _read_optional_string(profile, "provider_id"),
