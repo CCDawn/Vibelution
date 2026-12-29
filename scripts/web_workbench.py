@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import atexit
 import gc
 import json
@@ -32,6 +33,7 @@ from core.web.server_shutdown import own_server, signal_server_shutdown  # noqa:
 
 DEFER_RUNTIME_SCENE_RETENTION_ENV = "VIBELUTION_DEFER_RUNTIME_SCENE_RETENTION"
 HTTP_GRACEFUL_SHUTDOWN_TIMEOUT_SECONDS = 2
+ROUTE_ADMISSION_DRAIN_SECONDS = 5
 
 
 @contextmanager
@@ -59,8 +61,24 @@ def workbench_gc_budget():
 class WorkbenchServer(uvicorn.Server):
     """Wake long-lived response streams before Uvicorn begins draining."""
 
+    def __init__(self, config: uvicorn.Config) -> None:
+        super().__init__(config)
+        self.pending_route_admissions: set[asyncio.Future[None]] = set()
+        self.route_admission_closed = False
+
     async def shutdown(self, sockets=None) -> None:
         signal_server_shutdown()
+        if self.pending_route_admissions and not self.force_exit:
+            # Stop accepting before waiting. With socket activation the next
+            # process inherits the queue. asyncio.Server.close() is idempotent.
+            for listener in self.servers:
+                listener.close()
+            # Snapshot only existing admissions. A failed startup or new
+            # keep-alive request cannot extend this deadline.
+            await asyncio.wait(tuple(self.pending_route_admissions), timeout=ROUTE_ADMISSION_DRAIN_SECONDS)
+        self.route_admission_closed = True
+        for admission in self.pending_route_admissions:
+            admission.set_result(None)
         await super().shutdown(sockets)
 
 

@@ -252,6 +252,74 @@ def _cleanup_owned_process(owner: OwnedProcess) -> None:
             owner.process.wait(timeout=3.0)
 
 
+def test_cold_shutdown_drains_waiting_route_before_cancelling_http(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from core.web.route_bootstrap import wait_for_web_routes
+    from core.web.server_shutdown import own_server
+
+    async def run():
+        server = workbench_entrypoint.create_workbench_server(
+            "fixture.module:app", host="127.0.0.1", port=8000,
+        )
+        server.servers = []
+        state = SimpleNamespace(web_startup_routes_ready_event=asyncio.Event())
+        app = SimpleNamespace(state=state)
+
+        async def drain(self, sockets=None):
+            assert self.config.timeout_graceful_shutdown == 2
+            assert ready.done() and ready.result()
+
+        monkeypatch.setattr(workbench_entrypoint.uvicorn.Server, "shutdown", drain)
+        with own_server(server):
+            ready = asyncio.create_task(wait_for_web_routes(app, startup_only=True))
+            await asyncio.sleep(0)
+            stopping = asyncio.create_task(server.shutdown())
+            await asyncio.sleep(0)
+            assert not stopping.done()
+            state.web_startup_routes_registered = True
+            state.web_startup_routes_ready_event.set()
+            await asyncio.wait_for(stopping, timeout=1)
+            assert not server.pending_route_admissions
+
+    asyncio.run(run())
+
+
+def test_stalled_route_uses_retry_response_before_http_drain(monkeypatch):
+    import asyncio
+
+    from fastapi import FastAPI
+
+    from core.web.middleware.wait_for_routes import WaitForWebRoutesMiddleware
+    from core.web.server_shutdown import own_server
+
+    async def run():
+        app = FastAPI()
+        app.add_middleware(WaitForWebRoutesMiddleware)
+        app.state.web_startup_routes_ready_event = asyncio.Event()
+        server = workbench_entrypoint.create_workbench_server(app, host="127.0.0.1", port=8000)
+        server.servers = []
+        monkeypatch.setattr(workbench_entrypoint, "ROUTE_ADMISSION_DRAIN_SECONDS", 0.01)
+
+        async def drain(self, sockets=None):
+            response = await asyncio.wait_for(request, timeout=0.5)
+            assert response.status_code == 503
+            assert response.headers["Retry-After"] == "1"
+
+        monkeypatch.setattr(workbench_entrypoint.uvicorn.Server, "shutdown", drain)
+        with own_server(server):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                request = asyncio.create_task(client.get("/api/platform-version"))
+                await asyncio.sleep(0)
+                assert server.pending_route_admissions
+                await server.shutdown()
+                assert not server.pending_route_admissions
+                assert not app.state.web_startup_routes_ready_event.is_set()
+
+    asyncio.run(run())
+
+
 def test_entrypoint_server_factory_has_bounded_http_drain() -> None:
     server = workbench_entrypoint.create_workbench_server(
         "fixture.module:app",

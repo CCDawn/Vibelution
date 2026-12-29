@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.routing import compile_path
 
 from .router_registry import import_web_route_modules, register_web_routers_from_modules
+from .server_shutdown import wait_for_route_admission
 from .static_spa import resolve_index_release_id, web_index_response, web_spa_fallback_response
 from . import startup_readiness
 
@@ -70,6 +71,8 @@ def is_bootstrap_route_path(path: str, *, method: str = "GET") -> bool:
 _STARTUP_ROUTE_OPERATIONS = (
     # A retained window can still poll with the previous process's ready state.
     (frozenset({"GET"}), "/api/platform-version"),
+    # Same startup router and read-only watcher as the snapshot.
+    (frozenset({"GET"}), "/api/platform-version/stream"),
     (frozenset({"GET"}), "/api/personal-assistant/human-attention"),
     (frozenset({"GET"}), "/api/teams"),
     (frozenset({"GET"}), "/api/conversations"),
@@ -761,7 +764,8 @@ async def wait_for_web_routes(
         return bool(getattr(app.state, "web_routes_registered", False))
 
     try:
-        await asyncio.wait_for(event.wait(), timeout=max(0.1, float(timeout_seconds)))
+        if not await wait_for_route_admission(event, timeout=max(0.1, float(timeout_seconds))):
+            return False
     except TimeoutError:
         return False
 

@@ -110,6 +110,14 @@ and service together. Before reverting to a build without socket support,
 stop both units, remove the listener requirement and socket unit, reload the
 manager and start the original service after preflight.
 
+If the outgoing process is still mounting routes, it stops accepting new
+connections and gives requests already waiting for routes up to five seconds
+before the normal two-second HTTP drain. The version snapshot and its stream
+share the startup router. A route still unavailable at the deadline returns
+the existing 503 response with `Retry-After` instead of entering its handler.
+This requires the fix on the **outgoing** process. Health alone does not
+establish readiness or permission to restart a busy instance.
+
 ## First Start And Evidence
 
 From the deployed source root, start the headless launcher with the project

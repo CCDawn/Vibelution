@@ -30,6 +30,31 @@ def _reset_shutdown_signal_locked() -> None:
     _ASYNC_SHUTDOWN_WAITERS.clear()
 
 
+async def wait_for_route_admission(event: asyncio.Event, *, timeout: float) -> bool:
+    """Wait for mounting or the server's drain deadline, never for a handler."""
+    with _SERVER_LOCK:
+        server = _ACTIVE_SERVER
+    pending = getattr(server, "pending_route_admissions", None)
+    if pending is None:
+        return await asyncio.wait_for(event.wait(), timeout=timeout)
+    if server.route_admission_closed:
+        return False
+
+    # Only this waiter owns the event task. Never set the shared readiness
+    # event or cancel the HTTP request when the shutdown budget expires.
+    mounted = asyncio.create_task(event.wait())
+    finished = asyncio.get_running_loop().create_future()
+    pending.add(finished)
+    try:
+        await asyncio.wait((mounted, finished), timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        return event.is_set()
+    finally:
+        mounted.cancel()
+        pending.discard(finished)
+        if not finished.done():
+            finished.set_result(None)
+
+
 def server_shutdown_requested() -> bool:
     """Return whether the owned server has entered graceful shutdown."""
 
