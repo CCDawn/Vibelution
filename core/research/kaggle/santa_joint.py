@@ -21,6 +21,7 @@ NET = {
     "linked": "串联双值",
     "split": "独立双值",
     "schedule": "去重重排",
+    "cut": "可替代性筛选",
 }
 BANDS = {"long": "长程序", "short": "短程序"}
 ORDERS = {"forward": "正向", "backward": "逆向"}
@@ -265,7 +266,7 @@ def candidate(puzzle, cell, plan, *, trials=128, values=()):
         if values:
             raise ValueError("净节步替换使用当前程序自有值")
         family = plan["strategy"].split("_")[0]
-        flags |= {"exchange": 4, "linked": 8, "split": 12}[family]
+        flags |= {"exchange": 4, "linked": 8, "split": 12, "cut": 16}[family]
     result = (ct.c_int64 * (4 * len(live)))()
     count = _native()(
         (ct.c_int64 * len(rows))(*rows),

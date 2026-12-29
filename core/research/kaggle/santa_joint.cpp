@@ -35,7 +35,7 @@ struct Search {
 
     // A helper needs two distinct relations: a way to produce it and a way
     // to use it on another path. Never multiply before checking the bound.
-    void expand(bool exchange = false) {
+    void expand(bool exchange = false, bool screen = false) {
         struct Pair { Value value; int i, j; };
         std::vector<Pair> pairs;
         int n = nodes.size();
@@ -73,21 +73,27 @@ struct Search {
             options.push_back({rank,pairs[i].value});
         }
         std::sort(options.rbegin(),options.rend());
-        int limit=exchange ? 256 : std::min(n,share ? 120 : 56);
+        int limit=screen ? 4096 : exchange ? 256 : std::min(n,share ? 120 : 56);
         for (auto [_,v]:options) {
             if (!limit--) break;
             add(v,false,false);
         }
     }
 
-    void connect() {
+    void connect(int single = 0) {
         auto edge=[&](int a,int b,int t,int op) {
             if (nodes[t].input || t==a || t==b) return;
+            // A one-helper proof cannot depend on a second new value.
+            if (single && t>=single && (a>=single || b>=single)) return;
             Edge e{a,b,t,op};
             nodes[a].uses.push_back(e);
             if (a!=b) nodes[b].uses.push_back(e);
         };
-        for (int i=0; i<int(nodes.size()); ++i) for (int j=0; j<=i; ++j) {
+        for (int i=0; i<int(nodes.size()); ++i) {
+          // Only old-old, old-new and self products/sums for the wider pool.
+          int last = single ? std::min(i, single) : i;
+          for (int k=0; k<=last; ++k) {
+            int j = k == last ? i : k;
             Value a=nodes[i].value, b=nodes[j].value;
             auto relation=[&](Value value,int op) {
                 auto it=ids.find(value);
@@ -99,6 +105,7 @@ struct Search {
             };
             relation(a+b,'+');
             if (a<=cap/b) relation(a*b,'*');
+          }
         }
     }
 
@@ -269,9 +276,9 @@ extern "C" int rebuild(const Value *rows,int size,int inputs,Value cap,const int
         }
         s.rng.seed(random+flags);
         int mode = flags >> 2;
-        if (flags < 0 || mode > 3 || (mode && extra)) return -1;
-        if (mode || (flags&2)) s.expand(mode != 0);
-        s.connect();
+        if (flags < 0 || mode > 4 || (mode && extra)) return -1;
+        if (mode || (flags&2)) s.expand(mode != 0,mode==4);
+        s.connect(mode==4 ? size : 0);
         if (mode) Exchange(s,size,mode,trials).run();
         else s.optimize(seed,trials,extra>0);
         int written=0;

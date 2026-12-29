@@ -91,7 +91,7 @@ struct Exchange {
         return true;
     }
 
-    bool attempt(int u, int v) {
+    Cuts screen(int u, int v) {
         first = u; second = v;
         reach = base;
         for (auto e : produces[u]) relax(e);
@@ -99,6 +99,11 @@ struct Exchange {
         close();
         Cuts possible = removable;
         for (int g : s.goals) possible &= reach[g];
+        return possible;
+    }
+
+    bool attempt(int u, int v) {
+        Cuts possible = screen(u, v);
         if (possible.count() < (v < 0 ? 2u : 3u)) return false;
 
         candidates.clear();
@@ -127,7 +132,19 @@ struct Exchange {
         base = reach;
         int remaining = budget;
         const int n = int(s.nodes.size());
-        if (mode == 1) {
+        if (mode == 4) {
+            // Rank by how many individual omissions still permit all outputs.
+            // Neither a large mask nor two feasible single cuts prove joint savings.
+            std::vector<std::pair<int,int>> ranked;
+            for (int i = old; i < n; ++i) {
+                int count = int(screen(i, -1).count());
+                if (count >= 2) ranked.emplace_back(-count, i);
+            }
+            std::sort(ranked.begin(), ranked.end());
+            for (auto row : ranked) {
+                if (budget <= 0 || attempt(row.second, -1)) return;
+            }
+        } else if (mode == 1) {
             for (int i = old; i < n && budget > 0; ++i)
                 if (attempt(i, -1)) return;
         } else if (mode == 2) {

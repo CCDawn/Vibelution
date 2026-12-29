@@ -12,20 +12,21 @@ def recipe(strategy):
 
 
 @pytest.mark.skipif(not santa_joint.available(), reason="native calculator worker")
-def test_new_shared_value_actually_pays_for_two_omissions():
+@pytest.mark.parametrize("name", ["exchange", "cut"])
+def test_new_shared_value_actually_pays_for_two_omissions(name):
     puzzle = santa._Puzzle([2, 3], frozenset({7}), 40)
     cell = json.dumps([["+", 0, 1, 2], ["*", 2, 0, 3], ["-", 3, 1, 4]])
-    new = santa_joint.candidate(puzzle, cell, recipe("exchange_short"))
+    new = santa_joint.candidate(puzzle, cell, recipe(name + "_short"))
     assert new is not None
     assert santa._replay("new", puzzle, new) == 2
     a, b = [set(santa_rewrite._values(puzzle, text)) for text in (cell, new)]
     assert len(a - b) == 2 and len(b - a) == 1
-    for name in ("exchange", "linked", "split"):
-        assert santa_joint.candidate(puzzle, new, recipe(name + "_short")) is None
+    for kind in ("exchange", "linked", "split", "cut"):
+        assert santa_joint.candidate(puzzle, new, recipe(kind + "_short")) is None
 
 
 def test_disjoint_length_bands_and_strict_recipes():
-    for kind in ("exchange", "linked", "split"):
+    for kind in ("exchange", "linked", "split", "cut"):
         for band in ("short", "long"):
             plan = {**recipe(kind + "_" + band), "note": "净节步"}
             assert santa_protocol.parse("method", json.dumps(plan)) == plan
@@ -135,12 +136,12 @@ def test_director_retires_mechanism_and_respects_budget(tmp_path, monkeypatch):
     )
     santa_driver.execute(run, puzzles, programs)
     assert options == [
-        ["exchange", "linked", "split", "schedule"],
-        ["linked", "split", "schedule"],
-        ["split", "schedule"],
+        ["exchange", "linked", "split", "schedule", "cut"],
+        ["linked", "split", "schedule", "cut"],
+        ["split", "schedule", "cut"],
     ]
     assert run.view.calls == 18 and run.view.submissionEligible is False
-    assert not santa_director.directions(santa_driver.santa_recall.brief(run))
+    assert santa_director.directions(santa_driver.santa_recall.brief(run)) == ["cut"]
     assert [r.choice for r in run.view.rounds] == ["continue", "continue", "stop"]
 
 
@@ -171,8 +172,8 @@ def test_measured_pairs_survive_cross_batch_recall():
     rows = [{"plan": recipe(s), "gain": 0} for s in santa_joint.EXCHANGES]
     known = santa_recall._window(run, old + rows[:6])
     assert len(known) == 6
-    assert santa_director.directions(known) == []
-    assert santa_director.directions(known, repeat=True) == ["schedule"]
+    assert santa_director.directions(known) == ["cut"]
+    assert santa_director.directions(known, repeat=True) == ["schedule", "cut"]
     assert (
         santa_director.directions(santa_recall._window(run, known + rows), repeat=True)
         == []
