@@ -1,0 +1,287 @@
+"""Test the assistant from outside the workbench, without any production data."""
+
+import sqlite3
+from argparse import Namespace
+from contextlib import closing
+
+import httpx
+import pytest
+
+from scripts.assistant_ops.__main__ import execute, operate
+from scripts.assistant_ops.client import Platform, digest, final_text, ident
+from scripts.assistant_ops.ledger import Ledger
+
+
+@pytest.fixture
+def store(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "ledger.db")) as db:
+        yield Ledger(db)
+
+
+@pytest.fixture
+def remote(tmp_path):
+    routes = {
+        "health": {
+            "status": "ok",
+            "workspaceRoot": str(tmp_path),
+            "routesReady": True,
+            "runningVersion": "test",
+        },
+        "control-token": {
+            "header": "X-Vibelution-Control-Token",
+            "controlToken": "test-only",
+        },
+        "sessions/query": {"items": [{"id": "s", "status": "ready"}]},
+        "sessions/s/tool-approvals": [],
+        "runtime-tasks": {"ended": {"items": []}, "running": []},
+        "agents": [
+            {
+                "agentId": "a",
+                "status": "active",
+                "conversationIndexKind": "personal_agent",
+            }
+        ],
+        "teams": {"teams": []},
+        "sessions": {"id": "s", "agentId": "a"},
+    }
+    calls = []
+
+    def respond(req):
+        route = req.url.path.removeprefix("/api/")
+        calls.append((req.method, route))
+        if route not in routes:
+            return httpx.Response(404)
+        item = routes[route]
+        if isinstance(item, Exception):
+            raise item
+        return httpx.Response(200, json=item)
+
+    with httpx.Client(
+        base_url="http://127.0.0.1/api/", transport=httpx.MockTransport(respond)
+    ) as client:
+        yield Platform(client, tmp_path), routes, calls
+
+
+def test_wrong_instance_stops_before_handshake(remote, tmp_path):
+    api, _, calls = remote
+    calls.clear()
+    with pytest.raises(ValueError, match="instance_mismatch"):
+        Platform(api.http, tmp_path / "wrong")
+    assert calls == [("GET", "health")]
+
+
+@pytest.mark.parametrize(
+    "value", ["..", "a/b", "a?b", "a#b", "%2f", "", "https://localhost"]
+)
+def test_path_segments_are_not_urls(value):
+    with pytest.raises(ValueError, match="invalid_id"):
+        ident(value)
+
+
+def test_no_duplicate_after_uncertain_submission(remote, store):
+    api, routes, calls = remote
+    routes["sessions/s/messages"] = httpx.ReadTimeout("lost receipt")
+    with pytest.raises(httpx.ReadTimeout):
+        store.start(api, "one", "a", "private task content")
+    assert store.start(api, "one", "a", "private task content")["state"] == "uncertain"
+    assert calls.count(("POST", "sessions/s/messages")) == 1
+    assert "private task content" not in str(store.rows("task"))
+    assert store.tracked() == {"s"}
+    with pytest.raises(ValueError, match="task_key_conflict"):
+        store.start(api, "one", "a", "different")
+    store.patrol(api)
+    assert store.rows("event")[0]["issue"] == "uncertain"
+
+
+def test_no_direct_dispatch_to_team_member(remote, store):
+    api, routes, calls = remote
+    routes["teams"]["teams"].append({"members": [{"agentId": "a"}]})
+    with pytest.raises(ValueError, match="use_personal_agent"):
+        store.start(api, "one", "a", "body")
+    assert not store.rows("task")
+    assert all(method == "GET" for method, _ in calls)
+
+
+def test_result_requires_matching_turn_and_final_answer(remote):
+    api, routes, calls = remote
+    turn = {
+        "role": "assistant",
+        "turnId": "t",
+        "turnItems": [
+            {
+                "type": "agent_message",
+                "phase": "commentary",
+                "text": "not final",
+                "turnId": "t",
+            },
+            {
+                "type": "agent_message",
+                "phase": "final_answer",
+                "text": "unrelated",
+                "turnId": "other",
+            },
+        ],
+    }
+    session = {
+        "id": "s",
+        "lastTurnTerminalTurnId": "other",
+        "terminalReason": "success",
+        "messages": [turn],
+    }
+    routes["sessions/s"] = session
+    assert api.session_state("s", "t") == ("unverified", [])
+    session["lastTurnTerminalTurnId"] = "t"
+    assert api.session_state("s", "t") == ("missing_output", [])
+    turn["turnItems"][-1]["turnId"] = "t"
+    assert final_text(session, "t") == "unrelated"
+    session.update(terminalReason="failed_runtime", lastTurnStatus="failed")
+    assert api.session_state("s", "t") == ("failed", [])
+    session["activeTurnId"] = "other"
+    with pytest.raises(ValueError, match="turn_changed"):
+        api.stop("s", "t")
+    assert all(method == "GET" for method, _ in calls)
+
+
+def test_fallback_approval_is_read_only_until_explicit_current_decision(store, remote):
+    api, routes, calls = remote
+    pending = {
+        "sessionId": "s",
+        "requestId": "r",
+        "status": "pending",
+        "argumentSummary": "private",
+    }
+    routes["sessions/s/tool-approvals"] = [pending]
+    found = api.approvals([])
+    assert "fallback" in found["coverage"]
+    assert "private" not in str(found)
+    rev = found["items"][0]["revision"]
+    with pytest.raises(ValueError, match="confirmation_required"):
+        operate(Namespace(cmd="decide", confirmed=False), store, api)
+    with pytest.raises(ValueError, match="single_decision_only"):
+        api.decide("s", "r", rev, "acceptAlways")
+    pending.update(argumentsHash="new")
+    with pytest.raises(ValueError, match="approval_changed"):
+        api.decide("s", "r", rev, "accept")
+    assert all(m == "GET" for m, _ in calls)
+    routes["sessions/s/tool-approvals/r/decision"] = dict(
+        pending, status="declined", decision="decline"
+    )
+    assert api.decide("s", "r", digest(pending), "decline")["status"] == "declined"
+
+
+def test_watch_deduplicates_and_records_resolution(store, remote, monkeypatch):
+    api, routes, _ = remote
+    store.put(
+        "task",
+        "one",
+        {
+            "key": "one",
+            "target": "a",
+            "sessions": ["s"],
+            "turn": "t",
+            "flow": None,
+            "state": "running",
+            "changed": 0,
+        },
+    )
+    routes["sessions/s"] = {"id": "s", "activeTurnId": "t"}
+    routes["runtime-tasks"]["ended"]["items"] = [{"taskId": "bad", "status": "failed"}]
+    monkeypatch.setattr("scripts.assistant_ops.ledger.now", lambda: 2000)
+    store.patrol(api)
+    store.patrol(api)
+    assert sorted(e["issue"] for e in store.rows("event")) == [
+        "failed",
+        "no_status_change_30m",
+    ]
+    routes["sessions/s"] = {
+        "id": "s",
+        "lastTurnTerminalTurnId": "t",
+        "terminalReason": "success",
+        "messages": [{"role": "assistant", "turnId": "t", "content": "result"}],
+    }
+    store.patrol(api)
+    _, items = store.refresh(api, "one", True)
+    with pytest.raises(ValueError, match="output_changed"):
+        store.review(api, "one", "wrong", "accept", "test")
+    store.review(api, "one", digest(items), "accept", "verified")
+    assert store.get("watch", "task/one")["issue"] == ""
+    assert "result" not in str(store.rows("task"))
+
+
+def test_note_deadline_and_ack_survive_reopen(store):
+    store.notes("decision", "approval", "ask first")
+    with pytest.raises(ValueError, match="timezone_required"):
+        store.notes("todo", "next", "check", "2020-01-01")
+    store.notes("todo", "next", "check", "2020-01-01T00:00:00+08:00")
+    reopened = Ledger(store.db)
+    reopened.deadlines()
+    event = execute(Namespace(cmd="alerts"), reopened)["alerts"][0]
+    assert event["issue"] == "overdue"
+    execute(Namespace(cmd="ack", id=event["id"]), reopened)
+    assert not execute(Namespace(cmd="alerts"), reopened)["alerts"]
+    execute(Namespace(cmd="done", key="next"), reopened)
+    assert not execute(Namespace(cmd="report"), reopened)["active"]
+    assert reopened.get("note", "approval")["text"] == "ask first"
+
+
+def test_rejection_and_startup_are_distinct(remote, store):
+    api, _routes, calls = remote
+    api.health["firstMessageReady"] = False
+    with pytest.raises(ValueError, match="runtime_starting"):
+        store.start(api, "job", "team", {}, "flow", 1)
+    assert not store.rows("task")
+    assert not any(m == "POST" for m, _ in calls)
+    api.health["firstMessageReady"] = True
+    with pytest.raises(httpx.HTTPStatusError):
+        store.start(api, "job", "team", {}, "flow", 1)
+    assert store.get("task", "job")["state"] == "rejected"
+    assert store.get("watch", "task/job")["issue"] == "rejected"
+
+
+def test_team_outputs_require_matching_attempt(remote, store):
+    api, routes, _ = remote
+    run = {
+        "teamId": "team",
+        "id": "r",
+        "revision": 2,
+        "current": 3,
+        "status": "completed",
+        "attempts": [{"sessionId": "s", "turnId": "t"}],
+    }
+    routes["teams/team/workflow-runs/r"] = run
+    routes["teams/team/workflow-runs/r/artifacts"] = {
+        "artifacts": [{"sessionId": "s", "turnId": "next", "content": "wrong turn"}]
+    }
+    store.put(
+        "task",
+        "k",
+        {"key": "k", "target": "team", "run": "r", "flow": "f", "state": "submitted"},
+    )
+    assert store.refresh(api, "k")[0]["state"] == "missing_output"
+    assert store.get("watch", "task/k")["issue"] == "missing_output"
+
+
+def test_stale_or_unconfirmed_workflow_command_never_posts(remote, store):
+    api, routes, calls = remote
+    routes["teams/team/workflow-runs/r"] = {
+        "teamId": "team",
+        "id": "r",
+        "revision": 3,
+        "current": 1,
+        "status": "waiting",
+        "attempts": [],
+    }
+    store.put(
+        "task",
+        "k",
+        {"key": "k", "target": "team", "run": "r", "flow": "f", "state": "submitted"},
+    )
+    args = Namespace(
+        cmd="command", key="k", revision="2", action="confirm", confirmed=False
+    )
+    with pytest.raises(ValueError, match="confirmation_required"):
+        operate(args, store, api)
+    args.confirmed = True
+    with pytest.raises(ValueError, match="revision_mismatch"):
+        operate(args, store, api)
+    assert not any(m == "POST" for m, _ in calls)
