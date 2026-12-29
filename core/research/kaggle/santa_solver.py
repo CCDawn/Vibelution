@@ -258,13 +258,13 @@ def solve(puzzles: bytes, sample: bytes, plan: dict, *, bank=None) -> bytes:
         if santa_joint.selected(n, strategy)
         and (bank is None or k in bank)
         and (
-            not strategy.startswith("schedule_")
+            not santa_joint.scheduling(strategy)
             or santa_joint.repeated(parsed[k], cell, n)
         )
     }
     long_count = len(selected)
     trials = min(1200, 400_000 // max(1, long_count))
-    if strategy.startswith("schedule_"):
+    if santa_joint.scheduling(strategy):
         trials = max(1, 1024 // max(1, long_count))
     output = io.StringIO(newline="")
     writer = csv.writer(output)

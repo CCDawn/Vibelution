@@ -299,7 +299,7 @@ def _evaluate(run, puzzles, current, plans, verdict):
     stats["stepsSaved"] = stats["before"] - stats["best"]
     repeat_ids = (
         santa_joint.repeats(puzzles, current)
-        if any(plans[k].get("strategy", "").startswith("schedule_") for k in candidates)
+        if any(santa_joint.scheduling(plans[k].get("strategy", "")) for k in candidates)
         else None
     )
     for key, raw in candidates.items():
@@ -498,7 +498,10 @@ def execute(run, puzzles, initial):
                             profile["repeatRows"] = len(
                                 santa_joint.repeats(puzzles, current)
                             )
-                        if not stats["stepsSaved"] or design["family"] == "schedule":
+                        if (
+                            not stats["stepsSaved"]
+                            or design["family"] in santa_joint.SCHEDULERS
+                        ):
                             retired.add(design["family"])
                         available = santa_director.directions(
                             santa_recall.brief(run),

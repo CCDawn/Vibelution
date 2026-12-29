@@ -64,7 +64,7 @@ def directions(history, retired=(), *, repeat=False):
         name
         for name in santa_joint.NET
         if name not in retired
-        and (name != "schedule" or repeat)
+        and (name not in santa_joint.SCHEDULERS or repeat)
         and any(latest.get(f"{name}_{band}") != 0 for band in santa_joint.bands(name))
     ]
 
@@ -258,6 +258,8 @@ def _request(settings, context):
                 "指定搜索偏好和可证伪假设，让各岗自行选择优先因子 radices、目标顺序 order、多关系优先 reuse。"
                 "另有schedule只对repeatRows道重复计算题去重重排。A正向、B反向调度同题，无新增值，"
                 "radices提供随机种子，order控制同优先级顺序，reuse加强对寄存器压力的惩罚。"
+                "frontier对同一批重复题用束搜索保留多种顺序，A偏好原序B偏好低占用，逐步剪掉寄存器超限状态。"
+                "此时radices之和决定保留宽度，order只破平局，reuse偏好最后一次使用，不能解读为数值覆盖。"
                 "必须有推导路径，计算新增值的代价后至少节省一步。history 是已复核的按段净收益。"
                 "当前方向无净收益就换其它可测机制，不能仅换参数或因总分仍远而放弃。安全异常或确无可执行方向才 stop。"
                 "每个中文字段单行至多100字，falsifier至多70字。不要用尖括号。只输出指定JSON。\n"

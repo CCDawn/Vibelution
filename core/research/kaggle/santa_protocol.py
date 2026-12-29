@@ -197,7 +197,11 @@ def prompt(role: str, context: dict) -> str:
                 "order（asc或desc）、reuse（布尔值）和note。"
             )
         instruction += (
-            "schedule只对重复计算的题去重，A用schedule_forward正向调度，B用schedule_backward逆向调度。"
+            "frontier只对重复计算题保留多条调度路径，A用frontier_local偏好靠近原序，B用frontier_pressure偏好低占用。"
+            "任一步需要超过48个寄存器即剪枝。radices之和加128决定保留宽度上限，最多256，受总预算限制。"
+            "order仅用于平局，reuse偏好用完旧值，radices不决定数值范围。同一题收益只算一次。"
+            if profile["netSearch"] == "frontier"
+            else "schedule只对重复计算的题去重，A用schedule_forward正向调度，B用schedule_backward逆向调度。"
             "两组同题，分别在48寄存器内重排，不增加新值，radices提供随机种子，order确定同优先级顺序，"
             "reuse加强减少寄存器压力的偏好。合并后净省1步即有价值，不重复相加。"
             if profile["netSearch"] == "schedule"

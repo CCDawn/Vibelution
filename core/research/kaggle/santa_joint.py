@@ -22,13 +22,24 @@ NET = {
     "split": "独立双值",
     "schedule": "去重重排",
     "cut": "可替代性筛选",
+    "frontier": "多路径排程",
 }
 BANDS = {"long": "长程序", "short": "短程序"}
 ORDERS = {"forward": "正向", "backward": "逆向"}
 
 
+SCHEDULERS = {
+    "schedule": ORDERS,
+    "frontier": {"local": "靠近原序", "pressure": "低占用"},
+}
+
+
+def scheduling(strategy):
+    return strategy.partition("_")[0] in SCHEDULERS
+
+
 def bands(name):
-    return ORDERS if name == "schedule" else BANDS
+    return SCHEDULERS.get(name, BANDS)
 
 
 EXCHANGES = tuple(f"{name}_{band}" for name in NET for band in bands(name))
@@ -36,7 +47,7 @@ FAMILIES = ("joint", "bridge", *EXCHANGES)
 
 
 def selected(length, strategy):
-    if strategy in EXCHANGES and strategy.startswith("schedule_"):
+    if strategy in EXCHANGES and scheduling(strategy):
         return 1 <= length <= 320
     if strategy in EXCHANGES and strategy.endswith("_short"):
         return 1 <= length <= 128
@@ -113,7 +124,7 @@ def coverage(before, after, strategy="joint", *, repeat_ids=None):
             continue
         length = len(json.loads(prior[key]))
         allowed = selected(length, strategy)
-        if strategy.startswith("schedule_"):
+        if scheduling(strategy):
             allowed = allowed and key in repeat_ids
         scoped += allowed
         if cell == prior[key]:
@@ -175,6 +186,69 @@ def _allocate(puzzle, graph, goals):
         program = _Program(puzzle.starting)
         if program.emit(steps, set(goals)):
             return json.dumps(program.instructions, separators=(",", ":"))
+    return None
+
+
+def _frontier(puzzle, graph, plan, trials):
+    """Beam over completed subsets. Equal subsets have identical future liveness."""
+    nodes = list(graph)
+    bits = {v: 1 << i for i, v in enumerate(nodes)}
+    parents = [set(graph[v][1:]) for v in nodes]
+    needs = [sum(bits.get(src, 0) for src in pair) for pair in parents]
+    users = {v: 0 for v in set(nodes) | set(puzzle.starting)}
+    for i, pair in enumerate(parents):
+        for src in pair:
+            users[src] |= 1 << i
+    consumers = [tuple(users[src] for src in pair) for pair in parents]
+    ready = sum(1 << i for i, m in enumerate(needs) if not m)
+    peak = sum(bool(users[src]) for src in set(puzzle.starting))
+    width = min(trials, 128 + min(sum(plan["radices"]), 128))
+    local = plan["strategy"] == "frontier_local"
+    descending = plan["order"] == "desc"
+    beam = {0: (peak, ready, ())}
+    for step in range(len(nodes)):
+        options = {}
+        for done, (used, available, path) in beam.items():
+            while available:
+                bit = available & -available
+                available ^= bit
+                updated = done | bit
+                if updated in options:
+                    continue
+                i = bit.bit_length() - 1
+                retired = sum(not (mask & ~updated) for mask in consumers[i])
+                # Even a final target requires a destination for this instruction.
+                if used - retired >= santa._REGISTERS:
+                    continue
+                count = used - retired + bool(users[nodes[i]])
+                drift = updated.bit_length() - step - 1
+                cost = (drift, count) if local else (count, drift)
+                if plan["reuse"]:
+                    cost += (-retired,)
+                options[updated] = (cost, count, done, bit)
+        if not options:
+            return None
+        advanced = {}
+        # Only compute new ready sets and save paths for retained states.
+        for mask in sorted(
+            options, key=lambda m: (options[m][0], -m if descending else m)
+        )[:width]:
+            _, count, done, bit = options[mask]
+            _, ready, path = beam[done]
+            i = bit.bit_length() - 1
+            ready ^= bit
+            extra = users[nodes[i]]
+            while extra:
+                nxt = extra & -extra
+                extra ^= nxt
+                if not needs[nxt.bit_length() - 1] & ~mask:
+                    ready |= nxt
+            advanced[mask] = (count, ready, (*path, i))
+        beam = advanced
+    steps = {nodes[i]: graph[nodes[i]] for i in beam[(1 << len(nodes)) - 1][2]}
+    program = _Program(puzzle.starting)
+    if program.emit(steps, set(puzzle.targets)):
+        return json.dumps(program.instructions, separators=(",", ":"))
     return None
 
 
@@ -247,12 +321,11 @@ def candidate(puzzle, cell, plan, *, trials=128, values=()):
     if not starts or not 1 <= len(graph) <= 320:
         return None
     live = santa_rewrite._reachable(graph, goals, set(starts))
-    if plan["strategy"].startswith("schedule_"):
+    if scheduling(plan["strategy"]):
         if values or len(graph) >= len(json.loads(cell)):
             return None
-        return _schedule(
-            puzzle, {v: graph[v] for v in graph if v in live}, plan, trials
-        )
+        search = _frontier if plan["strategy"].startswith("frontier_") else _schedule
+        return search(puzzle, {v: graph[v] for v in graph if v in live}, plan, trials)
     if len(live) < len(graph) and plan["strategy"] not in EXCHANGES:
         return _allocate(puzzle, live, goals)
     index = {n: i for i, n in enumerate(starts)}

@@ -136,20 +136,23 @@ def test_director_retires_mechanism_and_respects_budget(tmp_path, monkeypatch):
     )
     santa_driver.execute(run, puzzles, programs)
     assert options == [
-        ["exchange", "linked", "split", "schedule", "cut"],
-        ["linked", "split", "schedule", "cut"],
-        ["split", "schedule", "cut"],
+        ["exchange", "linked", "split", "schedule", "cut", "frontier"],
+        ["linked", "split", "schedule", "cut", "frontier"],
+        ["split", "schedule", "cut", "frontier"],
     ]
     assert run.view.calls == 18 and run.view.submissionEligible is False
     assert santa_director.directions(santa_driver.santa_recall.brief(run)) == ["cut"]
     assert [r.choice for r in run.view.rounds] == ["continue", "continue", "stop"]
 
 
-@pytest.mark.parametrize("band", ["forward", "backward"])
+@pytest.mark.parametrize(
+    "band",
+    ["schedule_forward", "schedule_backward", "frontier_local", "frontier_pressure"],
+)
 def test_duplicate_can_be_shared_without_new_values(band, monkeypatch):
     puzzle = santa._Puzzle([2, 3], frozenset({10, 15}), 40)
     cell = json.dumps([["+", 0, 1, 2], ["*", 2, 0, 2], ["+", 0, 1, 1], ["+", 2, 1, 1]])
-    plan = recipe("schedule_" + band)
+    plan = recipe(band)
     assert (
         santa_protocol.parse("method", json.dumps(dict(plan, note="去重")))["strategy"]
         == plan["strategy"]
@@ -173,8 +176,26 @@ def test_measured_pairs_survive_cross_batch_recall():
     known = santa_recall._window(run, old + rows[:6])
     assert len(known) == 6
     assert santa_director.directions(known) == ["cut"]
-    assert santa_director.directions(known, repeat=True) == ["schedule", "cut"]
+    assert santa_director.directions(known, repeat=True) == [
+        "schedule",
+        "cut",
+        "frontier",
+    ]
     assert (
         santa_director.directions(santa_recall._window(run, known + rows), repeat=True)
         == []
     )
+
+
+@pytest.mark.parametrize("mode", ["local", "pressure"])
+def test_beam_reserves_write_slot_and_can_abandon_original_order(mode, monkeypatch):
+    monkeypatch.setattr(santa, "_REGISTERS", 3)
+    puzzle = santa._Puzzle([2, 3, 7], frozenset({15, 27}), 100)
+    graph = {5: ("+", 2, 3), 9: ("+", 2, 7), 15: ("*", 3, 5), 27: ("*", 9, 3)}
+    plan = recipe("frontier_" + mode)
+    # First step would overwrite an input still needed later. Start with 9 instead.
+    new = santa_joint._frontier(puzzle, graph, plan, 8)
+    assert santa._replay("ok", puzzle, new) == 4
+    blocked = {5: ("+", 2, 3), 9: ("+", 2, 7), 10: ("+", 3, 7)}
+    blocked_puzzle = santa._Puzzle([2, 3, 7], frozenset(blocked), 100)
+    assert santa_joint._frontier(blocked_puzzle, blocked, plan, 8) is None
