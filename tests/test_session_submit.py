@@ -1797,6 +1797,55 @@ def test_direct_user_submit_does_not_clear_hold_before_journal_or_clear_a_new_st
         _reset_seeded_session_runtime(session_id)
 
 
+def test_submit_waits_for_index_sync_and_retries_a_failed_flush(tmp_path: Path, monkeypatch) -> None:
+    session_id = "session-durable-submit"
+    store = _prepare_hot_restart_submit_env(tmp_path, monkeypatch, session_id)
+    scheduled = []
+    monkeypatch.setattr(session_service, "_schedule_session_turn", lambda context: scheduled.append(context))
+    syncing, release = threading.Event(), threading.Event()
+    sync = os.fsync
+
+    def block_first_index(fd):
+        if not syncing.is_set():
+            info = os.fstat(fd)
+            for pending in store.kind_dir("chat_turn").glob(".index.json.*.tmp"):
+                if os.path.samestat(info, pending.stat()):
+                    syncing.set()
+                    assert release.wait(5)
+                    raise OSError("index flush failed")
+        sync(fd)
+
+    monkeypatch.setattr(os, "fsync", block_first_index)
+
+    def send():
+        return submit.submit_session_message_lightweight(
+            session_id, "durable submit", client_submission_id="retry-sync", mental_model_enabled=False,
+        )
+
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            response = pool.submit(send)
+            try:
+                assert syncing.wait(5)
+                assert not response.done()
+                assert not store.index_path("chat_turn").exists()
+                assert not scheduled
+            finally:
+                release.set()
+            with pytest.raises(OSError, match="index flush failed"):
+                response.result(timeout=10)
+        assert not scheduled
+        assert not session_service._is_session_running(session_id)
+        receipt = send()
+        assert receipt["accepted"] and len(scheduled) == 1
+        assert store.load_active_run_ids("chat_turn") == [receipt["turnId"]]
+        messages = [e for e in load_conversation_events(tmp_path, session_id)
+                    if e.event_type == EVENT_USER_MESSAGE and e.correlation_id == "retry-sync"]
+        assert [e.turn_id for e in messages] == [receipt["turnId"]]
+    finally:
+        _reset_seeded_session_runtime(session_id)
+
+
 def test_running_work_run_persist_failure_settles_and_allows_same_session_retry(
     tmp_path: Path, monkeypatch,
 ) -> None:

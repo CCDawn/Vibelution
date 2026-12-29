@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from core.infrastructure import developer_sandbox
-from core.infrastructure.atomic_io import atomic_write_json
+from core.infrastructure.atomic_io import atomic_write_indexed_json, atomic_write_json
 from core.infrastructure.file_lock import cross_process_file_lock
 
 from .constants import PROJECT_ROOT, RUNTIME_MANAGER_DIR
@@ -529,6 +529,7 @@ class WorkRunStore:
 
     def _write_locked_index(
         self, run_kind: str, index: dict[str, Any], active_ids: list[str], latest_id: str, recent_ids: list[str],
+        *, new_snapshot: dict[str, Any] | None = None,
     ) -> None:
         """Publish the validated index while the caller still owns its read/modify lock."""
         index.update(
@@ -538,7 +539,12 @@ class WorkRunStore:
             latestRunId=latest_id,
             recentRunIds=recent_ids,
         )
-        _atomic_write_json(self.index_path(run_kind), index)
+        if new_snapshot is not None:
+            atomic_write_indexed_json(
+                self.runs_dir(run_kind) / f"{latest_id}.json", new_snapshot, self.index_path(run_kind), index,
+            )
+        else:
+            _atomic_write_json(self.index_path(run_kind), index)
 
     def persist_snapshot(self, run_kind: str, snapshot: dict[str, Any], *, active_run_id: str = "") -> dict[str, Any]:
         raw_run_kind = str(run_kind or "").strip()
@@ -620,12 +626,17 @@ class WorkRunStore:
                     )
                 return payload
             self.ensure_kind_dirs(run_kind)
-            _atomic_write_json(self.runs_dir(run_kind) / f"{run_id}.json", payload)
+            # Only new chat admissions can stage the pair. Keep independent
+            # snapshot updates and repairs on their existing single-file path.
+            new_chat_run = run_kind == "chat_turn" and previous_payload is None and effective_active_run_id == run_id
+            if not new_chat_run:
+                _atomic_write_json(self.runs_dir(run_kind) / f"{run_id}.json", payload)
             # Heartbeats change the snapshot timestamp, not membership. A
             # new run, lifecycle transition or stale index still writes both
             # files under the same lock before returning to the caller.
             if (
                 run_kind == "chat_turn"
+                and not new_chat_run
                 and index_already_current
                 and previous_signature == current_signature
                 and current_index.get("latestRunId") == run_id
@@ -642,6 +653,7 @@ class WorkRunStore:
                 self._write_locked_index(
                     run_kind, saved_index, _bounded_active_run_ids(next_active_run_ids), run_id,
                     _bounded_recent_run_ids(current_recent_run_ids, latest_run_id=run_id),
+                    new_snapshot=payload if new_chat_run else None,
                 )
             else:
                 saved_index = self.save_run_index(

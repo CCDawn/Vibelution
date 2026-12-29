@@ -2,11 +2,17 @@ import json
 import os
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
 from core.runtime_manager import evolution_store, work_run_store
-from core.runtime_manager.work_run_store import WorkRunStore, normalize_run_id, normalize_run_kind
+from core.runtime_manager.work_run_store import (
+    WorkRunStore,
+    normalize_run_id,
+    normalize_run_kind,
+)
+
 
 def test_work_run_store_tracks_active_and_latest_per_kind(tmp_path):
     store = WorkRunStore(root=tmp_path / ".runtime" / "work_runs")
@@ -86,16 +92,16 @@ def test_work_run_store_skips_identical_snapshot_write_and_event(tmp_path, monke
     store = WorkRunStore(root=tmp_path / ".runtime" / "work_runs")
     writes = []
     events = []
-    original_atomic_write_json = work_run_store._atomic_write_json
+    replace = os.replace
 
-    def capture_write(path, payload):
-        writes.append(path)
-        original_atomic_write_json(path, payload)
+    def capture_write(source, target):
+        replace(source, target)
+        writes.append(Path(target))
 
     def capture_event(phase, event_code, **kwargs):
         events.append((phase, event_code, kwargs))
 
-    monkeypatch.setattr(work_run_store, "_atomic_write_json", capture_write)
+    monkeypatch.setattr(os, "replace", capture_write)
     monkeypatch.setattr(work_run_store, "_record_work_run_event", capture_event)
 
     snapshot = {
@@ -122,13 +128,14 @@ def test_work_run_store_skips_identical_snapshot_write_and_event(tmp_path, monke
 def test_chat_refresh_only_syncs_changed_snapshot_and_repairs_stale_index(tmp_path, monkeypatch):
     store = WorkRunStore(root=tmp_path / "work_runs")
     writes = []
-    original = work_run_store._atomic_write_json
+    replace = os.replace
 
-    def capture(path, payload):
-        writes.append(path.name)
-        return original(path, payload)
+    def capture(source, target):
+        replace(source, target)
+        if Path(target).is_relative_to(store.root):
+            writes.append(Path(target).name)
 
-    monkeypatch.setattr(work_run_store, "_atomic_write_json", capture)
+    monkeypatch.setattr(os, "replace", capture)
     snapshot = {"runId": "turn", "runKind": "chat_turn", "status": "running"}
 
     def persist(timestamp):
@@ -141,7 +148,7 @@ def test_chat_refresh_only_syncs_changed_snapshot_and_repairs_stale_index(tmp_pa
     assert persist("2") == ["turn.json"]
     assert store.load_active_snapshot("chat_turn")["updatedAt"] == "2"
     assert store.load_run_index("chat_turn") == index
-    original(store.index_path("chat_turn"), dict(index, activeRunId="stale"))
+    work_run_store._atomic_write_json(store.index_path("chat_turn"), dict(index, activeRunId="stale"))
     assert persist("3") == ["turn.json", "index.json"]
     assert store.load_run_index("chat_turn")["activeRunId"] == "turn"
     snapshot["phase"] = "working"

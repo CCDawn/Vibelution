@@ -7,6 +7,8 @@ import os
 import tempfile
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from os import PathLike
 from pathlib import Path
 from typing import Any
@@ -15,7 +17,6 @@ from core.infrastructure.file_lock import (
     DEFAULT_LOCK_TIMEOUT_SECONDS,
     cross_process_file_lock,
 )
-
 
 DEFAULT_RETRY_TIMEOUT_SECONDS = 5.0
 DEFAULT_FALLBACK_TIMEOUT_SECONDS = 5.0
@@ -105,6 +106,59 @@ def atomic_write_json(
     )
 
 
+def atomic_write_indexed_json(
+    record: Path, payload: dict[str, Any], index: Path, index_payload: dict[str, Any],
+) -> None:
+    """Durably publish a new record before the index that references it.
+
+    The caller owns the index read/modify lock and has created both directories.
+    Only the two private files may flush together. This is not a two-file
+    transaction: a failed index publication can leave an unindexed record.
+    Never fall back to an in-place write or acknowledge a failed sync.
+    """
+    if record == index:
+        raise ValueError("Record and index must have distinct paths")
+    pending: dict[Path, Path] = {}
+
+    @contextmanager
+    def stage(target: Path, value: dict[str, Any]):
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="", dir=target.parent,
+            prefix=f".{target.name}.", suffix=".tmp", delete=False,
+        ) as stream:
+            pending[target] = Path(stream.name)
+            stream.write(json.dumps(value, ensure_ascii=False, indent=2))
+            stream.flush()
+            yield stream
+
+    def publish(target: Path) -> None:
+        _replace_with_retry(target, pending[target], timeout_seconds=DEFAULT_RETRY_TIMEOUT_SECONDS)
+        del pending[target]
+        _fsync_parent_dir(target.parent, strict=True)
+
+    with cross_process_file_lock(index), cross_process_file_lock(record):
+        try:
+            # Join before closing the index descriptor, including on record
+            # failure. Only the caller may publish files or acquire locks.
+            with (
+                stage(record, payload) as data,
+                stage(index, index_payload) as listing,
+                ThreadPoolExecutor(1, thread_name_prefix="work-run-sync") as worker,
+            ):
+                index_sync = worker.submit(os.fsync, listing.fileno())
+                os.fsync(data.fileno())
+                data.close()
+                publish(record)
+                index_sync.result()
+            publish(index)
+        finally:
+            for path in pending.values():
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
 def _write_temp_file(target: Path, text: str, *, ensure_fsync: bool) -> Path | None:
     fd = -1
     temp_name = ""
@@ -180,12 +234,14 @@ def _retry_delay(attempt: int) -> float:
     return min(_DEFAULT_RETRY_DELAY_BASE_SECONDS * max(1, attempt), 0.25)
 
 
-def _fsync_parent_dir(path: Path) -> None:
+def _fsync_parent_dir(path: Path, *, strict: bool = False) -> None:
     if os.name == "nt":
         return
     try:
         fd = os.open(str(path), os.O_RDONLY)
     except OSError:
+        if strict:
+            raise
         return
     try:
         os.fsync(fd)
