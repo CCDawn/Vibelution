@@ -148,7 +148,7 @@ function assertFrontendReleaseStillCurrent(input: {
   }
 }
 
-export function sha256DirectoryTree(root: string): string {
+export function sha256DirectoryTree(root: string, onFileHashed?: () => void): string {
   const absoluteRoot = resolve(root);
   const entries: Array<{ absolutePath: string; relativePath: string }> = [];
   const visit = (directory: string): void => {
@@ -185,6 +185,7 @@ export function sha256DirectoryTree(root: string): string {
     hash.update(pathBytes);
     hash.update(contentLength);
     hash.update(contentBytes);
+    onFileHashed?.();
   }
   return hash.digest("hex");
 }

@@ -3,8 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, toNamespacedPath } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveAssistantResources } from "../src/assistant/assistantResources.js";
+import { hashTreeInWorker, resolveAssistantResources } from "../src/assistant/assistantResources.js";
 import { sha256DirectoryTree } from "../src/packaging/frontendBundle.js";
+
+vi.mock("node:worker_threads", () => ({ Worker: vi.fn() }));
 
 const temporaryRoots: string[] = [];
 const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -161,5 +163,44 @@ describe.skipIf(process.platform !== "win32")("assistant packaged resources", ()
     writeFileSync(f.provenancePath, JSON.stringify({ schemaVersion: 1 }));
     await expect(resolveAssistantResources(f.input)).rejects.toMatchObject({ boundedCode: "ASSISTANT_PROVENANCE_INVALID" });
     expect(f.hashTree).not.toHaveBeenCalled();
+  });
+});
+
+describe("packaged assistant verification deadline", () => {
+  it.each(["finished", "idle", "deadline"])("settles correctly when %s", async (scenario) => {
+    const f = fixture();
+    const { EventEmitter } = await import("node:events");
+    const worker = Object.assign(new EventEmitter(), { terminate: vi.fn(async () => 0) });
+    const threads = await import("node:worker_threads");
+    const construct = vi.mocked(threads.Worker).mockImplementation(() => worker as unknown as InstanceType<typeof threads.Worker>);
+    vi.useFakeTimers();
+    try {
+      const result = hashTreeInWorker(f.payloadRoot).catch(error => error);
+      expect(construct).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(80_000);
+      worker.emit("message", { files: 64 });
+      vi.advanceTimersByTime(80_000);
+      expect(worker.terminate).not.toHaveBeenCalled();
+      if (scenario === "finished") {
+        worker.emit("message", { ok: true, sha256: f.initialEvidence.contentSha256 });
+        expect(await result).toBe(f.initialEvidence.contentSha256);
+      } else {
+        if (scenario === "idle") {
+          worker.emit("message", { files: 64 });
+          vi.advanceTimersByTime(40_000);
+        } else {
+          for (let i = 2; i <= 5; i++) {
+            worker.emit("message", { files: i * 64 });
+            vi.advanceTimersByTime(80_000);
+          }
+        }
+        expect(worker.terminate).toHaveBeenCalledOnce();
+        expect((await result).boundedCode).toBe("ASSISTANT_PAYLOAD_HASH_FAILED");
+      }
+      expect(worker.terminate).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      construct.mockReset();
+    }
   });
 });

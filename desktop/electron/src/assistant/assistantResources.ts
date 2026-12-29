@@ -5,7 +5,9 @@ import { Worker } from "node:worker_threads";
 
 const SHA256 = /^[0-9a-f]{64}$/;
 const PYTHON_VERSION = /^3\.\d+\.\d+$/;
-const HASH_TIMEOUT_MS = 120_000;
+// Busy Windows disks can take several minutes to verify the Python tree.
+const HASH_IDLE_MS = 120_000;
+const HASH_DEADLINE_MS = 8 * 60_000;
 const EVIDENCE_HASHES = ["manifestSha256", "contentSha256", "sourceContentSha256", "runtimeContentSha256", "requirementsSha256", "contractsSha256"] as const;
 
 export type AssistantPayloadEvidence = {
@@ -110,20 +112,31 @@ function validateManifest(manifest: Record<string, unknown>, evidence: Assistant
   }
 }
 
-function hashTreeInWorker(root: string): Promise<string> {
+export function hashTreeInWorker(root: string): Promise<string> {
   return new Promise((resolveHash, rejectHash) => {
     const worker = new Worker(new URL("./assistantPayloadHashWorker.js", import.meta.url), { workerData: root });
     let settled = false;
     const finish = (digest?: string): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(idle);
+      clearTimeout(deadline);
       void worker.terminate().catch(() => undefined);
       if (digest && SHA256.test(digest)) resolveHash(digest);
       else rejectHash(new AssistantResourceError("ASSISTANT_PAYLOAD_HASH_FAILED"));
     };
-    const timer = setTimeout(() => finish(), HASH_TIMEOUT_MS);
-    worker.once("message", (message: unknown) => {
+    let files = 0;
+    const idle = setTimeout(() => finish(), HASH_IDLE_MS);
+    const deadline = setTimeout(() => finish(), HASH_DEADLINE_MS);
+    worker.on("message", (message: unknown) => {
+      if (settled) return;
+      if (object(message) && typeof message.files === "number" && Number.isSafeInteger(message.files)) {
+        if (message.files > files) {
+          files = message.files;
+          idle.refresh();
+        }
+        return;
+      }
       finish(object(message) && message.ok === true && typeof message.sha256 === "string" ? message.sha256 : undefined);
     });
     worker.once("error", () => finish());

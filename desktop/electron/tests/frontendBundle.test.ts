@@ -55,7 +55,9 @@ describe("packaged frontend input", () => {
     writeFileSync(join(root, "assets", "app.js"), "export{};\n", "utf8");
     writeFileSync(join(root, "index.html"), "<main>v</main>\n", "utf8");
 
-    expect(sha256DirectoryTree(root)).toBe("62e27c13de01ec035463d06ba40958d43b95919fcc7927dedab721b91998100b");
+    let files = 0;
+    expect(sha256DirectoryTree(root, () => { files++; })).toBe("62e27c13de01ec035463d06ba40958d43b95919fcc7927dedab721b91998100b");
+    expect(files).toBe(2);
   });
 
   it("copies the verified active release and records the exact packaged-byte digest", () => {
