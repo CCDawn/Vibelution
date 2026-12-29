@@ -249,3 +249,26 @@ def test_recall_across_failed_batches(tmp_path, monkeypatch):
     assert reads == list(range(8, 0, -1))
     assert run.record["resumedFrom"] == f"{4:032x}"
     assert run.record["recall"] == [{"gain": i} for i in range(1, 5)]
+
+
+@pytest.mark.parametrize("role", ["method", "engineer"])
+def test_every_three_operator_proposal_has_one_canonical_form(role):
+    """Round-trip each printed role template, including the two rejected proposals."""
+    import itertools
+
+    for a, b, c in itertools.product("+-*/", repeat=3):
+        if role == "method":
+            printed, expected = f"(x{a}x){c}(x{b}x)", f"xx{a}xx{b}{c}"
+        else:
+            printed, expected = f"((x{a}x){b}x){c}x", f"xx{a}x{b}x{c}"
+        for expr in (a + b + c, printed, f"({printed})", expected):
+            proposal = {"strategy": "synthesize", "rules": [expr], "note": "test"}
+            answer = santa_protocol.parse(role, json.dumps(proposal))
+            assert answer["rules"] == [expected]
+        duplicate = {
+            "strategy": "synthesize",
+            "rules": [printed, expected],
+            "note": "test",
+        }
+        with pytest.raises(ValueError):
+            santa_protocol.parse(role, json.dumps(duplicate))
