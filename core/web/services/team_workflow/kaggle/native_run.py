@@ -184,6 +184,10 @@ def _sync_code_parameters(attempt):
         expected = dict(current["config"])
         for key in ("reasoningEffortBySlot", "modelParametersByRef"):
             expected[key] = live[key]
+        # Agent edits update the directory first. Only the new Santa session
+        # may adopt the exact member binding pinned when this run began.
+        if attempt.get("mode") == "santa":
+            expected["llmBindings"] = live["llmBindings"]
         if live != expected or digest(live) != attempt["configHash"]:
             raise NativeDecisionError("native_binding_changed")
         store.repository.compare_and_swap_agent_config(
