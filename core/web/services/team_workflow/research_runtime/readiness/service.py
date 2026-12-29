@@ -15,6 +15,7 @@ from typing import Any
 from core.research.workflow.contracts import NodeReadiness
 from core.research.workflow.definition import build_challenge_cup_workflow_definition
 from core.research.workflow.definition_registry import definition_identity
+from core.research.workflow import autonomous_round_definition as autonomous_round
 from core.research.workflow import experiment_definition as experiment
 from core.research.workflow import kaggle_offline_definition as kaggle
 from core.research.workflow.stage_one_definition import build_stage_one_workflow_definition
@@ -85,6 +86,7 @@ class NodeReadinessService:
                 build_operator_definition(baseline=True),
                 *kaggle.offline_definitions(),
                 experiment.experiment_definition(),
+                autonomous_round.round_definition(),
             )
         )
         self._node_by_id: dict[str, WorkflowNodeSpec] = {
@@ -106,6 +108,9 @@ class NodeReadinessService:
         for node_id in (experiment.EXECUTE, experiment.VERIFY):
             if node_id in self._node_by_id:
                 self._registry[node_id] = _evaluate_local_experiment
+        for node_id in autonomous_round.STAGES:
+            if node_id in self._node_by_id:
+                self._registry[node_id] = _evaluate_autonomous_round
         self._cache: OrderedDict[tuple[str, ...], NodeReadiness] = OrderedDict()
         self.assert_registry_complete()
 
@@ -270,6 +275,18 @@ def _evaluate_local_experiment(*, run, node, common, context) -> DomainVerdict:
     if node.nodeId == experiment.VERIFY and not common.accepted_handoff_ids:
         return DomainVerdict(blockers=(
             blocker("experiment_output_missing", "实验产物未就绪", "请先完成实验运行", category="handoff"),
+        ))
+    return DomainVerdict()
+
+
+def _evaluate_autonomous_round(*, run, node, common, context) -> DomainVerdict:
+    if run.workflow_id != autonomous_round.WORKFLOW_ID or not context.autonomous_round_input_valid(run.team_id, run.run_id):
+        return DomainVerdict(blockers=(
+            blocker("invalid_round_scope", "轮次范围无效", "轮次定义或冻结输入不匹配", category="scope"),
+        ))
+    if node.nodeId != autonomous_round.STAGES[0] and not common.accepted_handoff_ids:
+        return DomainVerdict(blockers=(
+            blocker("round_stage_receipt_missing", "上一阶段回执未就绪", "请先完成上一阶段", category="handoff"),
         ))
     return DomainVerdict()
 

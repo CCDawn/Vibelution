@@ -11,20 +11,33 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from core.research.workflow.autonomous_round_definition import round_definition
 from core.research.workflow.contracts import PendingAction
 from core.research.workflow.definition import (
     build_challenge_cup_workflow_definition,
 )
+from core.research.workflow.experiment_definition import experiment_definition
 from core.research.workflow.knowledge_sideflow_definition import (
     build_knowledge_sideflow_workflow_definition,
 )
 from core.research.workflow.models import ActorKind
-from core.web.services.team_workflow.research_runtime.action_registry import ActionRegistry
+from core.research.workflow.operator_optimization_definition import (
+    build_operator_definition,
+)
+from core.web.services.team_workflow.research_runtime.action_registry import (
+    ActionRegistry,
+)
 from core.web.services.team_workflow.research_runtime.adapter_dispatch_worker import (
     AdapterDispatchWorker,
 )
 from core.web.services.team_workflow.research_runtime.adapters.domain_adapters import (
     register_default_adapters,
+)
+from core.web.services.team_workflow.research_runtime.autonomous_round import (
+    install_round_adapters,
+)
+from core.web.services.team_workflow.research_runtime.local_experiment import (
+    install_experiment_adapters,
 )
 from tests._support.adapter_fakes import FakeDomainPorts
 from tests._support.command_helpers import CommandHarness
@@ -106,8 +119,15 @@ def _seed(harness: CommandHarness, action: PendingAction) -> None:
 def test_registry_registers_every_node_exact_action_kind() -> None:
     ports = FakeDomainPorts()
     registry = register_default_adapters(ActionRegistry(), ports)
+    # Match the composition root, including specialized system nodes.
+    install_experiment_adapters(registry, store=None)
+    install_round_adapters(registry, store=None)
 
     definitions = (
+        build_operator_definition(),
+        build_operator_definition(baseline=True),
+        experiment_definition(),
+        round_definition(),
         build_challenge_cup_workflow_definition(),
         build_knowledge_sideflow_workflow_definition(),
     )

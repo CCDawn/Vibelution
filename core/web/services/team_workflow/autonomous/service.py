@@ -8,7 +8,7 @@ from core.research.autonomy.contracts import Mission, RunView
 from core.web.services.team import team_admission
 
 from ..generic import native, runtime, store
-from . import advice, checkpoints, formation, ledger, rounds
+from . import advice, checkpoints, formal, formation, ledger, rounds
 from .checkpoints import Checkpoint
 
 
@@ -56,6 +56,8 @@ def start(team_id: str, mission: Mission, plan_hash: str, request_id: str):
             raise store.Conflict("成员或计划已变化，请重新预览。")
         view = RunView(
             runId=run_id,
+            engine="formal" if plan.version == 2 else "legacy",
+            workflowRunId=formal.workflow_id(plan, run_id, 1) if plan.version == 2 else "",
             plan=plan,
             status="running",
             stage="plan",
@@ -99,13 +101,15 @@ def command(team_id: str, run_id: str, revision: int, *, stop: bool):
             if view.status not in {"running", "blocked"}:
                 raise store.Conflict("该实验已经结束。")
             # Persist the stop intent before contacting any external model owner.
-            if state.turns and not view.stopping:
+            if (state.turns or view.engine == "formal") and not view.stopping:
                 view = _save(
                     state,
                     status="blocked",
                     stopping=True,
                     reason="正在确认原生会话是否已停止。",
                 )
+            if view.engine == "formal":
+                formal.control(view, stop=True)
             if not advice.cancel(state):
                 return _save(
                     state,
@@ -113,7 +117,7 @@ def command(team_id: str, run_id: str, revision: int, *, stop: bool):
                     stopping=True,
                     reason="已请求停止，请等待模型结束后再次确认停止。",
                 )
-            if view.roundId or view.stage == "execute":
+            if view.stage != "done" and (view.roundId or view.stage == "execute"):
                 ledger.close(path.with_name("science.sqlite3"), view)
             return _save(
                 state, status="stopped", stopping=False, reason="已停止，保留已有结果。"
@@ -127,6 +131,8 @@ def command(team_id: str, run_id: str, revision: int, *, stop: bool):
             raise store.Conflict("当前状态不允许恢复。")
         _check(state)
         with team_admission.workflow_commit_admission(team_id):
+            if view.engine == "formal":
+                formal.control(view, stop=False)
             result = _save(state, status="running", reason="")
     runtime.wake()
     return result
@@ -212,8 +218,12 @@ def reconcile(team_id: str) -> None:
                 return
             before = state.model_dump_json()
             try:
-                _check(state)
-                changes = _step(state, path.with_name("science.sqlite3"))
+                if view.engine == "formal":
+                    # Only deliver round boundaries. Stages belong to the graph worker.
+                    changes = formal.sync(state)
+                else:
+                    _check(state)
+                    changes = _step(state, path.with_name("science.sqlite3"))
             except store.WorkflowError as exc:
                 changes = {"status": "blocked", "reason": str(exc)[:200]}
             except Exception as exc:  # noqa: BLE001 - isolate one run and redact provider errors.

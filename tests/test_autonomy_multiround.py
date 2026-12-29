@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.research.autonomy.contracts import Mission
+from core.infrastructure.canonical_json import sha256_hex
+from core.research.autonomy.contracts import Mission, RunView
 from core.web.services.team_workflow.autonomous import (
     advice,
     checkpoints,
@@ -113,9 +114,20 @@ def launch(rounds=2, budget=3):
         maxRounds=rounds,
         maxTrials=budget,
     )
-    return service.start(
-        "lab", mission, service.preview("lab", mission).planHash, "run"
-    )
+    # Seed an already-admitted U2 stream. New admissions now use the formal graph.
+    plan, pins = service._plan("lab", mission)
+    if not checkpoints.recent("lab"):
+        view = RunView(
+            runId="ar-" + sha256_hex(["lab", "run"])[:40],
+            plan=plan,
+            status="running",
+            stage="plan",
+            modelLimit=rounds * 6,
+            revision=1,
+            createdAt="2026-12-28T00:00:00Z",
+        )
+        checkpoints.append(checkpoints.Checkpoint(view=view, pins=pins), new=True)
+    return service.start("lab", mission, plan.planHash, "run")
 
 
 def test_parallel_ideas_through_final_decision(lab, monkeypatch):

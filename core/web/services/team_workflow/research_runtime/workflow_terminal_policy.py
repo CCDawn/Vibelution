@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple
 
+from core.research.workflow import autonomous_round_definition as autonomous_round
 from core.research.workflow import experiment_definition as experiment
 from core.research.workflow.definition_registry import WorkflowDefinitionHashMismatch
 from core.research.workflow.kaggle_offline_definition import (
@@ -34,6 +35,12 @@ def workflow_terminal_policy(run: Any) -> WorkflowTerminalPolicy | None:
         if (run.workflow_version_id, run.structure_hash) != (experiment.VERSION_ID, definition.structureHash):
             raise WorkflowDefinitionHashMismatch("Local experiment graph changed")
         return WorkflowTerminalPolicy(experiment.VERIFY, "experiment_verified", "roundtrip_verified")
+
+    if getattr(run, "workflow_id", "") == autonomous_round.WORKFLOW_ID:
+        definition = autonomous_round.round_definition()
+        if (run.workflow_version_id, run.structure_hash) != (autonomous_round.VERSION_ID, definition.structureHash):
+            raise WorkflowDefinitionHashMismatch("Autonomous round graph changed")
+        return WorkflowTerminalPolicy(autonomous_round.STAGES[-1], "round_verified", "decision_receipted")
 
     policy = operator_round_terminal_policy(run)
     if policy is None:

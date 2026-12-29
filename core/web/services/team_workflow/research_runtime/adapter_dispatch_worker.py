@@ -524,7 +524,18 @@ class AdapterDispatchWorker:
             from .formal_hypothesis_fanout import HypothesisAuthorityUnavailable
             from .task_adapter_registry import SOURCE_NODE_TASKS
 
+            from .autonomous_round import RoundStagePending
+
             if isinstance(exc, _OutboxLeaseLost):
+                return
+            if isinstance(exc, RoundStagePending):
+                now_ms = self._now()
+                outbox_api.requeue_action(
+                    self._store, outbox.action_id, self._owner, now_ms,
+                    retry_at_ms=now_ms + 1_000,
+                    problem_json=json.dumps({"code": "autonomous_round_stage_pending"}),
+                    reset_attempts=True,
+                )
                 return
             if isinstance(exc, KnowledgeChildPending):
                 defer_knowledge_child(

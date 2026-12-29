@@ -6,7 +6,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { RoundView, RunView } from "../../api/autonomousResearch";
 import { FetchJsonHttpError } from "../../api/client";
+import type { WorkflowRunRecord } from "../../api/research-workflow/catalog";
 import { kaggleTeamId } from "../../api/kaggle";
 import type { Team } from "../../api/types";
 import { TeamHomeSurface, type TeamHomeSurfaceProps } from "./TeamHomeSurface";
@@ -58,6 +60,7 @@ describe("research overview", () => {
     act(() => root.unmount());
     client.clear();
     host.remove();
+    vi.useRealTimers();
   });
 
   async function renderOverview(team: Team) {
@@ -91,7 +94,7 @@ describe("research overview", () => {
       "/api/teams/team-a/autonomous-research/runs",
       "/api/research/workflows/research-experiment/runs?teamId=team-a",
     ]));
-    expect(paths().some((path) => path.includes("kaggle"))).toBe(false);
+    expect(paths().some((path) => path.includes("kaggle") || path.includes("autonomous-round"))).toBe(false);
     expect(fetchJson.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
 
     const open = [...host.querySelectorAll("button")].find((el) => el.textContent?.includes("Research controls"));
@@ -183,6 +186,199 @@ describe("research overview", () => {
     await act(async () => summaries[0].click());
     expect(first.open).toBe(true);
     expect(second.open).toBe(true);
+  });
+
+  it("monitors formal rounds through one shared GET and keeps the selected round during refresh", async () => {
+    vi.useFakeTimers();
+    const makeRound = (number: number, candidate: string, value: number): RoundView => ({
+      number,
+      proposals: [
+        { agentId: "p1", name: "Proposer A", candidate, reason: "First rationale", error: "" },
+        { agentId: "p2", name: "Proposer B", candidate: "", reason: "", error: "Proposal unavailable" },
+      ],
+      critic: { agentId: "c", name: "Critic C", role: "critic" },
+      challenge: "Controlled counterexample",
+      allocation: "Compare with the same baseline",
+      options: [candidate],
+      trials: [{ candidate, evidence: {
+        source: "fixture", scope: "offline", digest: "fixture", samples: 3, readOnly: true,
+        metrics: [{ name: "Score", unit: "", direction: "maximize", value, baseline: 0.5 }],
+      } }],
+      review: "Independent review note",
+      decision: "promote",
+      reason: "Round rationale",
+      roundId: `round-${number}`,
+      experimentId: `experiment-${number}`,
+    });
+    const first = makeRound(1, "First candidate", 0.62);
+    const second = makeRound(2, "Second candidate", 0.84);
+    const third = makeRound(3, "Third candidate", 0.92);
+    const makeRun = (rounds: RoundView[], status: RunView["status"] = "running"): RunView => ({
+      runId: "u2-run", engine: "formal", workflowRunId: `workflow-${rounds.length}`, status,
+      plan: {
+        teamId: "team-a", planHash: "fixture", version: 2,
+        mission: { goal: "Formal fixture", domain: "retrieval", mode: "native", maxTrials: 5, maxRounds: 3 },
+        members: [
+          { role: "lead", name: "Lead L", agentId: "l" },
+          { role: "reviewer", name: "Reviewer R", agentId: "r" },
+          { role: "executor", name: "Executor E", agentId: "e" },
+        ],
+      },
+      stage: status === "completed" ? "done" : "decide",
+      rounds, trials: rounds.flatMap(({ trials }) => trials),
+      modelCalls: 0, modelLimit: 18, review: "", decision: "", reason: "", projectId: "project",
+      roundId: rounds.at(-1)!.roundId, experimentId: rounds.at(-1)!.experimentId,
+      revision: rounds.length, createdAt: "2026-12-29T00:00:00Z",
+    });
+
+    const runPath = "/api/teams/team-a/autonomous-research/runs";
+    const catalogPath = "/api/research/workflows/autonomous-round/runs?teamId=team-a";
+    const makeCatalogRound = (number: number, status: string): WorkflowRunRecord => ({
+      runId: `workflow-${number}`, questionId: `round-${number}`, projectId: "u2-run", status,
+      workflowId: "autonomous-round", teamId: "team-a", workflowVersionId: "fixture", runVersion: 1,
+      runtimeCurrentNodeIds: ["stale-catalog-node"],
+    });
+    let run = makeRun([first, second]);
+    let hasStandalone = true;
+    let catalog = [makeCatalogRound(1, "succeeded"), makeCatalogRound(2, "running"),
+      { ...makeCatalogRound(9, "running"), projectId: "project", runId: "different-project" }];
+    fetchJson.mockImplementation(async (path: string) => {
+      if (path === runPath) return { runs: [run] };
+      if (path === catalogPath) return { workflowId: "autonomous-round", runs: catalog };
+      if (path.includes("/research-experiment/")) return { workflowId: "research-experiment", runs: hasStandalone ? [{
+        ...makeCatalogRound(1, "succeeded"), workflowId: "research-experiment",
+        projectId: "standalone-project", questionId: "Standalone task",
+        runtimeCurrentNodeIds: ["experiment_verify"],
+      }] : [] };
+      return emptyResponse(path);
+    });
+    const reads = () => paths().filter((path) => path === runPath);
+    const catalogReads = () => paths().filter((path) => path === catalogPath);
+    const content = () => section("Autonomous research");
+    const formal = () => section("Formal experiment runs");
+    const roundTabs = () => [...host.querySelectorAll<HTMLButtonElement>('[aria-label="View round"] [role="tab"]')];
+    const activeRound = () => roundTabs().find((tab) => tab.getAttribute("aria-selected") === "true")?.textContent;
+    const chooseRound = async (number: number) => {
+      const tab = roundTabs().find((button) => button.textContent?.startsWith(`Round ${number} ·`));
+      expect(tab).toBeTruthy();
+      await act(async () => tab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+    };
+    const tick = async (ms: number) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    };
+
+    await renderOverview(makeTeam("team-a"));
+    await tick(1);
+    await tick(1);
+    expect(formal()).toContain("Standalone task");
+    expect(formal()).toContain("Verify result");
+    expect(formal()).toContain("Round 1workflow-1Succeeded");
+    expect(formal()).toContain("Round 2workflow-2Running");
+    expect(formal().match(/Formal fixture/g)).toHaveLength(1);
+    expect(formal()).toContain("Overall trial comparison");
+    expect(formal()).toContain("0.62");
+    expect(formal()).toContain("0.84");
+    expect(formal()).not.toContain("different-project");
+    expect(formal()).not.toContain("stale-catalog-node");
+    expect(catalogReads()).toHaveLength(1);
+    expect(activeRound()).toBe("Round 2 · Running · Decide");
+    expect(roundTabs().map((tab) => tab.textContent)).toEqual([
+      "Round 1 · Completed", "Round 2 · Running · Decide",
+    ]);
+    expect(content()).toContain("workflow-2");
+    for (const label of ["Independent proposals", "Proposer A", "Proposer B", "Proposal failed",
+      "Critic C", "Lead L", "Executor E", "Reviewer R", "Controlled counterexample",
+      "Compare with the same baseline", "Independent review note", "Measured 1/1", "0.84"]) {
+      expect(content()).toContain(label);
+    }
+    expect(content()).not.toContain("Keep the local candidate");
+    expect(content()).not.toContain("Overall trial comparison");
+    const budget = host.querySelector('[aria-label="Run budget (used/limit)"]');
+    expect(budget?.textContent).toContain("2/5");
+    expect(budget?.textContent).toContain("0/18");
+    expect(client.getQueryData(["autonomousResearchRuns", "team-a"])).toEqual({ runs: [run] });
+    expect(reads()).toHaveLength(1);
+
+    await chooseRound(1);
+    expect(content()).toContain("Keep the local candidate");
+    expect(content()).toContain("0.62");
+    expect(content()).not.toContain("0.84");
+    expect(reads()).toHaveLength(1);
+
+    const completedRoles = () => host.querySelectorAll(
+      '[aria-label="Round progress by role"] > li > div > [data-tone="success"]',
+    ).length;
+    run = { ...run, stage: "plan" };
+    await tick(3_001);
+    expect(reads()).toHaveLength(2);
+    expect(activeRound()).toBe("Round 1 · Completed");
+    expect(content()).toContain("Waiting for the next round");
+    expect(catalogReads()).toHaveLength(1);
+
+    await chooseRound(2);
+    expect(activeRound()).toBe("Round 2 · Completed");
+    expect(completedRoles()).toBe(6);
+
+    run = makeRun([first, second, third]);
+    catalog = [makeCatalogRound(1, "succeeded"), makeCatalogRound(2, "succeeded"), makeCatalogRound(3, "waiting_human")];
+    await tick(3_001);
+    await tick(1);
+    expect(catalogReads()).toHaveLength(2);
+    expect(formal()).toContain("Round 3workflow-3Waiting for input");
+    expect(reads()).toHaveLength(3);
+    expect(activeRound()).toBe("Round 3 · Running · Decide");
+    expect(content()).toContain("workflow-3");
+    expect(content()).toContain("0.92");
+
+    run = { ...run, stage: "done", decision: "promote" };
+    await tick(3_001);
+    expect(reads()).toHaveLength(4);
+    expect(activeRound()).toBe("Round 3 · Completed");
+    expect(content()).toContain("Waiting for the workflow receipt");
+    expect(completedRoles()).toBe(6);
+    expect(content()).toContain("Keep the local candidate");
+    expect(content()).not.toContain("Promoted to local candidate");
+    expect(catalogReads()).toHaveLength(2);
+
+    run = { ...makeRun([first, second, third], "completed"), decision: "retain" };
+    catalog[2] = makeCatalogRound(3, "succeeded");
+    await tick(3_001);
+    await tick(1);
+    expect(reads()).toHaveLength(5);
+    expect(catalogReads()).toHaveLength(3);
+    expect(formal()).toContain("Round 3workflow-3Succeeded");
+    expect(content()).toContain("Not promoted · Kept baseline");
+    expect(content()).not.toContain("Waiting for the workflow receipt");
+    await tick(6_000);
+    expect(reads()).toHaveLength(5);
+    expect(catalogReads()).toHaveLength(3);
+
+    client.setQueryData(["autonomousResearchRuns", "team-a"], { runs: [{ ...run, decision: "promote" }] });
+    await tick(1);
+    expect(content()).toContain("Promoted to local candidate");
+    client.setQueryData(["autonomousResearchRuns", "team-a"], { runs: [{
+      ...run, status: "blocked", reason: "Receipt validation incomplete",
+    }] });
+    await tick(1);
+    expect(content()).toContain("Block reason");
+    expect(content()).toContain("Receipt validation incomplete");
+
+    for (const mismatch of [{ teamId: "team-b" }, { workflowId: "research-experiment" }]) {
+      catalog = [{ ...makeCatalogRound(1, "running"), ...mismatch }];
+      await act(async () => client.invalidateQueries({ queryKey: ["team-research-overview", "team-a", "autonomous-round"] }));
+      await tick(1);
+      expect(formal()).toContain("Could not load");
+      expect(formal()).not.toContain("workflow-1");
+      expect(formal()).toContain("Standalone task");
+    }
+    hasStandalone = false;
+    catalog = [makeCatalogRound(1, "succeeded")];
+    await act(async () => client.invalidateQueries({ queryKey: ["team-research-overview", "team-a"] }));
+    await tick(1);
+    expect(formal()).toContain("Round 1workflow-1Succeeded");
+    expect(formal()).not.toContain("No standalone experiments");
+    expect(formal()).not.toContain("No records yet");
+    expect(fetchJson.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
   it("cancels the old team request, rejects mismatched results and bounds run rows", async () => {

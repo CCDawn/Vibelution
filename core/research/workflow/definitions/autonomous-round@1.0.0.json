@@ -1,0 +1,198 @@
+{
+  "snapshotKind": "workflow_definition_snapshot",
+  "snapshotVersion": 1,
+  "workflowId": "autonomous-round",
+  "schemaVersion": "1.0.0",
+  "workflowVersionId": "wv-b271a926e006",
+  "contentHash": "b271a926e0064a889abb4e85832af05881eb8ea215ebfb160026e04193f04a6b",
+  "definition": {
+    "workflowId": "autonomous-round",
+    "schemaVersion": "1.0.0",
+    "label": "自主科研轮次",
+    "structureHash": "b271a926e0064a889abb4e85832af05881eb8ea215ebfb160026e04193f04a6b",
+    "stages": [
+      {
+        "stageId": "execution_iteration",
+        "index": 1,
+        "label": "科研轮次",
+        "nodeIds": [
+          "plan",
+          "propose",
+          "challenge",
+          "allocate",
+          "execute",
+          "review",
+          "decide"
+        ]
+      }
+    ],
+    "nodes": [
+      {
+        "nodeId": "plan",
+        "stageId": "execution_iteration",
+        "label": "制定计划",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "sessionScopePolicy": "node_shared"
+      },
+      {
+        "nodeId": "propose",
+        "stageId": "execution_iteration",
+        "label": "提出方案",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "sessionScopePolicy": "node_shared"
+      },
+      {
+        "nodeId": "challenge",
+        "stageId": "execution_iteration",
+        "label": "质疑方案",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "sessionScopePolicy": "node_shared"
+      },
+      {
+        "nodeId": "allocate",
+        "stageId": "execution_iteration",
+        "label": "分配试验",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "sessionScopePolicy": "node_shared"
+      },
+      {
+        "nodeId": "execute",
+        "stageId": "execution_iteration",
+        "label": "执行试验",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "sessionScopePolicy": "node_shared"
+      },
+      {
+        "nodeId": "review",
+        "stageId": "execution_iteration",
+        "label": "评审结果",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "sessionScopePolicy": "node_shared"
+      },
+      {
+        "nodeId": "decide",
+        "stageId": "execution_iteration",
+        "label": "作出决策",
+        "actorKind": "system",
+        "primaryRoleKey": "",
+        "description": "",
+        "collaboratorRoleKeys": [],
+        "acceptsGateKinds": [],
+        "producesArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "sessionScopePolicy": "node_shared"
+      }
+    ],
+    "edges": [
+      {
+        "edgeId": "plan->propose",
+        "fromNodeId": "plan",
+        "toNodeId": "propose",
+        "label": "移交阶段回执",
+        "gateKind": "auto",
+        "requiredArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "requiresHumanAccept": false
+      },
+      {
+        "edgeId": "propose->challenge",
+        "fromNodeId": "propose",
+        "toNodeId": "challenge",
+        "label": "移交阶段回执",
+        "gateKind": "auto",
+        "requiredArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "requiresHumanAccept": false
+      },
+      {
+        "edgeId": "challenge->allocate",
+        "fromNodeId": "challenge",
+        "toNodeId": "allocate",
+        "label": "移交阶段回执",
+        "gateKind": "auto",
+        "requiredArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "requiresHumanAccept": false
+      },
+      {
+        "edgeId": "allocate->execute",
+        "fromNodeId": "allocate",
+        "toNodeId": "execute",
+        "label": "移交阶段回执",
+        "gateKind": "auto",
+        "requiredArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "requiresHumanAccept": false
+      },
+      {
+        "edgeId": "execute->review",
+        "fromNodeId": "execute",
+        "toNodeId": "review",
+        "label": "移交阶段回执",
+        "gateKind": "auto",
+        "requiredArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "requiresHumanAccept": false
+      },
+      {
+        "edgeId": "review->decide",
+        "fromNodeId": "review",
+        "toNodeId": "decide",
+        "label": "移交阶段回执",
+        "gateKind": "auto",
+        "requiredArtifactKinds": [
+          "autonomous_round_stage_receipt"
+        ],
+        "requiresHumanAccept": false
+      }
+    ]
+  }
+}

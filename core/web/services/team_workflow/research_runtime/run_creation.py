@@ -18,6 +18,7 @@ from core.research.workflow.definition import (
     build_challenge_cup_workflow_definition,
 )
 from core.research.workflow.definition_registry import register_or_resolve
+from core.research.workflow import autonomous_round_definition as autonomous_round
 from core.research.workflow.experiment_definition import (
     WORKFLOW_ID as EXPERIMENT_WORKFLOW_ID,
     experiment_definition,
@@ -588,6 +589,20 @@ def create_run(
 ) -> dict[str, Any]:
     store = get_write_store()
     is_local_experiment = workflow_id == EXPERIMENT_WORKFLOW_ID
+    is_autonomous_round = workflow_id == autonomous_round.WORKFLOW_ID
+    if is_autonomous_round:
+        from .autonomous_round import round_write_authorized
+
+        if not round_write_authorized(
+            str(run_input.get("teamId") or ""), run_id_for_create(workflow_id, idempotency_key), "create",
+        ):
+            raise PermissionError("command_forbidden")
+        canonical_definition = autonomous_round.round_definition()
+        if catalog_run_authorization is not None or (
+            workflow_definition is not None and workflow_definition != canonical_definition
+        ):
+            raise ResearchWorkflowError("Invalid autonomous round creation scope", code="invalid_run_input")
+        workflow_definition = canonical_definition
     if is_local_experiment:
         from .operator_authorization import require_privileged_server_operator
 
@@ -640,7 +655,7 @@ def create_run(
         return catalog_dict_from_run(existing)
 
     team_id = str(run_input.get("teamId") or "").strip()
-    if is_local_experiment:
+    if is_local_experiment or is_autonomous_round:
         layers = AgentBindingLayers()
     else:
         binding_root = research_workflow_data_root() / "runs"

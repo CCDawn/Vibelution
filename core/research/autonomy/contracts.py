@@ -115,6 +115,8 @@ class RoundView(Contract):
 
 
 class RunView(Contract):
+    engine: Literal["legacy", "formal"] = "legacy"
+    workflowRunId: str = ""
     runId: str
     plan: Plan
     status: Literal["running", "completed", "failed", "blocked", "stopped"]

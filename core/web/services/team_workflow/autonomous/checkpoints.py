@@ -37,6 +37,7 @@ class Checkpoint(BaseModel):
     pins: dict[str, str] = Field(default_factory=dict)
     turns: dict[str, dict] = Field(default_factory=dict)
     proposal: str = ""
+    stageRevisions: dict[str, int] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -97,6 +98,16 @@ def read(team_id: str, run_id: str) -> Checkpoint:
         raise store.NotFound("找不到科研流程。")
     with closing(open_ledger_connection(str(path), read_only=True)) as db:
         return _load(WorkflowLedgerRepository(db), team_id, run_id)
+
+
+def stage_digest(team_id: str, run_id: str, revision: int) -> str:
+    """Read the immutable event, even if delivery of this action was retried."""
+    path = database(team_id)
+    with closing(open_ledger_connection(str(path), read_only=True)) as db:
+        event = WorkflowLedgerRepository(db).get_event_by_id(f"{run_id}:{revision}")
+        if not event or event.run_id != run_id or event.run_version != revision:
+            raise store.Conflict("阶段回执缺失。")
+        return sha256_hex(json.loads(event.payload_json))
 
 
 def recent(team_id: str, *, active=False) -> list[RunView]:

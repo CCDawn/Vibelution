@@ -31,6 +31,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.research.workflow.autonomous_round_definition import WORKFLOW_ID as ROUND_WORKFLOW_ID
 from core.research.workflow.contracts import (
     CommandReceipt,
     CommandRequest,
@@ -46,6 +47,7 @@ from core.research.workflow.transitions import (
     HumanTaskStatus,
     NodeAttemptStatus,
     RunStatus,
+    can_transition_node_attempt,
     require_human_task_transition,
     require_run_transition,
 )
@@ -825,6 +827,12 @@ class WorkflowCommandService:
             raise TeamScopeMismatchError(
                 f"run {request.run_id} 属于 {run.team_id}，请求 teamId={request.team_id}"
             )
+
+        if run.workflow_id == ROUND_WORKFLOW_ID and request.command not in _READ_ONLY_COMMANDS:
+            from .autonomous_round import round_write_authorized
+
+            if not round_write_authorized(request.team_id, request.run_id, request.command.value):
+                raise CommandForbiddenError("command_forbidden")
 
         request_hash = request.request_hash()
         existing = self._store.get_command_by_idempotency(request.run_id, request.idempotency_key)
@@ -1707,6 +1715,19 @@ class WorkflowCommandService:
         now_ms = self._clock()
         run = uow.repository.get_run(request.run_id)
         require_run_transition(RunStatus(run.status), RunStatus.CANCELLED)
+        if run.workflow_id == ROUND_WORKFLOW_ID:
+            # The U2 service owns native turns. Fence this round's SYSTEM
+            # dispatch and any in-flight Ledger commit in this transaction.
+            for attempt in uow.repository.list_attempts(run.run_id):
+                uow.repository.cancel_outbox_by_node_run(attempt.node_run_id, now_ms)
+                if can_transition_node_attempt(
+                    NodeAttemptStatus(attempt.status), NodeAttemptStatus.CANCELLED,
+                ):
+                    uow.repository.update_attempt_status(
+                        attempt.node_run_id, NodeAttemptStatus.CANCELLED.value,
+                        now_ms, finished_at_ms=now_ms,
+                    )
+
         command_id = new_id("cmd")
         bumped = _bump(uow, request, event_count=1, now_ms=now_ms)
         accepted_version, sequence = bumped

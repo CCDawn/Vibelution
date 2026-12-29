@@ -1,9 +1,9 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
-import { isFetchJsonHttpError, listAutonomousResearchRuns } from "../../api/autonomousResearch";
+import { isFetchJsonHttpError, listAutonomousResearchRuns, type RunView } from "../../api/autonomousResearch";
 import { kaggleTeamId, listKaggleProjects, readSantaResearch, type KaggleProject } from "../../api/kaggle";
-import { listResearchWorkflowRuns } from "../../api/research-workflow/catalog";
+import { listResearchWorkflowRuns, type WorkflowRunRecord } from "../../api/research-workflow/catalog";
 import { getTeamResearchLedgerWorkflow } from "../../api/teamResearchLedger";
 import type { AgentInstance, Team } from "../../api/types";
 import { VButton, VPanel, VStateSurface, VStatusChip, type VStatusTone } from "../../components/vui";
@@ -11,11 +11,13 @@ import { SantaComparison } from "./ResearchOverviewComparison";
 import { teamMemberDisplay } from "./TeamConversationRail";
 import { teamResearchLedgerQueryKey } from "./TeamResearchLedger";
 import styles from "./TeamResearchOverview.styles";
+import { FormalResearchProgress } from "./autonomous/FormalResearchProgress";
 import { ResearchComparison } from "./autonomous/ResearchComparison";
 import { researchCopy } from "./autonomous/researchCopy";
 
 const RUN_LIMIT = 5;
 const POLL_MS = 30_000;
+const ACTIVE_RESEARCH_POLL_MS = 3_000;
 const queryOptions = { staleTime: POLL_MS, refetchInterval: POLL_MS, retry: false } as const;
 type Text = (zh: string, en: string) => string;
 
@@ -28,6 +30,7 @@ const statusCopy: Record<string, [string, string, VStatusTone]> = {
   stopping: ["停止中", "Stopping", "warning"],
   paused: ["已暂停", "Paused", "warning"],
   blocked: ["受阻", "Blocked", "warning"],
+  waiting_human: ["等待人工", "Waiting for input", "warning"],
   awaiting_review: ["待复核", "Awaiting review", "warning"],
   reviewing: ["复核中", "In review", "accent"],
   completed: ["已完成", "Completed", "success"],
@@ -47,28 +50,32 @@ function Status({ status, text }: { status: string; text: Text }) {
   return <VStatusChip tone={copy?.[2] ?? "neutral"}>{copy ? text(copy[0], copy[1]) : status}</VStatusChip>;
 }
 
-function Source<T>({ title, query, text, children }: {
-  title: string;
+type SourceProps<T> = {
   query: UseQueryResult<T>;
   text: Text;
   children: (data: T) => ReactNode;
-}) {
-  let content: ReactNode;
+};
+
+function SourceResult<T>({ query, text, children }: SourceProps<T>) {
   if (query.isError) {
     const code = isFetchJsonHttpError(query.error) ? query.error.status : undefined;
     const denied = code === 401 || code === 403;
     const unavailable = code === 404 || code === 503;
-    content = <VStateSurface density="compact" tone={denied || unavailable ? "unavailable" : "error"}
+    return <VStateSurface density="compact" tone={denied || unavailable ? "unavailable" : "error"}
       title={denied ? text("权限不足", "Access denied")
         : unavailable ? text("来源不可用", "Source unavailable") : text("读取失败", "Could not load")} />;
-  } else if (query.data === undefined) {
-    content = <VStateSurface density="compact" tone="loading" title={text("读取中", "Loading")} skeletonLines={1} />;
-  } else {
-    content = children(query.data) ?? <VStateSurface density="compact" tone="empty" title={text("暂无记录", "No records yet")} />;
   }
+  if (query.data === undefined) {
+    return <VStateSurface density="compact" tone="loading" title={text("读取中", "Loading")} skeletonLines={1} />;
+  }
+  return children(query.data) ?? <VStateSurface density="compact" tone="empty" title={text("暂无记录", "No records yet")} />;
+}
+
+function Source<T>({ title, supplement, ...props }: SourceProps<T> & { title: string; supplement?: ReactNode }) {
   return <VPanel ariaLabel={title} className={styles.panel}>
     <h3 className={styles.heading}>{title}</h3>
-    {content}
+    <SourceResult {...props} />
+    {supplement}
   </VPanel>;
 }
 
@@ -98,35 +105,95 @@ function WorkflowNode({ id, text }: { id: string; text: Text }) {
   return <p className={styles.note}>{text("当前节点", "Current node")} · {name ? text(name[0], name[1]) : id}</p>;
 }
 
-function ScopedWorkflow({ workflowId, teamId, text }: {
-  workflowId: "research-experiment" | "kaggle-offline";
-  teamId: string;
-  text: Text;
-}) {
-  const title = workflowId === "research-experiment"
-    ? text("正式实验", "Formal experiment runs") : text("Kaggle 离线复核", "Kaggle offline verification");
-  const query = useQuery({
+type OverviewWorkflow = "research-experiment" | "kaggle-offline" | "autonomous-round";
+
+function useScopedWorkflow(workflowId: OverviewWorkflow, teamId: string) {
+  const isRound = workflowId === "autonomous-round";
+  return useQuery({
     ...queryOptions,
+    staleTime: isRound ? 0 : POLL_MS,
+    refetchInterval: isRound ? false : POLL_MS,
     queryKey: ["team-research-overview", teamId, workflowId],
     queryFn: async ({ signal }) => {
       const data = await listResearchWorkflowRuns(workflowId, { teamId, signal });
       if (data.workflowId !== workflowId || data.runs.some((run) => run.teamId !== teamId || run.workflowId !== workflowId)) {
         throw new Error("Research workflow scope mismatch");
       }
-      return data.runs.slice(0, RUN_LIMIT);
+      return data.runs;
     },
   });
-  return <Source title={title} query={query} text={text}>{(runs) => runs.length ? <>
-    <Progress statuses={runs.map(({ status }) => status)} text={text} />
-    <ul className={styles.list}>{runs.map((run) => <li key={run.runId}>
-      <div className={styles.row}>
-        <strong className={styles.item}>{run.questionId || run.projectId || run.runId}</strong>
-        <Status status={run.status} text={text} />
-      </div>
-      {run.runtimeCurrentNodeIds?.[0] &&
-        <WorkflowNode id={run.runtimeCurrentNodeIds[0]} text={text} />}
-    </li>)}</ul>
-  </> : null}</Source>;
+}
+
+function ScopedWorkflow({ workflowId, teamId, text, supplement }: {
+  workflowId: "research-experiment" | "kaggle-offline";
+  teamId: string;
+  text: Text;
+  supplement?: ReactNode;
+}) {
+  const title = workflowId === "research-experiment"
+    ? text("正式实验", "Formal experiment runs") : text("Kaggle 离线复核", "Kaggle offline verification");
+  const query = useScopedWorkflow(workflowId, teamId);
+  return <Source title={title} query={query} text={text} supplement={supplement}>{(records) => {
+    const runs = records.slice(0, RUN_LIMIT);
+    if (!runs.length) return supplement ? false : null;
+    return <>
+      {supplement && <h4 className={styles.heading}>{text("独立实验", "Standalone experiments")}</h4>}
+      <Progress statuses={runs.map(({ status }) => status)} text={text} />
+      <ul className={styles.list}>{runs.map((run) => <li key={run.runId}>
+        <div className={styles.row}>
+          <strong className={styles.item}>{run.questionId || run.projectId || run.runId}</strong>
+          <Status status={run.status} text={text} />
+        </div>
+        {run.runtimeCurrentNodeIds?.[0] &&
+          <WorkflowNode id={run.runtimeCurrentNodeIds[0]} text={text} />}
+      </li>)}</ul>
+    </>;
+  }}</Source>;
+}
+
+function FormalRounds({ teamId, runs, text, lang }: { teamId: string; runs: RunView[]; text: Text; lang: "zh" | "en" }) {
+  const query = useScopedWorkflow("autonomous-round", teamId);
+  const { refetch } = query;
+  // U2 marks round handoffs and terminal transitions. Refresh the catalog at those boundaries.
+  const catalogScope = JSON.stringify(runs.map((run) =>
+    [run.runId, run.workflowRunId, run.rounds?.length, run.status] as const)
+    .sort(([left], [right]) => left.localeCompare(right)));
+  const observed = useRef(catalogScope);
+  useEffect(() => {
+    if (observed.current === catalogScope) return;
+    observed.current = catalogScope;
+    void refetch({ cancelRefetch: false });
+  }, [refetch, catalogScope]);
+
+  const byProject = new Map(runs.map((task) => [task.runId, { task, rounds: [] as WorkflowRunRecord[] }]));
+  if (query.isSuccess) {
+    for (const round of query.data) byProject.get(round.projectId)?.rounds.push(round);
+  }
+  const projects = [...byProject.values()].filter(({ task, rounds }) => rounds.length || task.trials.length).slice(0, RUN_LIMIT);
+  const copy = researchCopy[lang];
+  return <>
+    <h4 className={styles.heading}>{text("正式科研轮次", "Formal research rounds")}</h4>
+    {(!query.isSuccess || !projects.some(({ rounds }) => rounds.length > 0)) &&
+      <SourceResult query={query} text={text}>{() => null}</SourceResult>}
+    {projects.length > 0 && <ul className={styles.list}>{projects.map(({ task, rounds }, index) => {
+      const goal = task.plan.mission.goal || task.runId;
+      return <li key={task.runId} className={styles.formalProject}>
+        <h5 className={styles.formalGoal} title={goal}>{goal}</h5>
+        {rounds.length > 0 && <ul>{rounds.slice(0, RUN_LIMIT).map((run) => {
+          const number = /^round-([1-9][0-9]*)$/.exec(run.questionId)?.[1];
+          return <li key={run.runId} className={styles.formalRound}>
+            <strong className={styles.formalLabel}>{number ? copy.round(Number(number)) : run.questionId || text("轮次", "Round")}</strong>
+            <code className={styles.runId} title={run.runId}>{run.runId}</code>
+            <Status status={run.status} text={text} />
+          </li>;
+        })}</ul>}
+        {task.trials.length > 0 && <details open={index === 0}>
+          <summary className={styles.disclosure}>{text("总实测对比", "Overall trial comparison")}</summary>
+          <ResearchComparison trials={task.trials} copy={copy} locale={lang} />
+        </details>}
+      </li>;
+    })}</ul>}
+  </>;
 }
 
 function Ledger({ teamId, text }: { teamId: string; text: Text }) {
@@ -158,21 +225,36 @@ function Ledger({ teamId, text }: { teamId: string; text: Text }) {
   }</Source>;
 }
 
-function Autonomous({ teamId, text, lang }: { teamId: string; text: Text; lang: "zh" | "en" }) {
-  const copy = researchCopy[lang];
-  const query = useQuery({
+function useAutonomousRuns(teamId: string) {
+  return useQuery<Awaited<ReturnType<typeof listAutonomousResearchRuns>>, Error, RunView[]>({
     ...queryOptions,
     queryKey: ["autonomousResearchRuns", teamId],
+    refetchInterval: ({ state }) => state.data?.runs.some((run) =>
+      run.plan.teamId === teamId && (run.status === "running" || run.stopping))
+      ? ACTIVE_RESEARCH_POLL_MS : POLL_MS,
     queryFn: ({ signal }) => listAutonomousResearchRuns(teamId, signal),
     select: (data) => {
       if (data.runs.some((run) => run.plan.teamId !== teamId)) throw new Error("Research checkpoint scope mismatch");
-      return data.runs.slice(0, RUN_LIMIT);
+      return data.runs;
     },
   });
-  return <Source title={text("自主科研", "Autonomous research")} query={query} text={text}>{(runs) =>
-    runs.length ? <>
+}
+
+function Autonomous({ teamId, query, text, lang }: {
+  teamId: string;
+  query: UseQueryResult<RunView[]>;
+  text: Text;
+  lang: "zh" | "en";
+}) {
+  const copy = researchCopy[lang];
+  return <Source title={text("自主科研", "Autonomous research")} query={query} text={text}>{(records) => {
+    const runs = records.slice(0, RUN_LIMIT);
+    return runs.length ? <>
       <Progress statuses={runs.map(({ status }) => status)} text={text} />
       <ul className={styles.list}>{runs.map((run, index) => {
+        if (run.engine === "formal") return <li key={run.runId}>
+          <FormalResearchProgress key={teamId} run={run} lang={lang} />
+        </li>;
         const round = run.rounds?.filter((item) => item.trials.length > 0).at(-1);
         const trials = (round?.trials ?? run.trials)
           .map((trial) => ({
@@ -199,8 +281,8 @@ function Autonomous({ teamId, text, lang }: { teamId: string; text: Text; lang: 
           </details>}
         </li>;
       })}</ul>
-    </> : null
-  }</Source>;
+    </> : null;
+  }}</Source>;
 }
 
 const santaRoleNames: Record<string, [string, string]> = {
@@ -268,6 +350,8 @@ export function TeamResearchOverview({ team, lang, agentsById, onOpenControls }:
   const format = new Intl.NumberFormat(lang, { maximumSignificantDigits: 6 });
   const { teamId, members } = team;
   const isKaggle = teamId === kaggleTeamId;
+  const autonomous = useAutonomousRuns(teamId);
+  const formalRuns = autonomous.data?.filter((run) => run.engine === "formal") ?? [];
   const researchRoles: Readonly<Partial<Record<string, string>>> = researchCopy.zh.roles;
   return <section aria-label={text("科研总览", "Research overview")} className={styles.root}>
     <header className={styles.header}>
@@ -288,12 +372,14 @@ export function TeamResearchOverview({ team, lang, agentsById, onOpenControls }:
     </VPanel>
     <div className={styles.sources}>
       <div className={styles.column}>
-        <ScopedWorkflow workflowId="research-experiment" teamId={teamId} text={text} />
+        <ScopedWorkflow workflowId="research-experiment" teamId={teamId} text={text}
+          supplement={formalRuns.length > 0 ? <FormalRounds key={teamId} teamId={teamId} runs={formalRuns}
+            text={text} lang={lang} /> : undefined} />
         <Ledger teamId={teamId} text={text} />
         {isKaggle && <ScopedWorkflow workflowId="kaggle-offline" teamId={teamId} text={text} />}
       </div>
       <div className={styles.column}>
-        <Autonomous teamId={teamId} text={text} lang={lang} />
+        <Autonomous teamId={teamId} query={autonomous} text={text} lang={lang} />
         {isKaggle && <KaggleSources teamId={teamId} text={text} format={format} />}
       </div>
     </div>

@@ -104,10 +104,11 @@ class RealDomainReadinessContext:
         override = self._query("domain_revision_vector", team_id, run_id)
         if override is not None:
             return dict(override)
+        from core.research.workflow.autonomous_round_definition import WORKFLOW_ID as ROUND_WORKFLOW_ID
         from core.research.workflow.experiment_definition import WORKFLOW_ID
 
         run = self._run(run_id)
-        if getattr(run, "workflow_id", None) == WORKFLOW_ID:
+        if getattr(run, "workflow_id", None) in {WORKFLOW_ID, ROUND_WORKFLOW_ID}:
             return {"input_snapshot": run.input_snapshot_hash}
         vector = dict(readiness_providers.build_domain_revision_vector(
             team_id,
@@ -530,7 +531,13 @@ class RealDomainReadinessContext:
         except (ValueError, TypeError, KeyError, WorkflowDefinitionRegistryError):
             return False
 
+    def autonomous_round_input_valid(self, team_id: str, run_id: str) -> bool:
+        from .autonomous_round import round_input_valid
+
+        return round_input_valid(self._run(run_id), team_id)
+
     def adapter_registered(self, node_id: str) -> bool:
+        from core.research.workflow.autonomous_round_definition import STAGES
         from core.research.workflow import (
             experiment_definition as experiment,
         )
@@ -562,7 +569,7 @@ class RealDomainReadinessContext:
             None,
         )
         if node is None:
-            if node_id in (experiment.EXECUTE, experiment.VERIFY):
+            if node_id in (*STAGES, experiment.EXECUTE, experiment.VERIFY):
                 return self._registry.get(f"system_action:{node_id}") is not None
             if node_id in (kaggle.PREPARE, kaggle.VALIDATE) and kaggle.offline_definitions():
                 return self._registry.get(f"system_action:{node_id}") is not None

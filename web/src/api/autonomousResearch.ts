@@ -62,6 +62,8 @@ export type RoundView = {
 
 export type RunView = {
   runId: string;
+  engine?: "legacy" | "formal";
+  workflowRunId?: string;
   plan: Plan;
   status: "running" | "completed" | "failed" | "blocked" | "stopped";
   stopping?: boolean;

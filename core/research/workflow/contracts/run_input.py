@@ -147,6 +147,7 @@ class WorkflowRunInputSnapshot:
         operator_workflow = scope.get("workflow") in {
             "operator-optimization", "operator-optimization-baseline",
         }
+        from .. import autonomous_round_definition as autonomous_round
         from ..experiment_definition import WORKFLOW_ID, validate_experiment_input
         from ..kaggle_offline_definition import (
             KAGGLE_OFFLINE_WORKFLOW_ID,
@@ -155,11 +156,13 @@ class WorkflowRunInputSnapshot:
 
 
         local_experiment = scope.get("workflow") == WORKFLOW_ID
+        is_autonomous_round = scope.get("workflow") == autonomous_round.WORKFLOW_ID
         kaggle_offline = scope.get("workflow") == KAGGLE_OFFLINE_WORKFLOW_ID
         if (
             "researchScopeEnvelope" not in payload
             or (
                 not operator_workflow and not kaggle_offline and not local_experiment
+                and not is_autonomous_round
                 and "catalogScope" not in payload
             )
         ):
@@ -199,7 +202,7 @@ class WorkflowRunInputSnapshot:
             "agentBindingSnapshot": require_list(
                 payload, "agentBindingSnapshot",
                 non_empty=(
-                    not kaggle_offline and not local_experiment
+                    not kaggle_offline and not local_experiment and not is_autonomous_round
                     and scope.get("workflow") != "operator-optimization-baseline"
                 ),
             ),
@@ -237,6 +240,9 @@ class WorkflowRunInputSnapshot:
             canonical["catalogScope"] = {}
         elif local_experiment:
             validate_experiment_input({**canonical, "catalogScope": payload.get("catalogScope")})
+            canonical["catalogScope"] = {}
+        elif is_autonomous_round:
+            autonomous_round.validate_round_input({**canonical, "catalogScope": payload.get("catalogScope")})
             canonical["catalogScope"] = {}
         elif kaggle_offline:
             from ..definition_registry import WorkflowDefinitionRegistryError

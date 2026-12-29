@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+from core.research.workflow.autonomous_round_definition import RECEIPT_KIND
 from core.research.workflow.experiment_definition import OUTPUT_KIND, RESULT_KIND
 from core.research.workflow.operator_optimization_definition import OPERATOR_ARTIFACT_KINDS
 
@@ -90,6 +91,7 @@ ARTIFACT_AUTHORITY: dict[str, ArtifactAuthoritySpec] = {
     "smoke_release": ArtifactAuthoritySpec("smoke_release", "experiment"),
     OUTPUT_KIND: ArtifactAuthoritySpec(OUTPUT_KIND, "experiment"),
     RESULT_KIND: ArtifactAuthoritySpec(RESULT_KIND, "experiment"),
+    RECEIPT_KIND: ArtifactAuthoritySpec(RECEIPT_KIND, "workflow_system"),
     "run_artifacts": ArtifactAuthoritySpec("run_artifacts", "experiment"),
     "evaluation_report": ArtifactAuthoritySpec("evaluation_report", "experiment"),
     "iteration_decision": ArtifactAuthoritySpec("iteration_decision", "experiment"),
@@ -763,6 +765,7 @@ def load_scoped_artifact_payload(
     if normalized_kind in OPERATOR_ARTIFACT_KINDS or normalized_kind in {
         OUTPUT_KIND,
         RESULT_KIND,
+        RECEIPT_KIND,
         "run_artifacts",
         "research_result_package",
         "smoke_evidence",

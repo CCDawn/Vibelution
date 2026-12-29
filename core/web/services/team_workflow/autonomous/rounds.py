@@ -54,6 +54,12 @@ def _propose(state, current):
     view = state.view
     available = _available(view)
     proposals = list(current.proposals)
+    focus = ("利用已有证据争取指标提升", "以不同机制检验反例和边界")
+    if view.engine == "formal":
+        focus = (
+            "优先最大化主指标收益，明确哪类样本可能退化",
+            "独立提出保守对照，优先选与基线机制接近的候选，检验逐样本退化的反例",
+        )
     # Both requests depend only on prior rounds, even if one reply arrives much earlier.
     for i, proposer in enumerate(proposals):
         if proposer.candidate or proposer.error:
@@ -65,7 +71,7 @@ def _propose(state, current):
                 '独立选择 available 中一个候选，提出可被实测推翻的预测。格式 {"candidate":"名称","reason":"预测"}',
                 agent=proposer,
                 available=available,
-                focus=("利用已有证据争取指标提升", "以不同机制检验反例和边界")[i],
+                focus=focus[i],
                 observations=_measurements(view.trials),
                 history=[r.reason for r in view.rounds[:-1]],
             )
@@ -145,11 +151,21 @@ def _execute(view, current, db):
 
 
 def _review(state, current):
+    observations = _measurements(current.trials)
+    if (
+        state.view.engine == "formal"
+        and state.view.plan.mission.domain == "compression"
+    ):
+        # compression.measure rejects every non-identical decoded stream before
+        # recording its length. Expose that invariant without disclosing proposals.
+        for row, trial in zip(observations, current.trials, strict=True):
+            row["receipt"] = trial.evidence.digest
+            row["byteExactDecodedSamples"] = len(current.sampleResults[trial.candidate])
     reply = _ask(
         state,
         "reviewer",
         '独立盲审实测与基线的可比性，按 protocol 和 sampleResults 核对逐项结果，只判断能否支持样例内结论。格式 {"vote":"pass 或 reject","reason":"复核意见"}',
-        observations=_measurements(current.trials),
+        observations=observations,
         sampleResults=current.sampleResults,
     )
     if reply is None:
@@ -159,6 +175,11 @@ def _review(state, current):
     decision, review = benchmarks.review(state.view.plan.mission.domain, current.trials)
     if reply["vote"] == "reject":
         decision = "reject"
+        if state.view.engine == "formal":
+            review = (
+                review.removesuffix("仅晋级为本地候选。").removesuffix("保留基线。")
+                + "独立复核否决。"
+            )
     return {"decision": decision, "review": review + " 盲审 · " + reply["reason"]}, {
         "stage": "decide"
     }
@@ -200,6 +221,14 @@ def _decide(state, current, db):
     ):
         raise store.Conflict("本轮科研回执不一致。")
     if can_continue and reply["continue"]:
+        if view.engine == "formal":
+            # The next plan node owns roster rotation, after the workflow closes.
+            return {
+                "rounds": history,
+                "roundId": "",
+                "experimentId": "",
+                "stage": "plan",
+            }
         return {
             "rounds": [*history, formation.assign_round(view.plan, history)],
             "roundId": "",
@@ -234,7 +263,10 @@ def _decide(state, current, db):
 def step(state, db):
     view = state.view
     if view.stage == "plan":
-        return {"rounds": [formation.assign_round(view.plan, [])], "stage": "propose"}
+        return {
+            "rounds": [*view.rounds, formation.assign_round(view.plan, view.rounds)],
+            "stage": "propose",
+        }
     current = view.rounds[-1]
     proposals = [
         {"candidate": p.candidate, "reason": p.reason}
