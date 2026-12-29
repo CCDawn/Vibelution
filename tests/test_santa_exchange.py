@@ -102,7 +102,9 @@ def test_director_retires_mechanism_and_respects_budget(tmp_path, monkeypatch):
                 "improved": 0,
                 "worse": 0,
             }
-            assert facts.get("nextDirections", []) == options[-1][1:]
+            assert facts.get("nextDirections", []) == (
+                options[-1][1:] if len(options) < 3 else []
+            )
             choice = "continue" if facts.get("nextDirections") else "stop"
             if choice == "stop":
                 assert schema["properties"]["choice"]["enum"] == ["stop"]
@@ -132,7 +134,46 @@ def test_director_retires_mechanism_and_respects_budget(tmp_path, monkeypatch):
         santa_driver.santa_worker, "run", lambda *args: (programs, [0, 1])
     )
     santa_driver.execute(run, puzzles, programs)
-    assert options == [["exchange", "linked", "split"], ["linked", "split"], ["split"]]
+    assert options == [
+        ["exchange", "linked", "split", "schedule"],
+        ["linked", "split", "schedule"],
+        ["split", "schedule"],
+    ]
     assert run.view.calls == 18 and run.view.submissionEligible is False
     assert not santa_director.directions(santa_driver.santa_recall.brief(run))
     assert [r.choice for r in run.view.rounds] == ["continue", "continue", "stop"]
+
+
+@pytest.mark.parametrize("band", ["forward", "backward"])
+def test_duplicate_can_be_shared_without_new_values(band, monkeypatch):
+    puzzle = santa._Puzzle([2, 3], frozenset({10, 15}), 40)
+    cell = json.dumps([["+", 0, 1, 2], ["*", 2, 0, 2], ["+", 0, 1, 1], ["+", 2, 1, 1]])
+    plan = recipe("schedule_" + band)
+    assert (
+        santa_protocol.parse("method", json.dumps(dict(plan, note="去重")))["strategy"]
+        == plan["strategy"]
+    )
+    assert santa._replay("old", puzzle, cell) == 4
+    monkeypatch.setattr(santa, "_REGISTERS", 3)
+    new = santa_joint.candidate(puzzle, cell, plan)
+    assert santa._replay("new", puzzle, new) == 3
+    assert santa_rewrite._values(puzzle, cell) == santa_rewrite._values(puzzle, new)
+    assert santa_joint.candidate(puzzle, new, plan) is None
+
+
+def test_measured_pairs_survive_cross_batch_recall():
+    from types import SimpleNamespace
+
+    from core.web.services.team_workflow.kaggle import santa_director, santa_recall
+
+    run = SimpleNamespace(record={"director": {"netSearch": True}})
+    old = [{"plan": recipe("joint"), "gain": 7}]
+    rows = [{"plan": recipe(s), "gain": 0} for s in santa_joint.EXCHANGES]
+    known = santa_recall._window(run, old + rows[:6])
+    assert len(known) == 6
+    assert santa_director.directions(known) == []
+    assert santa_director.directions(known, repeat=True) == ["schedule"]
+    assert (
+        santa_director.directions(santa_recall._window(run, known + rows), repeat=True)
+        == []
+    )

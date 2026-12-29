@@ -151,7 +151,9 @@ def _propose(run, common, design=None):
         }
     required = {}
     if design and design["family"] in santa_joint.NET:
-        for role, band in (("method", "long"), ("engineer", "short")):
+        for role, band in zip(
+            ("method", "engineer"), santa_joint.bands(design["family"]), strict=True
+        ):
             required[role] = f"{design['family']}_{band}"
             directions[role] += f"。strategy 必须为 {required[role]}。"
     fixed = {role: santa_director.paired_plan(design, role) for role in directions}
@@ -248,7 +250,7 @@ def _label(plan):
     name = plan.get("strategy", "radix")
     if name in santa_joint.EXCHANGES:
         family, band = name.split("_")
-        name = santa_joint.NET[family] + " · " + santa_joint.BANDS[band]
+        name = santa_joint.NET[family] + " · " + santa_joint.bands(family)[band]
     name = {"joint": "联合重连", "bridge": "新值桥接"}.get(name, name)
     if plan.get("strategy") in santa_joint.EXCHANGES:
         rank = "多关系优先" if plan["reuse"] else "常规排序"
@@ -295,10 +297,15 @@ def _evaluate(run, puzzles, current, plans, verdict):
         puzzles, current, dict(sorted(candidates.items()))
     )
     stats["stepsSaved"] = stats["before"] - stats["best"]
+    repeat_ids = (
+        santa_joint.repeats(puzzles, current)
+        if any(plans[k].get("strategy", "").startswith("schedule_") for k in candidates)
+        else None
+    )
     for key, raw in candidates.items():
         if plans[key].get("strategy") in santa_joint.FAMILIES:
             stats.setdefault("rebuild", {})[key] = santa_joint.coverage(
-                current, raw, plans[key]["strategy"]
+                current, raw, plans[key]["strategy"], repeat_ids=repeat_ids
             )
     facts = quality.facts(
         candidates,
@@ -362,6 +369,8 @@ def execute(run, puzzles, initial):
                 for k, n in zip(santa._SCORED_IDS, reference.lengths, strict=True)
                 if not bank or k in bank["rows"]
             )
+    if (run.record.get("director") or {}).get("netSearch"):
+        profile["repeatRows"] = len(santa_joint.repeats(puzzles, initial))
     run.record.update(artifacts={}, profile=profile, timing=[])
     if bank:
         rows = bank["rows"]
@@ -416,7 +425,9 @@ def execute(run, puzzles, initial):
             if net:
                 families = [
                     "stop",
-                    *santa_director.directions(common["history"], retired),
+                    *santa_director.directions(
+                        common["history"], retired, repeat=bool(profile["repeatRows"])
+                    ),
                 ]
                 if len(families) == 1:
                     view.round = n - 1
@@ -483,10 +494,16 @@ def execute(run, puzzles, initial):
                 ):
                     available = families[1:]
                     if net:
-                        if not stats["stepsSaved"]:
+                        if stats["stepsSaved"]:
+                            profile["repeatRows"] = len(
+                                santa_joint.repeats(puzzles, current)
+                            )
+                        if not stats["stepsSaved"] or design["family"] == "schedule":
                             retired.add(design["family"])
                         available = santa_director.directions(
-                            santa_recall.brief(run), retired
+                            santa_recall.brief(run),
+                            retired,
+                            repeat=bool(profile["repeatRows"]),
                         )
                     if available:
                         decision["nextDirections"] = available

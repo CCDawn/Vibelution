@@ -163,6 +163,19 @@ def observation(run_id, n, key, plan, stats):
     }
 
 
+def _window(run, rows):
+    if not (run.record.get("director") or {}).get("netSearch"):
+        return experience.window(rows)
+    # Preserve each measured arm once, so a global top-k cannot reopen a failed pair.
+    latest = {}
+    for row in rows:
+        key = row["plan"].get("strategy")
+        if key in santa_joint.EXCHANGES:
+            latest.pop(key, None)
+            latest[key] = row
+    return list(latest.values())
+
+
 def recall(run, puzzles, initial, baseline):
     rows, best, source = [], baseline, None
     folders = []
@@ -200,7 +213,7 @@ def recall(run, puzzles, initial, baseline):
             measured = santa.evaluate(puzzles, merged).score
             if measured < best:
                 initial, best, source = merged, measured, run_id
-    run.record.update(recall=experience.window(rows), resumedFrom=source)
+    run.record.update(recall=_window(run, rows), resumedFrom=source)
     return initial
 
 
@@ -211,4 +224,4 @@ def brief(run):
             rows.append(
                 observation(run.view.runId, h["round"], key, h["plans"][key], h)
             )
-    return experience.window(rows)
+    return _window(run, rows)

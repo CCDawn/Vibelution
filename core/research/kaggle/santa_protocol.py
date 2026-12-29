@@ -197,7 +197,11 @@ def prompt(role: str, context: dict) -> str:
                 "order（asc或desc）、reuse（布尔值）和note。"
             )
         instruction += (
-            "exchange用1个新值替换至少2个旧值，linked用2个直接串联的新值替换至少3个旧值，"
+            "schedule只对重复计算的题去重，A用schedule_forward正向调度，B用schedule_backward逆向调度。"
+            "两组同题，分别在48寄存器内重排，不增加新值，radices提供随机种子，order确定同优先级顺序，"
+            "reuse加强减少寄存器压力的偏好。合并后净省1步即有价值，不重复相加。"
+            if profile["netSearch"] == "schedule"
+            else "exchange用1个新值替换至少2个旧值，linked用2个直接串联的新值替换至少3个旧值，"
             "split用2个不直接互相引用的新值替换至少3个旧值。A为_long，处理129至320步，B为_short，处理1至128步。"
             "两段难度不同，不能据此断定策略优劣。radices优先相关常数及其倍数，order控制目标遍历顺序，"
             "reuse优先多关系候选。完整回放后净省1步即有价值，勿将全局差距当作单轮门槛。"

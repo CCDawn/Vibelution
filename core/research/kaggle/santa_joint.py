@@ -9,19 +9,34 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from random import Random
 
 from scripts.windowless_subprocess import no_window_subprocess_kwargs
 
 from . import santa, santa_rewrite
 from .santa_solver import _Program
 
-NET = {"exchange": "单值替换", "linked": "串联双值", "split": "独立双值"}
+NET = {
+    "exchange": "单值替换",
+    "linked": "串联双值",
+    "split": "独立双值",
+    "schedule": "去重重排",
+}
 BANDS = {"long": "长程序", "short": "短程序"}
-EXCHANGES = tuple(f"{name}_{band}" for name in NET for band in BANDS)
+ORDERS = {"forward": "正向", "backward": "逆向"}
+
+
+def bands(name):
+    return ORDERS if name == "schedule" else BANDS
+
+
+EXCHANGES = tuple(f"{name}_{band}" for name in NET for band in bands(name))
 FAMILIES = ("joint", "bridge", *EXCHANGES)
 
 
 def selected(length, strategy):
+    if strategy in EXCHANGES and strategy.startswith("schedule_"):
+        return 1 <= length <= 320
     if strategy in EXCHANGES and strategy.endswith("_short"):
         return 1 <= length <= 128
     return eligible(length)
@@ -66,7 +81,20 @@ def validate_bank(puzzles, rows):
             raise ValueError("联合重构值超出范围")
 
 
-def coverage(before, after, strategy="joint"):
+def repeated(puzzle, cell, length):
+    return 1 <= length <= 320 and len(santa_rewrite._values(puzzle, cell)) < length
+
+
+def repeats(puzzles, raw):
+    parsed = santa._puzzles(puzzles, practice=False)
+    return {
+        key
+        for key, cell, n in santa._programs(parsed, raw, santa._SCORED_IDS)
+        if repeated(parsed[key], cell, n)
+    }
+
+
+def coverage(before, after, strategy="joint", *, repeat_ids=None):
     """Both arms have already passed full replay. Never count a fallback as a rewrite."""
 
     def rows(raw):
@@ -83,15 +111,14 @@ def coverage(before, after, strategy="joint"):
         if cell == prior[key] and strategy not in EXCHANGES:
             continue
         length = len(json.loads(prior[key]))
-        scoped += selected(length, strategy)
+        allowed = selected(length, strategy)
+        if strategy.startswith("schedule_"):
+            allowed = allowed and key in repeat_ids
+        scoped += allowed
         if cell == prior[key]:
             continue
         new = len(json.loads(cell))
-        if (
-            not selected(length, strategy)
-            or new > length
-            or (strategy in EXCHANGES and new == length)
-        ):
+        if not allowed or new > length or (strategy in EXCHANGES and new == length):
             raise ValueError("联合重写超出范围")
         changed += 1
         shorter += new < length
@@ -150,6 +177,64 @@ def _allocate(puzzle, graph, goals):
     return None
 
 
+def _schedule(puzzle, graph, plan, trials):
+    """List scheduling on the deduplicated DAG. Backward builds from its sinks."""
+    backward = plan["strategy"] == "schedule_backward"
+    parents = {v: set(edge[1:]) for v, edge in graph.items()}
+    children = {v: set() for v in graph.keys() | set(puzzle.starting)}
+    for v, sources in parents.items():
+        for src in sources:
+            children[src].add(v)
+    deps, next_nodes = (children, parents) if backward else (parents, children)
+    rank = {v: i for i, v in enumerate(graph)}
+    rng = Random(str(sorted(plan["radices"])))
+    for attempt in range(min(128, trials)):
+        pending = {v: len(deps[v] & graph.keys()) for v in graph}
+        ready = {v for v in graph if not pending[v]}
+        uses = {v: len(cs) for v, cs in children.items()}
+        live = set() if backward else set(puzzle.starting)
+        order = []
+        weight = (2 if plan["reuse"] else 1) * (attempt % 5)
+        noise = attempt // 5
+
+        def priority(
+            v, live=live, uses=uses, weight=weight, noise=noise, width=1 + attempt % 8
+        ):
+            if backward:
+                delta = len(parents[v] - live) - int(v in live)
+            else:
+                delta = int(bool(uses[v])) - sum(uses[x] == 1 for x in parents[v])
+            return (
+                weight * delta + noise * rng.random(),
+                (-rank[v] if backward else rank[v]) // width,
+                -v if plan["order"] == "desc" else v,
+            )
+
+        while ready:
+            v = min(ready, key=priority)
+            ready.remove(v)
+            order.append(v)
+            if backward:
+                live.discard(v)
+                live.update(parents[v])
+            else:
+                for src in parents[v]:
+                    uses[src] -= 1
+            for node in next_nodes[v]:
+                if node in pending:
+                    pending[node] -= 1
+                    if not pending[node]:
+                        ready.add(node)
+        if backward:
+            order.reverse()
+        program = _Program(puzzle.starting)
+        if len(order) == len(graph) and program.emit(
+            {v: graph[v] for v in order}, set(puzzle.targets)
+        ):
+            return json.dumps(program.instructions, separators=(",", ":"))
+    return None
+
+
 def candidate(puzzle, cell, plan, *, trials=128, values=()):
     """Input has passed replay. Shared values are interned before constructing edges."""
     if values:
@@ -161,6 +246,12 @@ def candidate(puzzle, cell, plan, *, trials=128, values=()):
     if not starts or not 1 <= len(graph) <= 320:
         return None
     live = santa_rewrite._reachable(graph, goals, set(starts))
+    if plan["strategy"].startswith("schedule_"):
+        if values or len(graph) >= len(json.loads(cell)):
+            return None
+        return _schedule(
+            puzzle, {v: graph[v] for v in graph if v in live}, plan, trials
+        )
     if len(live) < len(graph) and plan["strategy"] not in EXCHANGES:
         return _allocate(puzzle, live, goals)
     index = {n: i for i, n in enumerate(starts)}

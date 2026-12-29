@@ -254,11 +254,18 @@ def solve(puzzles: bytes, sample: bytes, plan: dict, *, bank=None) -> bytes:
             raise ValueError("多解实验仅支持长程序重构")
     selected = {
         k
-        for k, (_, n) in baseline.items()
-        if santa_joint.selected(n, strategy) and (bank is None or k in bank)
+        for k, (cell, n) in baseline.items()
+        if santa_joint.selected(n, strategy)
+        and (bank is None or k in bank)
+        and (
+            not strategy.startswith("schedule_")
+            or santa_joint.repeated(parsed[k], cell, n)
+        )
     }
     long_count = len(selected)
     trials = min(1200, 400_000 // max(1, long_count))
+    if strategy.startswith("schedule_"):
+        trials = max(1, 1024 // max(1, long_count))
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(santa._PROGRAM_HEADER)

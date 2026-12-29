@@ -53,7 +53,7 @@ def policy(home, identity):
     return {k: v for k, v in data.items() if k not in keys}
 
 
-def directions(history, retired=()):
+def directions(history, retired=(), *, repeat=False):
     """Retire measured, unproductive mechanisms, not just individual parameters."""
     latest = {}
     for item in history:
@@ -64,7 +64,8 @@ def directions(history, retired=()):
         name
         for name in santa_joint.NET
         if name not in retired
-        and any(latest.get(f"{name}_{band}") != 0 for band in santa_joint.BANDS)
+        and (name != "schedule" or repeat)
+        and any(latest.get(f"{name}_{band}") != 0 for band in santa_joint.bands(name))
     ]
 
 
@@ -252,8 +253,10 @@ def _request(settings, context):
                 "你是 Santa 2026 科研负责人。使用48个寄存器，以正整数加减乘、精确整除使全部目标都至少出现一次。"
                 "选择一个未耗尽的机制设计本轮，每轮两路并行。exchange 用一个新中间值替换至少两个旧值；"
                 "linked 用两个直接串联的新值替换至少三个旧值；split 用两个不直接互相引用的新值替换至少三个旧值。"
-                "method 负责129至320步的长程序，engineer负责1至128步的短程序。分段互补，不能直接比较优劣。"
+                "前三类method 负责129至320步的长程序，engineer负责1至128步的短程序。分段互补，不能直接比较优劣。"
                 "指定搜索偏好和可证伪假设，让各岗自行选择优先因子 radices、目标顺序 order、多关系优先 reuse。"
+                "另有schedule只对repeatRows道重复计算题去重重排。A正向、B反向调度同题，无新增值，"
+                "radices提供随机种子，order控制同优先级顺序，reuse加强对寄存器压力的惩罚。"
                 "必须有推导路径，计算新增值的代价后至少节省一步。history 是已复核的按段净收益。"
                 "当前方向无净收益就换其它可测机制，不能仅换参数或因总分仍远而放弃。安全异常或确无可执行方向才 stop。"
                 "每个中文字段单行至多100字，falsifier至多70字。不要用尖括号。只输出指定JSON。\n"
