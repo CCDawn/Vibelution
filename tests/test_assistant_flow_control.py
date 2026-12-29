@@ -431,7 +431,13 @@ def test_flow_reads_never_initialize_repair_or_seed(tmp_path, monkeypatch, opera
 
 
 def _authorized_flow_management(env, root):
+    from core.web.services.external_management.operation_receipts import NativeOutcomeStore
     from core.web.services.external_management.service import ManagementService, TargetIdentity
+
+    # The temporary project has no tracked identity. Keep native receipts with
+    # this test's management store so failures occur after the intended write.
+    outcomes = NativeOutcomeStore(root / "native_outcomes", project_root=env.project)
+    env.monkeypatch.setattr(env.gateway, "operation_receipts", lambda: outcomes)
     binding = {"projectId": "flow-project", "instanceId": "flow-instance"}
     identity = lambda: TargetIdentity(binding, "native-flow-authority")
     management = ManagementService(root, identity=identity, native=env.gateway)
