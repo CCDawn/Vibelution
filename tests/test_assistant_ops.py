@@ -351,14 +351,63 @@ def test_local_queue_collapses_by_source_and_excludes_platform_text(store):
     store.mark("session/private-user-note", "failed")
     store.mark("session/private-user-note", "needs_continue")
     store.mark("platform", "unexpected-private-provider-detail")
-    assert enqueue(store, thread, send) == 3
+    assert enqueue(store, thread, send) == 1
     assert enqueue(store, thread, send) == 0
     assert len(messages) == 1
     assert "private" not in messages[0]
     assert "失败" not in messages[0]
-    assert "需要继续 1 项" in messages[0]
+    assert "需要继续" not in messages[0]
     assert "巡检异常" in messages[0]
     assert all(not e["acknowledged"] for e in store.rows("event"))
+
+
+def test_patrol_only_alerts_active_exceptions_and_decisions(store):
+    from scripts.assistant_ops.notice import enqueue
+
+    thread = "00000000-1111-2222-3333-444444444444"
+    messages = []
+
+    def send(_, text):
+        messages.append(text)
+
+    for issue in (
+        "needs_continue",
+        "review_needed",
+        "running_over_1h",
+        "no_status_change_30m",
+    ):
+        store.mark("task/" + issue, issue)
+    store.mark("approval/resolved", "pending")
+    store.mark("approval/resolved", "")
+    assert enqueue(store, thread, send) == 0 and not messages
+    store.mark("approval/open", "pending")
+    store.mark("runtime/private", "timed_out")
+    store.mark("task/another", "failed")
+    assert enqueue(store, thread, send) == 3
+    assert len(messages) == 1 and "待审批 1 项" in messages[0]
+    assert "超时" in messages[0] and "private" not in messages[0]
+    store.mark("runtime/private", "")
+    store.mark("task/another", "review_needed")
+    assert enqueue(store, thread, send) == 0
+    assert len(messages) == 1
+    assert len(execute(Namespace(cmd="alerts"), store)["alerts"]) == 11
+
+
+def test_ack_of_previous_alert_cannot_hide_an_active_failure(store):
+    from scripts.assistant_ops.notice import enqueue
+
+    store.mark("task/a", "needs_continue")
+    previous = store.rows("event")[0]
+    store.mark("task/a", "failed")
+    execute(Namespace(cmd="ack", id=previous["id"]), store)
+    sent = []
+    assert (
+        enqueue(
+            store, "00000000-1111-2222-3333-444444444444", lambda _, b: sent.append(b)
+        )
+        == 1
+    )
+    assert "失败 1 项" in sent[0]
 
 
 def test_local_queue_keeps_unsent_events_on_failure(store):
@@ -601,7 +650,7 @@ def test_member_receipt_requires_same_member_and_turn_and_excludes_text(remote, 
     assert not store.rows("task") and all(method == "GET" for method, _ in calls)
 
 
-def test_receipt_relay_checks_route_and_sends_only_digest(
+def test_receipts_are_silent_scoped_and_idempotent(
     remote, store, tmp_path, monkeypatch
 ):
     import json
@@ -630,27 +679,45 @@ def test_receipt_relay_checks_route_and_sends_only_digest(
     )
     monkeypatch.setenv("CODEX_THREAD_ID", manager)
     row = operate(cmd, store, api)
-    assert row["state"] == "queued" and row["destination"] == "reviewer"
-    assert operate(cmd, store, api) == row and len(out) == 1
-    assert out[0][0] == reviewer and row["sha256"] in out[0][1]
-    assert "never include" not in str(out) + str(store.rows("handoff"))
+    inbox = Namespace(cmd="inbox", home=tmp_path, team="lab")
+    ack = Namespace(cmd="received", home=tmp_path, team="lab", id=row["id"])
+    assert row["state"] == "stored" and row["destination"] == "reviewer"
+    assert operate(cmd, store, api) == row
+    assert execute(inbox, store) == []
+    with pytest.raises(ValueError, match="not_pending"):
+        execute(ack, store)
     monkeypatch.setenv("CODEX_THREAD_ID", reviewer)
-    assert (
-        operate(cmd, store, api)["destination"] == "manager" and out[-1][0] == manager
-    )
+    assert execute(inbox, store) == [row]
+    inbox.cycle = "test-2"
+    assert execute(inbox, store) == []
+    inbox.cycle = "test-1"
+    assert execute(Namespace(cmd="report"), store)["pendingHandoffs"] == 1
+    other = operate(cmd, store, api)
+    assert other["destination"] == "manager"
+    assert execute(ack, store)["state"] == "received"
+    assert execute(inbox, store) == []
+    assert not out
+    assert "never include" not in str(store.rows("handoff"))
     monkeypatch.setenv("CODEX_THREAD_ID", "unknown")
     with pytest.raises(ValueError, match="not_a_participant"):
         operate(cmd, store, api)
+    with pytest.raises(ValueError, match="not_a_participant"):
+        execute(inbox, store)
     monkeypatch.setenv("CODEX_THREAD_ID", manager)
+    assert operate(cmd, store, api)["state"] == "received"
+    assert execute(inbox, store) == [other]
     proof.write_text("second version")
-
-    def uncertain(*args):
-        raise OSError("no ack")
-
-    monkeypatch.setattr(notice, "queue_local", uncertain)
-    with pytest.raises(OSError):
-        operate(cmd, store, api)
-    assert operate(cmd, store, api)["state"] == "uncertain"
+    with pytest.raises(ValueError, match="receipt_changed"):
+        execute(
+            Namespace(cmd="received", home=tmp_path, team="lab", id=other["id"]), store
+        )
+    current = operate(cmd, store, api)
+    assert current["sha256"] != row["sha256"]
+    monkeypatch.setenv("CODEX_THREAD_ID", reviewer)
+    assert execute(inbox, store) == [current]
+    assert notice.enqueue(store, manager, lambda *args: out.append(args)) == 0
+    assert not out
+    monkeypatch.setenv("CODEX_THREAD_ID", manager)
     cmd.receipt = "../other.json"
     with pytest.raises(ValueError):
         operate(cmd, store, api)
@@ -662,3 +729,67 @@ def test_receipt_relay_checks_route_and_sends_only_digest(
     with pytest.raises(ValueError, match="private_link_required"):
         operate(cmd, store, api)
     assert all(method == "GET" for method, _ in calls)
+
+
+def test_silent_handoff_batch_survives_reopen_and_keeps_legacy_out_of_inbox(
+    remote, store, tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+
+    from scripts.assistant_ops import notice
+
+    api, routes, _ = remote
+    routes["teams"]["teams"] = [{"teamId": "lab", "members": [], "status": "active"}]
+    manager = "00000000-1111-2222-3333-444444444444"
+    reviewer = "22222222-3333-4444-5555-666666666666"
+    link = tmp_path / "links/lab.json"
+    link.parent.mkdir()
+    link.write_text(
+        json.dumps({"root": str(tmp_path), "manager": manager, "reviewer": reviewer})
+    )
+    link.chmod(0o600)
+    cmd = Namespace(cmd="handoff", home=tmp_path, team="lab")
+    monkeypatch.setattr(
+        notice, "queue_local", lambda *_: pytest.fail("unexpected visible message")
+    )
+    monkeypatch.setenv("CODEX_THREAD_ID", manager)
+    for i, name in enumerate(
+        ["legacy.md", "result.json", "review.json", "decision.json", "plan.md"]
+    ):
+        cmd.receipt = name
+        cmd.cycle = "run-2" if i == 4 else "run-1"
+        p = tmp_path / cmd.cycle / "coordination" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("private")
+        if i == 0:
+            key = digest(
+                [
+                    "lab",
+                    cmd.cycle,
+                    name,
+                    hashlib.sha256(b"private").hexdigest(),
+                    manager,
+                    reviewer,
+                    "reviewer",
+                ]
+            )
+            store.put("handoff", key, {"state": "queued"})
+        row = operate(cmd, store, api)
+        assert row["state"] == ("stored" if i else "queued")
+        assert operate(cmd, store, api) == row
+    monkeypatch.setenv("CODEX_THREAD_ID", reviewer)
+    check = Namespace(cmd="inbox", home=tmp_path, team="lab", cycle="run-1")
+    with closing(sqlite3.connect(tmp_path / "ledger.db")) as db:
+        reopened = Ledger(db)
+        rows = execute(check, reopened)
+        assert len(rows) == 3 and "private" not in str(rows)
+        for r in rows:
+            execute(
+                Namespace(cmd="received", home=tmp_path, team="lab", id=r["id"]),
+                reopened,
+            )
+        assert execute(check, reopened) == []
+        check.cycle = "run-2"
+        assert [r["receipt"] for r in execute(check, reopened)] == ["plan.md"]
+        assert len(store.rows("handoff")) == 5
