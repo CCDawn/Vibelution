@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 
 from core.infrastructure.canonical_json import sha256_hex
-from core.research.autonomy import experience, exploration
+from core.research.autonomy import experience, exploration, quality
 from core.research.kaggle import santa, santa_synthesis, santa_trials, santa_worker
 from core.research.kaggle.channels import digest
 
@@ -23,6 +23,7 @@ def _ask(run, contexts):
     agents = {a.role: a for a in view.agents}
     answers = {}
     pending = contexts
+    jobs_before_retry = {}
     for attempt in range(2):
         run.check()
         if view.calls + len(pending) > view.callLimit:
@@ -40,6 +41,8 @@ def _ask(run, contexts):
                 "status": "reserved",
                 "reservedAt": time.time(),
             }
+            if attempt:
+                task["retryOf"] = jobs_before_retry[role]["callNo"]
             run.record["calls"].append(task)
             jobs[role] = task
         run.save()
@@ -72,14 +75,16 @@ def _ask(run, contexts):
                 if reason:
                     agent.status = "failed"
                     agent.note = reason
-                    if (
-                        reason == "native_invalid_decision"
-                        and not attempt
-                        and receipt.get("usageKnown")
+                    if not attempt and (
+                        reason == "native_output_truncated"
+                        or (
+                            reason == "native_invalid_decision"
+                            and receipt.get("usageKnown")
+                        )
                     ):
                         retries[role] = {
                             **pending[role],
-                            "repair": "上一版未通过校验。严格按指定的 JSON 字段、类型、长度输出。",
+                            "repair": quality.REPAIR,
                         }
                     else:
                         view.reason = reason
@@ -94,6 +99,7 @@ def _ask(run, contexts):
             raise ValueError("角色任务失败")
         if not retries:
             break
+        jobs_before_retry = jobs
         pending = retries
     return answers
 
@@ -195,6 +201,17 @@ def _evaluate(run, puzzles, current, plans, verdict):
         puzzles, current, dict(sorted(candidates.items()))
     )
     stats["stepsSaved"] = stats["before"] - stats["best"]
+    facts = quality.facts(
+        candidates,
+        santa.evaluate(puzzles, current).lengths,
+        santa.evaluate(puzzles, best).lengths,
+    )
+    if (
+        facts["samples"] != view.rows
+        or facts["worse"]
+        or facts["improved"] != stats["improved"]
+    ):
+        raise ValueError("逐题复核不一致")
     _store(run, f"best-{n}.csv", best)
     recipes = {
         key: {k: v for k, v in plan.items() if k != "note"}
@@ -208,7 +225,7 @@ def _evaluate(run, puzzles, current, plans, verdict):
         for key, plan in plans.items()
     ]
     view.rounds.append(Round(round=n, plans=labels, verdict=verdict, **stats))
-    return best, stats
+    return best, stats, facts
 
 
 def execute(run, puzzles, initial):
@@ -228,6 +245,9 @@ def execute(run, puzzles, initial):
     current = initial
     for n in range(1, view.roundLimit + 1):
         run.check()
+        if view.callLimit - view.calls < 5:
+            view.reason = "剩余额度不足以完成下一轮"
+            break
         view.round = n
         view.phase = "design"
         for agent in view.agents:
@@ -249,16 +269,26 @@ def execute(run, puzzles, initial):
             run, {role: {**common, "plans": plans} for role in ("critic", "reviewer")}
         )
         run.check()
-        current, stats = _evaluate(
+        current, stats, facts = _evaluate(
             run, puzzles, current, plans, review["reviewer"]["verdict"]
         )
         view.phase = "decide"
-        lead = _ask(
-            run,
-            {"lead": {**common, "plans": plans, "results": stats, "critique": review}},
-        )["lead"]
+        decision = {**common, "plans": plans, "results": stats, "facts": facts}
+        lead = _ask(run, {"lead": {**decision, "critique": review}})["lead"]
+        if not quality.grounded(lead, facts):
+            checked = _ask(run, {"reviewer": {**decision, "disputed": lead}})[
+                "reviewer"
+            ]
+            if not quality.grounded(checked, facts):
+                view.reason = "独立复核与逐题实测仍有矛盾，已停止"
+                raise ValueError(view.reason)
+            if lead["choice"] == "stop" and checked["choice"] != "stop":
+                view.reason = "复核不得覆盖停止决定"
+                raise ValueError(view.reason)
+            lead = checked
+        run.record["history"][-1].update(facts=facts, falsifier=lead["falsifier"])
         view.rounds[-1].choice = lead["choice"]
-        view.rounds[-1].decision = lead["note"]
+        view.rounds[-1].decision = lead["note"] + " · 推翻条件：" + lead["falsifier"]
         if lead["choice"] == "stop":
             view.reason = "负责人根据实测结果结束本批"
             break

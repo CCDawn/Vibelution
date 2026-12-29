@@ -39,6 +39,7 @@ class Checkpoint(BaseModel):
     # None preserves the exact pre-upgrade prompts of in-flight requests.
     recall: list[dict] | None = Field(default=None, max_length=6)
     pivotEnabled: bool = False
+    qualityEnabled: bool = False
     proposal: str = ""
     stageRevisions: dict[str, int] = Field(default_factory=dict)
 

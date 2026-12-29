@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 
+from core.research.autonomy import quality
 from core.research.autonomy.exploration import infix
 
 from .santa_synthesis import compile_rules
@@ -24,7 +26,7 @@ _FIELDS = {
     "engineer": ("direction",),
     "critic": ("plans",),
     "reviewer": ("plans",),
-    "lead": ("plans", "results", "critique"),
+    "lead": ("plans", "results", "critique", "facts", "disputed"),
 }
 _INSTRUCTIONS = {
     "method": "独立选择基数与目标顺序，提出一个可用指令数检验的假设。",
@@ -58,6 +60,21 @@ _SYNTHESIS = (
 
 def _expand(role, rule):
     # Expand a compact proposal before validation, storage or deduplication.
+    # Accept the two exact printed shapes only. Never evaluate arbitrary expressions.
+    if isinstance(rule, str) and len(rule) in (11, 13):
+        text = (
+            rule[1:-1]
+            if len(rule) == 13 and rule.startswith("(") and rule.endswith(")")
+            else rule
+        )
+        if role == "method" and (
+            fork := re.fullmatch(r"\(x([+*/-])x\)([+*/-])\(x([+*/-])x\)", text)
+        ):
+            rule = fork[1] + fork[3] + fork[2]
+        elif role == "engineer" and (
+            chain := re.fullmatch(r"\(\(x([+*/-])x\)([+*/-])x\)([+*/-])x", text)
+        ):
+            rule = "".join(chain.groups())
     if not isinstance(rule, str) or len(rule) != 3:
         return rule
     if not all(op in "+-*/" for op in rule):
@@ -115,6 +132,20 @@ def prompt(role: str, context: dict) -> str:
     else:
         field, _ = _CHOICES[role]
         shape = f"仅填写 {field} 和 note。"
+    if role in ("critic", "reviewer") and synthesis:
+        instruction += "四个 x 是独立变量 a,b,c,d，允许取值重复，x-x 不能假定为零；仅匹配中间结果合法的实例。"
+    if role == "critic" and synthesis:
+        instruction += (
+            "语法已由程序验证，指出一种不适用的数值条件即可，无需证明或枚举。"
+        )
+    if role == "lead" and "facts" in facts:
+        shape = "填写 choice 和 note。" + quality.DECISION
+        if "disputed" in facts:
+            instruction = (
+                "独立复核有矛盾的决定，按实测重新判断。不得将已有 stop 改成 continue。"
+            )
+    if facts.get("repair") == quality.REPAIR:
+        instruction = quality.REPAIR + instruction
     return (
         f"{_SYNTHESIS if synthesis else ''}{_RULES}\n{instruction}{shape}"
         f"note 用中文单行写明理由，优先 40 字内，不超过 {_MAX_NOTE} 字。\n输入数据\n{data}"
@@ -165,7 +196,11 @@ def parse(role: str, text: str) -> dict:
             raise ValueError("Santa 配方的顺序或复用选项无效")
     else:
         field, choices = _CHOICES[role]
-        if answer.keys() != {field, "note"} or answer[field] not in choices:
+        fields = {field, "note"}
+        if role == "lead" and "evidence" in answer:
+            answer = quality.normalize(answer)
+            fields.update(("evidence", "falsifier"))
+        if answer.keys() != fields or answer[field] not in choices:
             raise ValueError("Santa 评审字段或选项无效")
     note = answer["note"]
     if (

@@ -4,7 +4,7 @@ import json
 import time
 
 from core.infrastructure.canonical_json import sha256_hex
-from core.research.autonomy import benchmarks
+from core.research.autonomy import benchmarks, quality
 from core.research.autonomy.contracts import Plan
 
 from ..generic import native, store
@@ -55,6 +55,8 @@ def pins(plan: Plan) -> dict[str, str]:
             raise store.WorkflowError("原生科研需要启用成员模型，并关闭自动回退。")
         key = binding.role if plan.version == 1 else binding.agentId
         hashes[key] = digest(config)
+        if plan.version == 2:
+            hashes[key + "-model"] = digest(route.model)
         hashes[key + "-route"] = digest(
             [
                 route.provider_id,
@@ -124,6 +126,15 @@ def request(
     state: Checkpoint, role: str, agent_id: str, prompt: str, pin: str
 ) -> dict | None:
     view = state.view
+    original = state.turns.get(role, {})
+    if original.get("retry"):
+        if (
+            original["promptHash"] != sha256_hex(prompt)
+            or original["agentId"] != agent_id
+        ):
+            raise store.Conflict("补做请求与原任务不一致。")
+        role = original["retry"]
+        prompt = quality.REPAIR + prompt
     if (
         view.plan.version == 2
         and role not in state.turns
@@ -164,10 +175,9 @@ def request(
         or not result.get("assistantTurnId")
         or result["assistantTurnId"] != result.get("turnId")
     ):
-        if (
-            result.get("completionSource") == "turn_journal"
-            and result.get("terminalStatus") == "failed_runtime"
-        ):
+        if result.get("completionSource") == "turn_journal" and result.get(
+            "terminalStatus"
+        ) in {"failed", "failed_runtime", "failed_provider"}:
             # Never surface the provider payload. The projection may be for a newer turn.
             error = native._detail(attempt, read_only=True).get("lastTurnError") or {}
             if error.get("turnId") == result.get("turnId") and (
@@ -177,9 +187,35 @@ def request(
                 raise store.Conflict(
                     "模型额度不足或计费受限。请停止本次运行，恢复额度后重新启动。"
                 )
+            if (
+                state.qualityEnabled
+                and not original.get("retry")
+                and quality.truncated(error, result.get("turnId"))
+                and result["turnId"]
+                == (result.get("recoveryTurnIds") or [attempt["turnId"]])[-1]
+                and result.get("originTurnId", attempt["turnId"]) == attempt["turnId"]
+                and len(state.turns) < view.modelLimit
+            ):
+                attempt.update(retry=role + ":repair", failure="output_truncated")
+                return None
         raise store.Conflict("原生会话没有可核验的完成回执。")
     attempt["verifiedTurnId"] = result["turnId"]
-    text = result.get("assistantText") or ""
+    try:
+        return decode(
+            result.get("assistantText") or "", quality_enabled=state.qualityEnabled
+        )
+    except ValueError:
+        if (
+            not state.qualityEnabled
+            or original.get("retry")
+            or len(state.turns) >= view.modelLimit
+        ):
+            raise
+        attempt.update(retry=role + ":repair", failure="invalid_decision")
+        return None
+
+
+def decode(text, *, quality_enabled):
     if len(text) > 4096:
         raise ValueError("response exceeds contract")
     text = text.strip()
@@ -192,7 +228,7 @@ def request(
         or not 0 < len(reply["reason"].strip()) <= 160
     ):
         raise ValueError("reason missing")
-    return reply
+    return quality.normalize(reply) if quality_enabled else reply
 
 
 def cancel(state: Checkpoint):

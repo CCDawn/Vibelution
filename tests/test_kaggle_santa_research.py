@@ -77,7 +77,11 @@ def test_parallel_blind_review_and_replay(project, monkeypatch):
             "engineer": {"radices": [7], "order": "desc", "reuse": False},
             "critic": {"challenge": "A"},
             "reviewer": {"verdict": "both"},
-            "lead": {"choice": "stop"},
+            "lead": {
+                "choice": "stop",
+                "evidence": context.get("facts"),
+                "falsifier": "独立题复算无收益",
+            },
         }[role]
         return (
             {**answer, "note": "ok"},
@@ -182,7 +186,11 @@ def test_dataset_only_uses_current_authenticated_archive(
             "engineer": {"radices": [3], "order": "desc", "reuse": False},
             "critic": {"challenge": "A"},
             "reviewer": {"verdict": "B"},
-            "lead": {"choice": "stop"},
+            "lead": {
+                "choice": "stop",
+                "evidence": kwargs["context"].get("facts"),
+                "falsifier": "独立题复算无收益",
+            },
         }[role]
         return (
             {**a, "note": "ok"},
@@ -290,10 +298,14 @@ def test_proxy_comparison_scoped_and_optional(project, monkeypatch):
 
 
 @pytest.mark.parametrize("mutate", [False, True])
-def test_scope_claim_exactly_once_with_admitted_owner_and_pinned_bindings(project, monkeypatch, mutate):
+def test_scope_claim_exactly_once_with_admitted_owner_and_pinned_bindings(
+    project, monkeypatch, mutate
+):
     from core.infrastructure.canonical_json import sha256_hex
     from core.web.services.team_workflow.kaggle import santa_process
-    from core.web.services.team_workflow.research_runtime.operator_authorization import server_operator_scope
+    from core.web.services.team_workflow.research_runtime.operator_authorization import (
+        server_operator_scope,
+    )
 
     api, url, scope, body = project
     runs = []
@@ -303,10 +315,14 @@ def test_scope_claim_exactly_once_with_admitted_owner_and_pinned_bindings(projec
     run.record["bindingHash"] = sha256_hex(run.bindings) if not mutate else "changed"
     run.save()
     dispatched = []
-    monkeypatch.setattr(santa_research.Run, "drive", lambda self: dispatched.append(self))
-    with server_operator_scope("unrelated", roles=("operator",)):
-        with pytest.raises(PermissionError):
-            santa_process.execute(run.scope, run.view.runId)
+    monkeypatch.setattr(
+        santa_research.Run, "drive", lambda self: dispatched.append(self)
+    )
+    with (
+        server_operator_scope("unrelated", roles=("operator",)),
+        pytest.raises(PermissionError),
+    ):
+        santa_process.execute(run.scope, run.view.runId)
     with server_operator_scope(run.record["owner"], roles=("operator",)):
         with pytest.raises(PermissionError):
             santa_process.execute(run.scope, "different")

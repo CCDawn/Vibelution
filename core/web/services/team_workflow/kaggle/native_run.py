@@ -6,6 +6,7 @@ import json
 import time
 
 from core.infrastructure.canonical_json import sha256_hex
+from core.research.autonomy import quality
 from core.research.autonomy.decisions import Decision
 from core.research.kaggle import proposals
 from core.web.services.team.kaggle_research import LEAD_ROLE, TEAM_ID, TEAM_SOURCE
@@ -135,7 +136,12 @@ def prompt(evidence):
     if evidence.get("mode") == "santa":
         from core.research.kaggle import santa_protocol
 
-        return santa_protocol.prompt(evidence["role"], evidence["context"])
+        role = (
+            "lead"
+            if evidence["role"] == "reviewer" and "disputed" in evidence["context"]
+            else evidence["role"]
+        )
+        return santa_protocol.prompt(role, evidence["context"])
     if evidence.get("mode") == "code":
         from core.research.kaggle import algorithm_protocol
 
@@ -312,6 +318,20 @@ def settle(attempt, result):
         or result.get("assistantTurnId") != attempt["turnId"]
     ):
         reason = "native_turn_failed"
+        if (
+            attempt.get("mode") == "santa"
+            and result.get("completionSource") == "turn_journal"
+            and result.get("terminalStatus")
+            in {"failed", "failed_runtime", "failed_provider"}
+            and result.get("turnId") == attempt["turnId"]
+            and len(receipt_ids) == len(turns)
+            and terminal.event_type == sessions.EVENT_TURN_FAILED
+            and not tools
+            and not model_changed
+        ):
+            error = native._detail(attempt, read_only=True).get("lastTurnError") or {}
+            if quality.truncated(error, attempt["turnId"]):
+                reason = "native_output_truncated"
     elif tools:
         reason = "native_tool_activity"
     elif model_changed:
@@ -325,7 +345,9 @@ def settle(attempt, result):
             if attempt.get("mode") == "santa":
                 from core.research.kaggle import santa_protocol
 
-                decision = santa_protocol.parse(attempt["role"], text)
+                decision = santa_protocol.parse(
+                    "lead" if attempt.get("recheck") else attempt["role"], text
+                )
             elif attempt.get("mode") == "code":
                 from core.research.kaggle import algorithm_protocol
 

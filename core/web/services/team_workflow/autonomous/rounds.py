@@ -2,7 +2,7 @@
 
 import json
 
-from core.research.autonomy import benchmarks, experience, exploration
+from core.research.autonomy import benchmarks, experience, exploration, quality
 
 from ..generic import store
 from . import advice, formation, ledger
@@ -92,13 +92,28 @@ def _propose(state, current):
             "优先最大化主指标收益，明确哪类样本可能退化",
             "独立提出保守对照，优先选与基线机制接近的候选，检验逐样本退化的反例",
         )
+    pivot = {}
     if state.recall is not None and state.pivotEnabled and exploration.stalled(history):
+        if getattr(state, "qualityEnabled", False):
+            domain = view.plan.mission.domain
+            available = quality.prefer_unseen(
+                available, history, lambda c: benchmarks.mechanism(domain, c)
+            )
+            pivot = {"mechanisms": benchmarks.research_brief(domain, available)}
+            focus = tuple(
+                "参考协议中的算法机制，从历史失败中提出不同原理，说明为何能改善退化样本。"
+                + q
+                for q in focus
+            )
         fresh = [c for c in available if c not in seen]
         if fresh:
             # Preserve separate blind choices if just one unmeasured arm remains.
-            available = available[: max(len(fresh), len(proposals))]
+            available = (fresh + [c for c in available if c in seen])[
+                : max(len(fresh), len(proposals))
+            ]
             focus = tuple(
-                "最近两项实测无收益，优先未测方向，其余作为对照。" + question for question in focus
+                "最近两项实测无收益，优先未测方向，其余作为对照。" + question
+                for question in focus
             )
     # Both requests depend only on prior rounds, even if one reply arrives much earlier.
     for i, proposer in enumerate(proposals):
@@ -119,6 +134,7 @@ def _propose(state, current):
                 focus=focus[i],
                 observations=_measurements(view.trials),
                 history=history,
+                **pivot,
             )
             if reply is None:
                 continue
@@ -129,7 +145,8 @@ def _propose(state, current):
             )
         except ValueError:
             # Only a verified but malformed answer can forfeit its slot.
-            if not state.turns[f"{current.number}:propose:proposal-{i}"].get(
+            key = f"{current.number}:propose:proposal-{i}"
+            if not state.turns[state.turns[key].get("retry", key)].get(
                 "verifiedTurnId"
             ):
                 raise
@@ -196,6 +213,12 @@ def _execute(view, current, db):
 
 
 def _review(state, current):
+    domain = state.view.plan.mission.domain
+    decision, review = benchmarks.review(
+        domain, current.trials, sample_results=current.sampleResults
+    )
+    if decision == "reject" or [t.candidate for t in current.trials] != current.options:
+        raise store.Conflict("独立复算未通过，已停止派发。" + review)
     observations = _measurements(current.trials)
     if (
         state.view.engine == "formal"
@@ -206,10 +229,17 @@ def _review(state, current):
         for row, trial in zip(observations, current.trials, strict=True):
             row["receipt"] = trial.evidence.digest
             row["byteExactDecodedSamples"] = len(current.sampleResults[trial.candidate])
+    extra = {}
+    if state.qualityEnabled:
+        extra["facts"] = benchmarks.decision_facts(
+            domain, current.trials, current.sampleResults
+        )
     reply = _ask(
         state,
         "reviewer",
-        '独立盲审实测与基线的可比性，按 protocol 和 sampleResults 核对逐项结果，只判断能否支持样例内结论。格式 {"vote":"pass 或 reject","reason":"复核意见"}',
+        '独立盲审实测与基线的可比性，按 protocol 和 sampleResults 核对逐项结果，只判断能否支持样例内结论。格式 {"vote":"pass 或 reject","reason":"复核意见"}'
+        + (quality.DECISION if state.qualityEnabled else ""),
+        **extra,
         observations=observations,
         sampleResults=current.sampleResults,
     )
@@ -217,7 +247,29 @@ def _review(state, current):
         return {}, {}
     if reply.get("vote") not in ("pass", "reject"):
         raise store.Conflict("独立复核没有给出有效意见。")
-    decision, review = benchmarks.review(state.view.plan.mission.domain, current.trials)
+    if state.qualityEnabled and not quality.grounded(reply, extra["facts"]):
+        checked = _ask(
+            state,
+            "audit",
+            '盲审引证和复算矛盾。核对最佳候选相对基线的逐样本结果，给出 {"vote":"pass 或 reject","reason":"依据"}。'
+            + quality.DECISION,
+            agent=current.critic,
+            observations=observations,
+            sampleResults=current.sampleResults,
+            **extra,
+        )
+        if checked is None:
+            return {}, {}
+        if not quality.grounded(checked, extra["facts"]) or checked.get("vote") not in (
+            "pass",
+            "reject",
+        ):
+            raise store.Conflict("独立盲审仍与实测矛盾，已暂停决定。")
+        reply = {
+            **checked,
+            "vote": "reject" if reply["vote"] == "reject" else checked["vote"],
+            "reason": "交叉复核：" + checked["reason"],
+        }
     if reply["vote"] == "reject":
         decision = "reject"
         if state.view.engine == "formal":
@@ -225,6 +277,8 @@ def _review(state, current):
                 review.removesuffix("仅晋级为本地候选。").removesuffix("保留基线。")
                 + "独立复核否决。"
             )
+    if state.qualityEnabled:
+        review += " 复核边界：" + reply["falsifier"]
     return {"decision": decision, "review": review + " 盲审 · " + reply["reason"]}, {
         "stage": "decide"
     }
@@ -236,10 +290,27 @@ def _decide(state, current, db):
     available = _available(view)
     remaining = min(len(available), mission.maxTrials - len(view.trials))
     can_continue = current.number < mission.maxRounds and remaining > 0
+    extra = {}
+    if state.qualityEnabled:
+        prior = sum(
+            not key.startswith(f"{current.number}:decide:") for key in state.turns
+        )
+        can_continue &= view.modelLimit - prior >= 7
+        facts = benchmarks.decision_facts(
+            mission.domain, current.trials, current.sampleResults
+        )
+        extra = {
+            "facts": facts,
+            "remainingCallsBeforeDecision": view.modelLimit - prior,
+            "callsPerRound": 6,
+        }
+
     reply = _ask(
         state,
         "lead",
-        '决定本轮最佳项是否仅晋级为本地候选，不可超过 ceiling。另决定是否继续探索未测方向，说明下一轮重点或停止依据。格式 {"vote":"promote 或 retain 或 reject","continue":true或false,"reason":"依据"}',
+        '决定本轮最佳项是否仅晋级为本地候选，不可超过 ceiling。另决定是否继续探索未测方向，说明下一轮重点或停止依据。格式 {"vote":"promote 或 retain 或 reject","continue":true或false,"reason":"依据"}'
+        + (quality.DECISION if state.qualityEnabled else ""),
+        **extra,
         ceiling=current.decision,
         review=current.review,
         measured=_measurements(view.trials),
@@ -254,6 +325,41 @@ def _decide(state, current, db):
     choices = ("reject", "retain", "promote")
     if reply.get("vote") not in choices or not isinstance(reply.get("continue"), bool):
         raise store.Conflict("负责人没有给出有效的决定与后续方向。")
+    if state.qualityEnabled:
+        if not quality.grounded(reply, facts):
+            check = _ask(
+                state,
+                "reviewer",
+                '负责人引证有误。独立核对本轮观测，给出 {"vote":"pass 或 reject","continue":true或false,"reason":"复核依据"}。'
+                + quality.DECISION,
+                facts=facts,
+                observations=_measurements(current.trials),
+                sampleResults=current.sampleResults,
+                disputed={
+                    k: reply.get(k) for k in ("vote", "continue", "evidence", "reason")
+                },
+            )
+            if check is None:
+                return {}
+            if (
+                not quality.grounded(check, facts)
+                or check.get("vote") not in ("pass", "reject")
+                or type(check.get("continue")) is not bool
+            ):
+                raise store.Conflict("独立复核仍有矛盾，已暂停决定。")
+            reply = {
+                **check,
+                "vote": reply["vote"] if check["vote"] == "pass" else "reject",
+                "continue": check["vote"] == "pass"
+                and reply["continue"]
+                and check["continue"],
+                "reason": "引证经独立复核：" + check["reason"],
+            }
+        reply["reason"] += (
+            f" · {facts['samples']} 样本，改善 {facts['improved']}，退步 {facts['worse']} · 推翻条件："
+            + reply["falsifier"]
+        )
+        can_continue &= view.modelLimit - len(state.turns) >= 6
     vote = min(current.decision, reply["vote"], key=choices.index)
     history = [
         *view.rounds[:-1],
@@ -292,6 +398,8 @@ def _decide(state, current, db):
         else (
             "已达轮次上限。"
             if current.number == mission.maxRounds
+            else "剩余调用额度不足以完成下一轮。"
+            if state.qualityEnabled and remaining
             else "可用候选或预算已用完。"
         )
     )
@@ -309,7 +417,10 @@ def step(state, db):
     view = state.view
     if view.stage == "plan":
         return {
-            "rounds": [*view.rounds, formation.assign_round(view.plan, view.rounds)],
+            "rounds": [
+                *view.rounds,
+                formation.assign_round(view.plan, view.rounds, pins=state.pins),
+            ],
             "stage": "propose",
         }
     current = view.rounds[-1]

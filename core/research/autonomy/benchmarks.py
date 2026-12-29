@@ -2,7 +2,7 @@
 
 from core.infrastructure.canonical_json import sha256_hex
 
-from . import compression, retrieval
+from . import compression, quality, retrieval
 from .contracts import Evidence, Metric, Observation
 from .decisions import compare
 
@@ -100,7 +100,45 @@ def evaluate(
     return _evaluate(domain, candidate, protocol_digest(domain), sample_results)
 
 
-def review(domain: str, trials: list[Observation]) -> tuple[str, str]:
+def mechanism(domain, candidate):
+    """Use the evaluator's own recipe book, never a guessed family from its display name."""
+    protocol = _benchmark(domain).protocol()
+    if domain == "compression":
+        return protocol["codecsAndLevels"][candidate][0]
+    return candidate
+
+
+def research_brief(domain, choices):
+    protocol = _benchmark(domain).protocol()
+    recipes = protocol.get("codecsAndLevels") or protocol["scorers"]
+    return {c: recipes[c] for c in choices}
+
+
+def decision_facts(domain, trials, samples):
+    benchmark = _benchmark(domain)
+    # Registration order breaks metric ties, as in review(). A rank of zero means a miss.
+    sign = 1 if benchmark.DIRECTION == "minimize" else -1
+    best = min(
+        trials,
+        key=lambda t: (
+            sign * t.evidence.metrics[0].value,
+            benchmark.CANDIDATES.index(t.candidate),
+        ),
+    )
+
+    def costs(key):
+        return [
+            (v or float("inf")) if domain == "retrieval" else v for v in samples[key]
+        ]
+
+    return quality.facts(
+        [t.candidate for t in trials], costs(benchmark.BASELINE), costs(best.candidate)
+    )
+
+
+def review(
+    domain: str, trials: list[Observation], *, sample_results=None
+) -> tuple[str, str]:
     try:
         benchmark = _benchmark(domain)
     except ValueError:
@@ -110,6 +148,7 @@ def review(domain: str, trials: list[Observation]) -> tuple[str, str]:
 
     protocol_key = protocol_digest(domain)
     verified = {}
+    replay = {}
     for trial in trials:
         if (
             not isinstance(trial, Observation)
@@ -120,7 +159,7 @@ def review(domain: str, trials: list[Observation]) -> tuple[str, str]:
         if name in verified:
             return "reject", f"候选 {name} 提交了重复回执。"
         try:
-            measured = _evaluate(domain, name, protocol_key)
+            measured = _evaluate(domain, name, protocol_key, replay)
         except ValueError:
             return "reject", f"候选 {name} 复测失败，无法确认有效性。"
         if trial != measured:
@@ -129,6 +168,9 @@ def review(domain: str, trials: list[Observation]) -> tuple[str, str]:
                 f"候选 {name} 回执与独立复测不一致（复测摘要 {measured.evidence.digest}）。",
             )
         verified[name] = measured.evidence
+
+    if sample_results is not None and sha256_hex(replay) != sha256_hex(sample_results):
+        return "reject", "逐样本结果或样本数与独立复测不一致。"
 
     # Iterate in declared order so the best tied candidate does not depend on submission order.
     best_name = next(name for name in benchmark.CANDIDATES if name in verified)

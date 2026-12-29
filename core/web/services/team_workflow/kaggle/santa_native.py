@@ -131,6 +131,7 @@ def ask(
     attempt.update({field: binding[field] for field in _BINDING_FIELDS})
     if not isinstance(context, dict):
         return _finish(attempt, "santa_invalid_context", usage_known=True)
+    attempt["recheck"] = role == "reviewer" and "disputed" in context
     evidence = {
         "id": key,
         "mode": "santa",

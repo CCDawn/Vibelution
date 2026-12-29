@@ -69,7 +69,7 @@ def lab(roster, monkeypatch):  # noqa: F811
                 "reason": "admission",
             }
         elif pin == "id-reviewer":
-            assert set(data) == {
+            assert set(data) - {"facts"} == {
                 "mission",
                 "round",
                 "observations",
@@ -85,12 +85,16 @@ def lab(roster, monkeypatch):  # noqa: F811
             reply = {
                 "vote": "reject" if controls.veto else "pass",
                 "reason": "reviewed",
+                "evidence": data.get("facts"),
+                "falsifier": "逐样本复测不一致",
             }
         else:
             reply = {
                 "vote": "promote",
                 "continue": not controls.stop,
                 "reason": "inspect next direction",
+                "evidence": data.get("facts"),
+                "falsifier": "独立样本排序退化",
             }
         return {
             "terminal": True,

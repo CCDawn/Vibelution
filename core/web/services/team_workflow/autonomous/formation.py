@@ -94,7 +94,11 @@ _DUTIES = {role: _duty_pattern(names) for role, names in _ROLE_NAMES.items()}
 # Short or generic duties are signals only when declared on their own.
 _V2_DUTIES = {
     role: _duty_pattern(
-        tuple(name for name in names if name not in {"提案", "实验设计", "执行", "复核", "质疑"})
+        tuple(
+            name
+            for name in names
+            if name not in {"提案", "实验设计", "执行", "复核", "质疑"}
+        )
     )
     for role, names in _V2_NAMES.items()
 }
@@ -245,7 +249,9 @@ def plan(team: dict, mission: Mission) -> Plan:
             used.update(extra)
             included = {selected[role, first_slot], *extra}
             pool.extend(
-                binding(role, agent_id) for agent_id in ordered[role] if agent_id in included
+                binding(role, agent_id)
+                for agent_id in ordered[role]
+                if agent_id in included
             )
         snapshot["pool"] = [item.model_dump(mode="json") for item in pool]
     return Plan(
@@ -258,7 +264,7 @@ def plan(team: dict, mission: Mission) -> Plan:
     )
 
 
-def assign_round(plan: Plan, previous: list[RoundView]) -> RoundView:
+def assign_round(plan: Plan, previous: list[RoundView], *, pins=None) -> RoundView:
     """Lock the next round's identities using only the plan and projected history."""
     if plan.version != 2 or len(previous) >= plan.mission.maxRounds:
         raise ValueError("计划没有剩余的多轮组队名额")
@@ -299,9 +305,13 @@ def assign_round(plan: Plan, previous: list[RoundView]) -> RoundView:
             -tested[item.agentId],
         ),
     )
+    models = pins or {}
+    authors = {models.get(m.agentId + "-model") for m in (primary, alternate)}
     critic = min(
         critics,
         key=lambda item: (
+            not models.get(item.agentId + "-model")
+            or models[item.agentId + "-model"] in authors,
             critic_turns[item.agentId] > 0,
             critic_turns[item.agentId] - challenges[item.agentId],
             critic_turns[item.agentId],
@@ -310,7 +320,8 @@ def assign_round(plan: Plan, previous: list[RoundView]) -> RoundView:
     return RoundView(
         number=len(previous) + 1,
         proposals=[
-            Proposal(agentId=item.agentId, name=item.name) for item in (primary, alternate)
+            Proposal(agentId=item.agentId, name=item.name)
+            for item in (primary, alternate)
         ],
         critic=critic,
         reason=(

@@ -12,7 +12,7 @@ from . import advice, checkpoints, formal, formation, ledger, rounds
 from .checkpoints import Checkpoint
 
 
-def _plan(team_id, mission):
+def _plan(team_id, mission, *, quality_enabled=True):
     try:
         plan = formation.plan(store.team(team_id), mission)
     except ValueError as exc:
@@ -20,10 +20,15 @@ def _plan(team_id, mission):
     for member in plan.members + plan.pool:
         native.validate_owner(team_id, member.agentId)
     pins = advice.pins(plan)
+    # Each route already pins its model. Derived comparisons must not hide earlier observations.
+    derived = {m.agentId + "-model" for m in plan.members + plan.pool}
+    original = {k: v for k, v in pins.items() if k not in derived}
+    if not quality_enabled:
+        pins = original
     identity = sha256_hex(
         [
             plan.planHash,
-            pins,
+            original,
             checkpoints.structure(plan.version),
             benchmarks.protocol_digest(mission.domain),
             benchmarks.candidates(mission.domain),
@@ -80,7 +85,11 @@ def start(team_id: str, mission: Mission, plan_hash: str, request_id: str):
                 )
             checkpoints.append(
                 Checkpoint(
-                    view=view, pins=pins, recall=recall, pivotEnabled=plan.version == 2
+                    view=view,
+                    pins=pins,
+                    recall=recall,
+                    pivotEnabled=plan.version == 2,
+                    qualityEnabled=plan.version == 2,
                 ),
                 new=True,
             )
@@ -99,7 +108,9 @@ def _save(state, **updates):
 
 def _check(state):
     plan = state.view.plan
-    current, pins = _plan(plan.teamId, plan.mission)
+    current, pins = _plan(
+        plan.teamId, plan.mission, quality_enabled=state.qualityEnabled
+    )
     if current != plan or pins != state.pins:
         raise store.Conflict("成员或执行配置已变化，已停止派发。")
 
