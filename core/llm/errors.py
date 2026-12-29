@@ -312,8 +312,17 @@ def classify_exception(exc: Exception) -> LLMError:
         return LLMError("auth_error", "认证失败，请检查 provider 凭据", retryable=False)
     if "429" in lower or "rate limit" in lower:
         return LLMError("rate_limit", "请求频率受限", retryable=True)
-    if "timeout" in lower:
+    # SDK exceptions can carry no message, or the exact "Request timed out."
+    # wording. Stay below explicit authentication, quota and bad-request errors.
+    if (
+        "timeout" in lower
+        or isinstance(exc, TimeoutError)
+        or lower_type in {"apitimeouterror", "readtimeout", "connecttimeout", "writetimeout", "pooltimeout"}
+        or re.fullmatch(r"(?:(?:request|connection|read|write|connect) )?timed out[.!]?", lower.strip())
+    ):
         return LLMError("timeout", "LLM 响应超时", retryable=True)
+    if isinstance(exc, ConnectionError):
+        return LLMError("network_error", "网络连接异常", retryable=True)
     if "connect" in exc_type.lower() or "network" in lower or "remoteprotocolerror" in lower:
         return LLMError("network_error", "网络连接异常", retryable=True)
     if any(code in lower for code in ("500", "502", "503", "504")):

@@ -42,6 +42,8 @@ def arguments():
         "team-run key team flow revision",
         "stop key turn",
         "status key",
+        "proof session turn",
+        "reconcile session turn replacement accepted_turn evidence",
         "result key",
         "review key evidence decision",
         "command key revision action",
@@ -53,6 +55,14 @@ def arguments():
         sub = commands.add_parser(name)
         for field in fields:
             sub.add_argument(field)
+        if name == "assign":
+            sub.add_argument("--replaces", help="明确补做的原任务键，验收通过才关联")
+        if name == "reconcile":
+            sub.add_argument(
+                "--accepted",
+                action="store_true",
+                help="仅在核实同一任务的补做与验收依据后使用",
+            )
         if name in ("command", "decide", "stop"):
             sub.add_argument(
                 "--confirmed",
@@ -87,6 +97,15 @@ def operate(a, store, api):
                 for x in rows["running"] + rows["ended"]["items"]
             ],
         }
+    if cmd == "proof":
+        state, items = api.session_state(ident(a.session), ident(a.turn))
+        check(state == "completed" and items, "replacement_not_verified")
+        return {"session": a.session, "turn": a.turn, "evidence": digest(items)}
+    if cmd == "reconcile":
+        check(a.accepted, "acceptance_required")
+        return store.reconcile(
+            api, a.session, a.turn, a.replacement, a.accepted_turn, a.evidence, body()
+        )
     if cmd == "approvals":
         return api.approvals(store.tracked())
     if cmd == "decide":
@@ -105,7 +124,7 @@ def operate(a, store, api):
             for f in flows
         ]
     if cmd == "assign":
-        return store.start(api, a.key, a.agent, body())
+        return store.start(api, a.key, a.agent, body(), replaces=a.replaces)
     if cmd == "team-run":
         return store.start(
             api, a.key, a.team, json.loads(body()), a.flow, int(a.revision)
@@ -205,6 +224,7 @@ def execute(a, store):
                 tasks=store.rows("task"),
                 notes=store.rows("note"),
                 audit=store.rows("audit")[-30:],
+                resolutions=store.rows("resolution"),
             )
         return result
     config = store.get("meta", "config")

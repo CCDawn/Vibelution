@@ -38,8 +38,10 @@ _CONFIG_PATHS_MODULE: ModuleType | None = None
 _STORAGE_CACHE_LOCK = threading.RLock()
 _CACHE_ENTRY_LIMIT = 256
 _RESOLVED_ROOT_CACHE: dict[str, Path] = {}
+# Cache only the failure message. Re-raising one stored exception appends
+# traceback frames (and all their locals) on every assistant poll.
 _IDENTITY_CACHE: dict[
-    str, tuple[tuple[str, bool, int, int], ProjectIdentity | ProjectIdentityError]
+    str, tuple[tuple[str, bool, int, int], ProjectIdentity | str]
 ] = {}
 _STORAGE_PATHS_CACHE: dict[
     tuple[object, ...], tuple[tuple[str, bool, int, int], ProjectStoragePaths]
@@ -49,7 +51,7 @@ _ACTIVE_PATHS_CACHE: dict[
     tuple[
         tuple[str, bool, int, int],
         tuple[str, bool, int, int],
-        ProjectStoragePaths | ProjectStorageMigrationStateError,
+        ProjectStoragePaths | str,
     ],
 ] = {}
 _RESOLVED_CONFIG_PATH_CACHE: dict[tuple[object, ...], Path] = {}
@@ -151,19 +153,17 @@ def load_project_identity(project_root: str | os.PathLike[str]) -> ProjectIdenti
         cached = _IDENTITY_CACHE.get(cache_key)
         if cached is not None and cached[0] == signature:
             outcome = cached[1]
-            if isinstance(outcome, ProjectIdentityError):
-                raise outcome
+            if isinstance(outcome, str):
+                raise ProjectIdentityError(outcome)
             return outcome
     try:
-        outcome: ProjectIdentity | ProjectIdentityError = _load_project_identity(
-            root, source_path
-        )
+        outcome = _load_project_identity(root, source_path)
     except ProjectIdentityError as exc:
-        outcome = exc
+        with _STORAGE_CACHE_LOCK:
+            _cache_put(_IDENTITY_CACHE, cache_key, (signature, str(exc)))
+        raise
     with _STORAGE_CACHE_LOCK:
         _cache_put(_IDENTITY_CACHE, cache_key, (signature, outcome))
-    if isinstance(outcome, ProjectIdentityError):
-        raise outcome
     return outcome
 
 
@@ -412,21 +412,21 @@ def resolve_active_project_storage_paths(
                 and cached[1] == marker_signature
             ):
                 outcome = cached[2]
-                if isinstance(outcome, ProjectStorageMigrationStateError):
-                    raise outcome
+                if isinstance(outcome, str):
+                    raise ProjectStorageMigrationStateError(outcome)
                 return outcome
         if storage_migration_complete(target):
             outcome = target
         else:
-            outcome = ProjectStorageMigrationStateError("storage_migration_marker_invalid")
+            outcome = "storage_migration_marker_invalid"
         with _STORAGE_CACHE_LOCK:
             _cache_put(
                 _ACTIVE_PATHS_CACHE,
                 cache_key,
                 (identity_signature, marker_signature, outcome),
             )
-        if isinstance(outcome, ProjectStorageMigrationStateError):
-            raise outcome
+        if isinstance(outcome, str):
+            raise ProjectStorageMigrationStateError(outcome)
         return outcome
     # marker 缺失：可能处于迁移前/迁移中，legacy 判定保持实时，不缓存。
     if not legacy_project_state_present(target):
