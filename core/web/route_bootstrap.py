@@ -112,6 +112,9 @@ _STARTUP_ROUTE_OPERATIONS = (
     (frozenset({"GET"}), "/api/sessions/{session_id}/events"),
     (frozenset({"POST"}), "/api/sessions/{session_id}/stop"),
     (frozenset({"POST"}), "/api/sessions/{session_id}/guidance"),
+    # The chat sidebar polls this badge as soon as sessions are visible.
+    # Its handler already mounts with sessions, before optional feature imports.
+    (frozenset({"GET"}), "/api/tool-approvals/pending"),
     (frozenset({"GET"}), "/api/sessions/{session_id}/tool-approvals"),
     (frozenset({"POST"}), "/api/sessions/{session_id}/tool-approvals/{request_id}/decision"),
     (frozenset({"GET"}), "/api/sessions/{session_id}/llm-options"),
