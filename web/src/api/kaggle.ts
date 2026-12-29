@@ -212,6 +212,7 @@ export type SantaResearch = {
   tokens?: number;
   elapsedSeconds?: number;
   importedReference?: boolean;
+  proxyHistory?: Array<{ name: string; steps: number; improved: number; worse: number }>;
   phase: string;
   round: number;
   roundLimit: number;

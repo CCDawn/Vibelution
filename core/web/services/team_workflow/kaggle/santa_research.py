@@ -52,6 +52,13 @@ class Round(BaseModel):
     decision: str = ""
 
 
+class Comparison(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    steps: int = Field(ge=0, le=4096000)
+    improved: int = Field(ge=0, le=1000)
+    worse: int = Field(ge=0, le=1000)
+
+
 class Status(BaseModel):
     status: Literal["idle", "running", "stopping", "completed", "stopped", "failed"] = (
         "idle"
@@ -79,6 +86,7 @@ class Status(BaseModel):
         default_factory=lambda: [Agent(role=k) for k in native_run.ROLES]
     )
     rounds: list[Round] = Field(default_factory=list)
+    proxyHistory: list[Comparison] = Field(default_factory=list, max_length=20)
 
 
 def _location(scope):
@@ -120,8 +128,38 @@ def _current(home, scope):
 
 
 def status(scope):
-    home, _ = _location(scope)
-    return _current(home, scope)
+    home, campaign = _location(scope)
+    view = _current(home, scope)
+    # Display only. The worker independently validates its input CSV.
+    view.proxyHistory = []
+    path = home / "proxy-comparison.json"
+    if view.source == "dataset" or not path.exists():
+        return view
+    try:
+        santa_data._unlinked(path)
+        if not path.is_file() or path.stat().st_size > 16384:
+            return view
+        record = study_store.read(path)
+        if (
+            record["scope"] != scope.model_dump()
+            or record["snapshotId"] != campaign.snapshotId
+            or record["owner"] != require_server_operator().operator_id
+            or record["proxy"] != santa_trials.PROXY_VERSION
+        ):
+            return view
+        rows = record["comparisons"]
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 20:
+            return view
+        history = [Comparison.model_validate(row, strict=True) for row in rows]
+        if any(row.improved + row.worse > 1000 for row in history):
+            return view
+        if view.importedReference and view.baseline not in (None, history[-1].steps):
+            return view
+        view.proxyHistory = history
+    except (OSError, TypeError, KeyError, ValueError, RecursionError):
+        # The optional offline comparison must never disable run controls.
+        pass
+    return view
 
 
 def _dataset(scope, view):

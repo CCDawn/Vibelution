@@ -9,7 +9,10 @@ import type { AgentInstance, Team } from "../../api/types";
 import { VButton, VPanel, VStateSurface, VStatusChip, type VStatusTone } from "../../components/vui";
 import { ResearchCompetitionActivity, ResearchLedgerActivity } from "./ResearchActivity";
 import { SantaComparison } from "./ResearchOverviewComparison";
-import { teamMemberDisplay } from "./TeamConversationRail";
+import { TeamResearchDashboard } from "./TeamResearchDashboard";
+import { ResearchDashboard } from "./ResearchDashboard";
+import { santaMembers } from "../kaggle/SantaResearchPanel";
+import { useSantaResults } from "../kaggle/SantaResults";
 import { teamResearchLedgerQueryKey, TEAM_RESEARCH_LEDGER_POLL_INTERVAL_MS } from "./TeamResearchLedger";
 import styles from "./TeamResearchOverview.styles";
 import { FormalResearchProgress } from "./autonomous/FormalResearchProgress";
@@ -296,7 +299,9 @@ const santaRoleNames: Record<string, [string, string]> = {
   lead: ["科研负责人", "Research lead"],
 };
 
-function SantaStatus({ teamId, project, text, format }: {
+function SantaStatus({ teamId, project, text, format, controls, lang }: {
+  controls: ReactNode;
+  lang: "zh" | "en";
   teamId: string;
   project: KaggleProject;
   text: Text;
@@ -311,7 +316,18 @@ function SantaStatus({ teamId, project, text, format }: {
     queryFn: ({ signal }) => readSantaResearch({ teamId, researchProjectId, campaignId }, signal),
   });
   const title = text("Santa 2026 实验", "Santa 2026 experiments") + (project.name !== project.slug ? " · " + project.name : "");
-  return <Source title={title} query={query} text={text}>{(state) => state.runId ? <>
+  const current = query.isSuccess ? query.data : undefined;
+  const { trend } = useSantaResults(current, text);
+  return <>
+    {current ? <ResearchDashboard label={text("团队智能体", "Team agents")} zh={lang === "zh"}
+      members={santaMembers(current, text)} trend={trend}
+      usage={{ label: text("模型调用", "Model calls"), used: current.calls, limit: current.callLimit }}
+      heading={<><h1>Santa 2026</h1><Status status={current.status} text={text}/></>}
+      meta={<><span>{text("科研总览", "Research overview")}</span><span>{text("自动刷新", "Auto-refresh")}</span>
+        <span>{text("不提交", "Submissions off")}</span></>}
+      actions={controls}/> : controls}
+    <details><summary className={styles.disclosure}>{text("查看实验明细", "Experiment details")}</summary>
+    <Source title={title} query={query} text={text}>{(state) => state.runId ? <>
     <div className={styles.row}>
       <span>{state.source === "proxy" ? text("代理数据", "Proxy data")
         : state.source === "dataset" ? text("正式题集 · 离线实验", "Competition dataset · offline experiment")
@@ -341,7 +357,9 @@ function SantaStatus({ teamId, project, text, format }: {
     </p> : null}
     {state.reason && <p className={styles.item}>{state.reason}</p>}
     <SantaComparison state={state} text={text} format={format} />
-  </> : null}</Source>;
+  </> : null}</Source>
+    </details>
+  </>;
 }
 
 function SquaresStatus({ teamId, project, text, lang }: {
@@ -360,14 +378,17 @@ function SquaresStatus({ teamId, project, text, lang }: {
   }</Source>;
 }
 
-function KaggleSources({ teamId, text, format, lang }: { teamId: string; text: Text; format: Intl.NumberFormat; lang: "zh" | "en" }) {
+function KaggleSources({ teamId, text, format, lang, controls }: { controls: ReactNode; teamId: string; text: Text; format: Intl.NumberFormat; lang: "zh" | "en" }) {
   const query = useQuery({
     ...queryOptions,
     queryKey: ["team-research-overview", teamId, "kaggle-projects"],
     queryFn: ({ signal }) => listKaggleProjects({ signal }),
   });
   const projects = query.isSuccess ? query.data.slice(0, RUN_LIMIT) : [];
+  const santa = projects.find(project => project.slug === "santa-2026");
   return <>
+    {santa ? <SantaStatus key={santa.campaignId} teamId={teamId} project={santa} text={text} format={format} lang={lang}
+      controls={controls}/> : <header className={styles.header}><h2 className={styles.title}>{text("科研总览", "Research overview")}</h2>{controls}</header>}
     {projects.filter(({ slug }) => slug === "squares-in-squares").map((project) =>
       <SquaresStatus key={project.campaignId} teamId={teamId} project={project} text={text} lang={lang} />)}
     <div className={styles.sources}>
@@ -378,8 +399,6 @@ function KaggleSources({ teamId, text, format, lang }: { teamId: string; text: T
           </li>
         )}</ul> : null
       }</Source>
-      {projects.filter(({ slug }) => slug === "santa-2026").map((project) => <SantaStatus key={project.campaignId}
-        teamId={teamId} project={project} text={text} format={format} />)}
     </div>
   </>;
 }
@@ -402,29 +421,12 @@ export function TeamResearchOverview({ team, lang, agentsById, onOpenControls }:
       names={new Map(members.map((member) => [member.agentId, member.agentName]))} /> : null}
   </Source>;
   const formalRuns = autonomous.data?.filter((run) => run.engine === "formal") ?? [];
-  const researchRoles: Readonly<Partial<Record<string, string>>> = researchCopy.zh.roles;
   return <section aria-label={text("科研总览", "Research overview")} className={styles.root}>
-    <header className={styles.header}>
-      <div className={styles.controls}>
-        <h2 className={styles.title}>{text("科研总览", "Research overview")}</h2>
-        <span className={styles.note}>{text("自动刷新", "Auto-refresh")}</span>
-      </div>
-      <VButton variant="secondary" density="compact" onPress={onOpenControls}>
-        {isKaggle ? text("Kaggle 操作", "Kaggle controls") : text("科研操作", "Research controls")}
-      </VButton>
-    </header>
-    <VPanel ariaLabel={text("团队智能体", "Team agents")} className={styles.panel}>
-      <h3 className={styles.heading}>{text("团队智能体", "Team agents")}</h3>
-      {members.length ? <ul className={styles.members}>{members.slice(0, 12).map((member) => {
-        const { name, role } = teamMemberDisplay(member, agentsById, lang);
-        const label = isKaggle && member.role.startsWith("kaggle_") ? "" :
-          lang === "zh" && Object.hasOwn(researchRoles, member.role) ? researchRoles[member.role] : role;
-        return <li key={member.memberId}><strong>{name}</strong> {label} {member.agentStatus &&
-          <Status status={member.agentStatus} text={text} />}</li>;
-      })}</ul> : <p className={styles.note}>{text("暂无成员", "No members yet")}</p>}
-      {members.length > 12 && <p className={styles.note}>{text(`显示 12 位，共 ${members.length} 位`, `Showing 12 of ${members.length}`)}</p>}
-    </VPanel>
-    {isKaggle && <KaggleSources teamId={teamId} text={text} format={format} lang={lang} />}
+    {isKaggle ? <KaggleSources teamId={teamId} text={text} format={format} lang={lang}
+      controls={<VButton variant="primary" onPress={onOpenControls}>{text("Kaggle 操作", "Kaggle controls")}</VButton>} />
+      : <TeamResearchDashboard key={teamId} team={team} lang={lang} agentsById={agentsById}
+        runs={autonomous.isSuccess ? autonomous.data : undefined} ledger={ledger.isSuccess ? ledger.data : undefined}
+        onOpenControls={onOpenControls}/>}
     {showActivity && records}
     <div className={styles.sources}>
       <div className={styles.column}>
