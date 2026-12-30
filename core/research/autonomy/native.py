@@ -126,3 +126,31 @@ def execute(binary: bytes, data: bytes, stopped, *, seconds=180):
     if not binary or len(binary) > 16 << 20 or len(data) > 64 << 20:
         raise ValueError("程序或输入大小无效")
     return _stage({"solver": binary, "input": data}, stopped, seconds, build=False)
+
+
+def revision(parent: str, answer: str) -> str:
+    """Apply nonoverlapping inclusive line edits to the exact previous body."""
+    if len(answer.encode()) > 128 * 1024:
+        raise ValueError("程序回复超过 128 KiB")
+    if not answer.startswith("@@ "):
+        return answer
+    original = parent.splitlines(keepends=True)
+    result = []
+    cursor = 0
+    for block in ("\n" + answer).split("\n@@ ")[1:]:
+        header, _, text = block.partition("\n")
+        try:
+            first, last = map(int, header.split(":"))
+        except ValueError as exc:
+            raise ValueError("补丁头要求 @@ 起行:终行") from exc
+        if not cursor < first <= last <= len(original):
+            raise ValueError("补丁越界或重叠，请按原文行号递增替换")
+        result.extend(original[cursor : first - 1])
+        if text:
+            result.append(text.rstrip("\n") + "\n")
+        cursor = last
+    result.extend(original[cursor:])
+    source = "".join(result)
+    if not source.strip() or len(source.encode()) > 128 * 1024:
+        raise ValueError("编辑后源码为空或超过 128 KiB")
+    return source
