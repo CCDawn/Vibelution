@@ -20,7 +20,7 @@ CODE = (
     + cpp.HEADER
     + """
 Op 是 (运算符,左寄存器,右寄存器,写入寄存器)。48 个寄存器从0编号，初始按 start 顺序写入。+ - * / 为正整数运算，除尽，结果不能超过 limit。乘法用 __int128。各 targets 在任意时刻出现过即可，不必最终保留。返回完整指令序列，返回空表示保留 base。
-examples 里 base 是早期程序，peer 是公开对照，current 是实际计分起点。对照两份指令，说明具体删改和能否推广，禁止把公开收益当作自研。p.base 已为本轮当前最佳，A/B 共享相同起点和公开对照。p.cases 是进程实际题数，p.pilot 指小样本编译预检。每路正式总限180秒、单核、512MiB，预检30秒，按实际题数分配并留余量。无共享要求。若 p.tie 非空要尝试利用前轮的等长程序。允许内部暂时变长。找不到更短解时主动返回合法且结构不同的等长方案供下一轮接力，不要只换寄存器编号。不得硬编码题目。
+examples 里 base 是早期程序，peer 是公开对照，current 是实际计分起点。对照两份指令，说明具体删改和能否推广，禁止把公开收益当作自研。p.base 已为本轮当前最佳，A/B 共享相同起点、公开对照和同题等长候选。p.cases 是进程实际题数，p.pilot 指小样本编译预检。每路正式总限180秒、单核、512MiB，预检30秒，按实际题数分配并留余量。无共享要求。若 p.tie 非空要尝试利用前轮的等长程序。允许内部暂时变长。找不到更短解时主动返回合法且结构不同的等长方案供下一轮接力，不要只换寄存器编号。不得硬编码题目。
 若有 priorSource，它是带行号的已验源码正文。可优先增量修改，source 以 @@ 起行:终行 独占第一行，随后写替换用的 C++ 原文，不带行号。可按旧行号递增放多个块，区间含两端，空块表示删除。也可直接给完整函数和辅助函数。修复时以同一 priorSource 为准，debug 中有失败回复与错误。若继承代码中写死1000题，请依据 p.cases 修改。priorResults 是实测。A/B 只改变一个因素。
 source 以外均为单行中文短字段，basis 填真实来源编号，adaptation 说明采纳或拒绝理由。mechanism 是名称，note 解释真题发现和算法，method、engineer 分别指导 DS 设置 A/B 的 radices（1至6个2到32互异整数）、reuse、desc（order 为 asc/desc），说明实际用途，falsifier 是推翻条件。"""
 )
@@ -172,12 +172,7 @@ def _survey(run, context, rows, ask, store, current, ties):
                 "base": json.loads(cell),
                 "peer": json.loads(peer),
                 "current": incumbent,
-                "ties": {
-                    k: json.loads(t[idx])
-                    for k, t in ties.items()
-                    if len(json.loads(t[idx])) == len(incumbent)
-                    and json.loads(t[idx]) != incumbent
-                },
+                "tie": json.loads(_relay(idx, current[idx], ties, run.view.round)),
             }
         )
     return {
@@ -225,6 +220,19 @@ def _ties(run):
     return result
 
 
+def _relay(idx, cell, ties, round_no):
+    """Share one valid alternative across arms. Rotate priority by puzzle and round."""
+    if ties:
+        incumbent = json.loads(cell)
+        for arm in "AB" if (idx + round_no) % 2 == 0 else "BA":
+            if arm in ties:
+                alternative = ties[arm][idx]
+                other = json.loads(alternative)
+                if len(other) == len(incumbent) and other != incumbent:
+                    return alternative
+    return "[]"
+
+
 def design(run, context, rows, current, ask, store):
     cells = cpp.programs(current)
     ties = _ties(run)
@@ -269,7 +277,7 @@ def design(run, context, rows, current, ask, store):
                         rows[i][0],
                         cells[i],
                         rows[i][2],
-                        json.dumps(x["ties"].get(arm, [])),
+                        json.dumps(x["tie"]),
                     )
                     for i, x in sample.items()
                 }
@@ -313,16 +321,12 @@ def evaluate(run, puzzles, current, binary, peer, plans, verdict, store):
     selected = sorted(rows, key=lambda i: -len(json.loads(rows[i][1])))[:focus]
     ties = _ties(run)
 
+    active = {}
+    for i in selected:
+        p, b, q, _ = rows[i]
+        active[i] = p, b, q, _relay(i, b, ties, n)
+
     def trial(k):
-        active = {}
-        for i in selected:
-            p, b, q, _ = rows[i]
-            t = ties.get(k, {}).get(i, "[]")
-            if t != "[]":
-                prior, start = json.loads(t), json.loads(b)
-                if prior == start or len(prior) != len(start):
-                    t = "[]"
-            active[i] = p, b, q, t
         best, neutral, report, receipt, clock = cpp.evaluate(
             binary, active, k, plans[k], run.stopped
         )

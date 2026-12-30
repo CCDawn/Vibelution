@@ -140,7 +140,7 @@ def test_real_sample_debug_ties_and_single_target_savings(tmp_path, monkeypatch)
             )
             assert ctx["focusRows"] == 32
             if view.round == 2:
-                assert set(second["ties"]) == {"A", "B"}
+                assert second["tie"] and second["tie"] != second["current"]
             if view.round == 1 and "debug" not in ctx:
                 code = "invalid C++"
             else:
@@ -231,3 +231,14 @@ def test_pinned_seed_and_rejected_digest(tmp_path):
     path.write_bytes(b"changed")
     with pytest.raises(ValueError, match="摘要"):
         santa_cpp_lab._parent(run)
+
+
+def test_paired_relay_rotates_and_filters_stale_cells():
+    from core.web.services.team_workflow.kaggle import santa_cpp_lab as lab
+
+    ties = {"A": {1: "[2]"}, "B": {1: "[3]"}}
+    assert lab._relay(1, "[1]", ties, 1) == "[2]"
+    assert lab._relay(1, "[1]", ties, 2) == "[3]"
+    assert lab._relay(1, "[3]", ties, 2) == "[2]"
+    assert lab._relay(1, "[3,4]", ties, 2) == "[]"
+    assert lab._relay(1, "[1]", {"A": ties["A"]}, 2) == "[2]"
