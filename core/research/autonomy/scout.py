@@ -104,6 +104,8 @@ def collect(topic, *, reference=None, implementation=None, check):
     }
     if reference is None:
         requests.pop("reference")
+        if implementation is None:
+            requests["arxiv"] = (search.search_papers, (topic,))
     if implementation is None:
         requests.pop("implementation")
     cards, errors, seen = [], {}, set()

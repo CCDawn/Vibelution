@@ -57,3 +57,23 @@ def test_search_inverts_openalex_abstract(monkeypatch):
         scout.providers, "_fetch_json", lambda *args, **kwargs: {"results": [row]}
     )
     assert scout.open_papers("graph")[0].snippet == "check again check"
+
+
+def test_open_query_keeps_arxiv_when_primary_services_throttle(monkeypatch):
+    def throttle(*args, **kwargs):
+        raise OSError("rate limit")
+
+    def feed(url, **kwargs):
+        assert "export.arxiv.org/api/query" in url
+        assert "all%3Acompiler+optimization" in url
+        return """<feed xmlns="http://www.w3.org/2005/Atom">
+        <entry><id>http://arxiv.org/abs/2401.12345</id><title>Study</title>
+        <summary>Study on compiler optimization</summary></entry></feed>"""
+
+    monkeypatch.setattr(scout.providers, "_fetch_json", throttle)
+    monkeypatch.setattr(scout.providers, "_fetch_text", feed)
+    ev = scout.collect("compiler optimization", check=lambda: None)
+    assert set(ev["unavailable"]) == {"papers", "repositories"}
+    (card,) = ev["sources"]
+    assert card["kind"] == "paper"
+    assert card["url"] == "https://arxiv.org/abs/2401.12345"
