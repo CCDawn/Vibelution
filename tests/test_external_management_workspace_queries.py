@@ -507,3 +507,13 @@ def test_query_outputs_round_trip_through_shared_closed_contracts(env):
     RoomListResponse.model_validate(queries.read_rooms(env.root, env.directory, empty_page))
     last_members = TeamReadQuery.model_validate({"team_id": "team-a", "member_offset": 120})
     TeamReadResponse.model_validate(queries.read_team(env.root, env.directory, last_members.team_id, last_members))
+
+
+def test_installed_kaggle_roster_does_not_break_the_directory(env):
+    installed = {**env.team, "teamId": "kaggle-research", "teamKind": "custom", "teamSource": "kaggle_research"}
+    env.write(teams=[env.team, installed])
+    result = queries.read_teams(env.root, env.directory, query())
+    assert {team["id"] for team in result["teams"]} == {"team-a", "kaggle-research"}
+    env.write(teams=[{**installed, "teamId": "other"}])
+    with pytest.raises(ManagementError):
+        queries.read_teams(env.root, env.directory, query())

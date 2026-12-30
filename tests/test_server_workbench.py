@@ -58,3 +58,19 @@ def test_other_listener_and_unrelated_checkout(service):
     conn.laddr = ("127.0.0.1", 8099)
     assert sw.server_workbench(root) is None
     assert sw.server_workbench(root.parent) is None
+
+
+def test_readback_uses_verified_instance_only(tmp_path, monkeypatch):
+    import vibelution_storage
+    from core.web.services.external_management.storage import management_home
+    root = tmp_path / "repo"
+    target = tmp_path / "projects/runtime"
+    active = SimpleNamespace(project_root=root, data=tmp_path / "state/data", runtime=target)
+    monkeypatch.setattr(sw, "server_workbench", lambda _: SimpleNamespace(home=tmp_path))
+    monkeypatch.setattr(vibelution_storage, "resolve_project_storage_paths",
+                        lambda root, projects_home=None: SimpleNamespace(
+                            runtime=target if projects_home else tmp_path / "other"))
+    assert management_home(root, active_paths=active) == target / "external_management"
+    active.runtime = tmp_path / "wrong"
+    with pytest.raises(ValueError):
+        management_home(root, active_paths=active)

@@ -152,9 +152,12 @@ def _read_flow_observation(project_root, request_id, association, *, verify, met
     from core.web.services.external_management.flow_result import _read
     from core.web.services.external_management.state_snapshot import ExistingStateSnapshot
 
+    from core.infrastructure.server_workbench import server_workbench
     proof = FlowObservation.model_validate(association["flowObservation"])
     root = Path(project_root).resolve()
-    state = ExistingStateSnapshot(root, SimpleNamespace(CONFIG_PATH=CONFIG_PATH), pin_workspace=True)
+    server = server_workbench(root)
+    source = SimpleNamespace(CONFIG_PATH=server.config if server else CONFIG_PATH)
+    state = ExistingStateSnapshot(root, source, pin_workspace=True)
     run_path = state.path("teams", proof.teamId, "generic-workflows", "runs", proof.runId + ".json")
     from .migration_io import check_path
     check_path(run_path)

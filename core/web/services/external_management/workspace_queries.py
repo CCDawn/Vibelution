@@ -83,7 +83,10 @@ def _team_classification(record):
     if not isinstance(source, str):
         raise ValueError("Unknown Team source")
     source_kind = TEAM_SOURCE_TO_KIND.get(source)
-    if _OWNED_SOURCE.fullmatch(source):
+    if source == "kaggle_research" and record.get("teamId") == "kaggle-research" and kind == "custom":
+        # Editable installed roster, not a system-owned research team.
+        source_kind = "custom"
+    elif _OWNED_SOURCE.fullmatch(source):
         source_kind = "template_demo"
     elif _OPERATOR_SOURCE.fullmatch(source):
         source_kind = "custom"
