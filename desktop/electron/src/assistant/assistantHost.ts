@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { loadWorkbenchJobNative, type WorkbenchJobHandle, type WorkbenchJobNative } from "../process/workbenchJob.js";
+import { linuxAssistantJob } from "./linuxAssistantJob.js";
 import { resolveNoConsolePython } from "../process/workbenchBackend.js";
 import { MAX_ASSISTANT_PROJECTS, type AssistantProjectRegistrySnapshot } from "./projectRegistry.js";
 import { parseAffairsSyncResult, parseEpisodicSyncResult, runMainControlPump, unknownAffairsSyncResult, unknownEpisodicSyncResult, type InitialMigrationMainControlRequest, type MainControlRequest } from "./mainControlTransport.js";
@@ -1717,10 +1718,13 @@ export class AssistantHost {
     this.view = { state: "starting", errorCode: null };
     let generation: Generation | undefined;
     try {
+      const linux = process.platform === "linux" && this.options.native === linuxAssistantJob;
       if (!this.options.native && process.platform !== "win32") throw new HostError("ASSISTANT_PLATFORM_UNSUPPORTED");
       const native = this.options.native ?? loadWorkbenchJobNative();
-      const python = resolveNoConsolePython(this.options.pythonPath);
-      if (!python.toLowerCase().endsWith("pythonw.exe") || !existsSync(python)) throw new HostError("ASSISTANT_PYTHONW_REQUIRED");
+      const python = linux ? this.options.pythonPath : resolveNoConsolePython(this.options.pythonPath);
+      if (linux) {
+        if (!isAbsolute(python) || !existsSync(python)) throw new HostError("ASSISTANT_RESOURCE_UNAVAILABLE");
+      } else if (!python.toLowerCase().endsWith("pythonw.exe") || !existsSync(python)) throw new HostError("ASSISTANT_PYTHONW_REQUIRED");
       const id = randomUUID();
       const token = randomBytes(32).toString("hex");
       const directory = join(resolve(this.options.runtimeRoot), id);
