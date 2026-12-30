@@ -99,7 +99,8 @@ def test_scout_refresh_and_critic_without_fifth_agent(tmp_path, monkeypatch):
         santa_scout.scout, "collect", lambda *args, **kw: {"sources": cards}
     )
 
-    def lead(args, prompt, schema, stopped):
+    def lead(args, prompt, schema, stopped, *, timeout=300):
+        assert timeout == (600 if "source" in schema["properties"] else 300)
         c = json.loads(prompt.splitlines()[-1])
         if "source" in schema["properties"]:
             i = view.round - 1

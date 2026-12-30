@@ -145,7 +145,7 @@ def decode(raw):
     }
 
 
-def _call(args, text, schema, stopped):
+def _call(args, text, schema, stopped, *, timeout=300):
     with tempfile.TemporaryDirectory(prefix="research-design-") as directory:
         (Path(directory) / "answer.json").write_text(
             json.dumps(schema), encoding="utf-8"
@@ -164,7 +164,7 @@ def _call(args, text, schema, stopped):
             },
             **no_window_subprocess_kwargs(),
         ) as process:
-            deadline = time.monotonic() + 300
+            deadline = time.monotonic() + timeout
             payload = text.encode()
             try:
                 while True:
@@ -300,7 +300,12 @@ def ask(settings, context, stopped, call_no):
         receipt.update(promptHash=sha256_hex(prompt), commandHash=sha256_hex(args))
         if stopped():
             raise InterruptedError
-        raw, usage = _call(args, prompt, schema, stopped)
+        # Code and its self-test share a single response. The worker's stop
+        # callback still enforces the original whole-run deadline.
+        if settings.get("scouting") and not deciding:
+            raw, usage = _call(args, prompt, schema, stopped, timeout=600)
+        else:
+            raw, usage = _call(args, prompt, schema, stopped)
         receipt.update(usage)
         if deciding:
             answer = santa_protocol.parse("lead", raw)
@@ -342,6 +347,9 @@ def ask(settings, context, stopped, call_no):
         return answer, receipt, ""
     except InterruptedError:
         raise
+    except TimeoutError:
+        receipt.update(status="failed", failure="director_timeout")
+        return None, receipt, "director_timeout"
     except (
         KeyError,
         TypeError,

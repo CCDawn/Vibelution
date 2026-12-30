@@ -260,3 +260,36 @@ def test_no_experimental_features_or_pre_turn_errors_in_director_stream():
     )
     with pytest.raises(ValueError):
         director.decode(encode())
+
+
+def test_timeout_is_distinct_from_unavailable_and_stopping(tmp_path, monkeypatch):
+    _, policy = registered(tmp_path)
+
+    def expired(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(director, "_call", expired)
+    facts = {"facts": {}, "profile": {}}
+    reply, receipt, reason = director.ask(policy, facts, lambda: False, 1)
+    assert reply is None and reason == receipt["failure"] == "director_timeout"
+    assert not receipt["usageKnown"]
+    with pytest.raises(InterruptedError):
+        director.ask(policy, facts, lambda: True, 2)
+
+
+def test_extended_code_budget_still_kills_expired_child(monkeypatch):
+    from unittest.mock import MagicMock
+
+    child = MagicMock(pid=54)
+    child.__enter__.return_value = child
+    child.poll.return_value = None
+    child.communicate.side_effect = director.subprocess.TimeoutExpired("test", 0.5)
+    monkeypatch.setattr(director.subprocess, "Popen", lambda *args, **kwargs: child)
+    times = iter([10, 311, 610])
+    monkeypatch.setattr(director, "time", MagicMock(monotonic=lambda: next(times)))
+    killed = []
+    monkeypatch.setattr(director.os, "killpg", lambda pid, sig: killed.append(pid))
+    with pytest.raises(TimeoutError):
+        director._call([], "test", {}, lambda: False, timeout=600)
+    child.communicate.assert_called_once_with(b"test", timeout=0.5)
+    assert killed == [54]
