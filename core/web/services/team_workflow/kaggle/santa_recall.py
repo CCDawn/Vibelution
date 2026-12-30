@@ -101,6 +101,8 @@ def _prior(run, folder, puzzles, prior_lessons=None):
         for key in ("scope", "owner", "snapshotId", "sourceId", "evaluator")
     ):
         return None
+    if (old.get("director") or {}).get("blind"):
+        return None
     view = old["view"]
     if (
         view["status"] not in ("completed", "failed")

@@ -242,3 +242,135 @@ def test_paired_relay_rotates_and_filters_stale_cells():
     assert lab._relay(1, "[3]", ties, 2) == "[2]"
     assert lab._relay(1, "[3,4]", ties, 2) == "[]"
     assert lab._relay(1, "[1]", {"A": ties["A"]}, 2) == "[2]"
+
+
+def test_blind_scope_rejects_conflicting_inputs():
+    scope = {"ids": [1, 2], "sha256": "a" * 64}
+    for bad in [
+        {"peer": {}},
+        {"seedSha256": "a" * 64},
+        {"focusRows": 2},
+        *[
+            {"blind": {**scope, "ids": ids}}
+            for ids in ([1], [1, 1], [1, True], [1, 1001])
+        ],
+    ]:
+        with pytest.raises(ValueError, match="盲测"):
+            santa_director.blind_ids({"cpp": True, "blind": scope, **bad})
+
+
+@ISOLATED
+def test_blind_pair_isolated_and_shortens_only_from_tie(tmp_path, monkeypatch):
+    from core.web.services.team_workflow.kaggle import santa_recall
+
+    puzzles, base = synthetic()
+    cells = santa_cpp.programs(base)
+    cells[1] = '[["+",0,1,2],["*",0,1,3],["+",0,1,2]]'
+    base = santa_cpp.csv_bytes(cells)
+    view = santa_research.Status(source="dataset", roundLimit=2)
+    view.agents = [x for x in view.agents if x.role != "reviewer"]
+    settings = {
+        "model": "gpt-6.3-astra",
+        "effort": "xhigh",
+        "brief": "test",
+        "goalBelow": 1,
+        "netSearch": True,
+        "authoring": True,
+        "scouting": True,
+        "cpp": True,
+        "blind": {"ids": [1, 3], "sha256": santa_cpp.digest(base)},
+    }
+    run = SimpleNamespace(
+        home=tmp_path,
+        folder=tmp_path,
+        view=view,
+        record={"director": settings, "calls": [], "history": []},
+        scope=SimpleNamespace(teamId="test"),
+        bindings={},
+        check=lambda: None,
+        save=lambda: None,
+        stopped=lambda: False,
+    )
+
+    def fail(*args, **kwargs):
+        pytest.fail("blind isolation")
+
+    monkeypatch.setattr(scout, "collect", fail)
+    monkeypatch.setattr(santa_recall, "recall", fail)
+    monkeypatch.setattr(santa_recall, "value_bank", fail)
+
+    def lead(args, prompt, schema, stopped, *, timeout=300):
+        ctx = json.loads(prompt.splitlines()[-1])
+        if ctx.get("nativeTask") == "survey":
+            assert ctx["cases"].keys() == {"1", "3"} and len(ctx["cases"]["1"]) == 3
+            reply = {
+                "query": "register allocation",
+                "sample": "1",
+                "contrast": "3",
+                "note": "测试",
+            }
+        elif ctx.get("nativeTask") == "code":
+            assert all("peer" not in x and "base" not in x for x in ctx["examples"])
+            assert ("priorSource" in ctx) == (view.round == 2)
+            source = (
+                """Program solve(const Puzzle& p){
+                if(!p.peer.empty() || !p.tie.empty() || p.cases!=2)abort();
+                auto t=p.base;swap(t[0],t[1]);return t;
+            }"""
+                if view.round == 1
+                else """Program solve(const Puzzle& p){
+                if(p.arm!='A'|| !p.reuse || !p.tie.empty() || p.cases!=2)abort();
+                auto r=slp::decode(p,p.base);
+                auto bad=r;bad[5]={'+',5,3};
+                if(!slp::emit(p,bad).empty() || slp::calc('/',3,2,8))abort();
+                return p.base[0].op=='*'? slp::emit(p,r): Program{};
+            }"""
+            )
+            reply = {
+                "source": source,
+                "note": "测试",
+                "mechanism": "重建",
+                "method": "相同",
+                "engineer": "相同",
+                "basis": "P",
+                "adaptation": "测试",
+                "falsifier": "无改善",
+            }
+        else:
+            reply = {
+                "choice": "continue" if view.round == 1 else "stop",
+                "note": "核对",
+                "falsifier": "净省步",
+                "evidence": ctx["facts"],
+            }
+        return json.dumps(reply), {"usageKnown": True}
+
+    def member(role, context, **kw):
+        task = context["researchTask"]
+        if task == "literature":
+            assert [s["id"] for s in context["sources"]] == ["P"]
+            data = {"method": "P", "limit": "仅统计"}
+        elif task == "pair":
+            data = {
+                k: {"radices": [2], "order": "asc", "reuse": k == "A"} for k in "AB"
+            }
+        else:
+            if view.round == 2:
+                assert context["plans"]["A"] == context["plans"]["B"]
+            data = {"verdict": "both", "challenge": "A"}
+        return (
+            santa_protocol.parse(role, json.dumps({**data, "note": "测试"}), task=task),
+            {},
+            "",
+        )
+
+    monkeypatch.setattr(santa_director, "_call", lead)
+    monkeypatch.setattr(santa_native, "ask", member)
+    with pytest.raises(ValueError, match="摘要"):
+        santa_driver.execute(run, puzzles, synthetic()[1])
+    santa_driver.execute(run, puzzles, base)
+    assert view.baseline == 2001 and view.best == 2000 and not view.submissionEligible
+    a, b = (run.record["history"][1]["native"][k] for k in "AB")
+    assert a["saved"] == a["receivedTies"] == 0 and b["receivedTies"] == 2
+    assert b["improved"] == [1] and b["saved"] == 1
+    assert santa_cpp.programs((tmp_path / "best-2.csv").read_bytes())[2] == cells[2]

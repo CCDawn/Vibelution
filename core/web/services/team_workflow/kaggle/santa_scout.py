@@ -121,10 +121,13 @@ def experiment(run, common, design, ask):
         "researchTask": "pair",
         "direction": {"A": design["method"], "B": design["engineer"]},
     }
+    paired = common["profile"].get("pairedStart")
     pair = ask(run, {"engineer": engineer})["engineer"]
     plans = {
         k: dict(strategy="authored", **pair[k], note=pair["note"]) for k in ("A", "B")
     }
+    if paired:
+        plans["B"] = plans["A"].copy()
     run.view.phase = "review"
     review = ask(
         run, {"critic": {**common, "researchTask": "challenge", "plans": plans}}
