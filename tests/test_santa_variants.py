@@ -54,6 +54,7 @@ SOURCE = f"""def solve(layout, seed):
 """
 
 
+@pytest.mark.serial
 @ISOLATED
 def test_child_promoted_only_by_full_replay():
     puzzles, current = synthetic(matching=True)
@@ -87,6 +88,7 @@ def test_child_promoted_only_by_full_replay():
     ) == ({}, {}, {})
 
 
+@pytest.mark.serial
 @ISOLATED
 def test_counter_claim_alone_cannot_qualify():
     puzzles, current = synthetic()

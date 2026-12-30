@@ -53,6 +53,7 @@ def test_binding_does_not_require_reviewer(monkeypatch):
     }
 
 
+@pytest.mark.serial
 @ISOLATED
 @pytest.mark.parametrize("variants", [False, True])
 def test_scout_refresh_and_critic_without_fifth_agent(tmp_path, monkeypatch, variants):
