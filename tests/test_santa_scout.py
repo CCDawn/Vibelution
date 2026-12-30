@@ -54,7 +54,8 @@ def test_binding_does_not_require_reviewer(monkeypatch):
 
 
 @ISOLATED
-def test_scout_refresh_and_critic_without_fifth_agent(tmp_path, monkeypatch):
+@pytest.mark.parametrize("variants", [False, True])
+def test_scout_refresh_and_critic_without_fifth_agent(tmp_path, monkeypatch, variants):
     puzzles, programs = synthetic()
     settings = {
         "model": "gpt-6.3-astra",
@@ -65,6 +66,8 @@ def test_scout_refresh_and_critic_without_fifth_agent(tmp_path, monkeypatch):
         "scouting": True,
         "brief": "test",
     }
+    if variants:
+        settings["variants"] = True
     view = santa_research.Status(source="dataset")
     view.agents = [a for a in view.agents if a.role != "reviewer"]
     run = SimpleNamespace(
@@ -111,6 +114,14 @@ def test_scout_refresh_and_critic_without_fifth_agent(tmp_path, monkeypatch):
                 CODE.replace("return", "if seed>0: return") + "\n return []",
                 CODE.replace("return", "v=seed\n return"),
             ]
+            if variants:
+                assert c["profile"]["variantScreen"]["rows"] == 1000
+                if i:
+                    assert "fullStages" in c["lessons"][-1]["outcome"]
+                programs[i] = programs[i].replace(
+                    "seed):",
+                    "seed):\n layout['counts'][0]+=1\n layout['counts'][1]+=1\n flag=layout['order']",
+                )
             result = answer(programs[i])
             result.update(
                 mechanism=["共享分支", "分配改写", "联立消除"][i],
@@ -159,6 +170,9 @@ def test_scout_refresh_and_critic_without_fifth_agent(tmp_path, monkeypatch):
     santa_driver.execute(run, puzzles, programs)
     assert view.calls == 16 and view.best == 2000
     assert len(run.record["executions"]) == 5
+    if variants:
+        assert all(len(item["jobs"]) == 2 for item in run.record["executions"])
+        assert all("抽样未晋级" in "".join(r.plans) for r in view.rounds)
     assert [r["round"] for r in run.record["reviews"]] == [1, 3]
     assert len({r["topic"] for r in run.record["reviews"]}) == 2
     assert not view.submissionEligible
@@ -178,4 +192,6 @@ def test_critic_cannot_issue_another_verdict_in_prose(verdict, note):
     with pytest.raises(ValueError, match="理由"):
         santa_protocol.parse("critic", json.dumps(result), task="challenge")
     result["note"] = "共享假设与前次相近，若 B 缩短一题即推翻。"
-    assert santa_protocol.parse("critic", json.dumps(result), task="challenge") == result
+    assert (
+        santa_protocol.parse("critic", json.dumps(result), task="challenge") == result
+    )

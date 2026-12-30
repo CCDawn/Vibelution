@@ -37,13 +37,15 @@ def policy(home, identity):
     keys = {"scope", "snapshotId", "owner", "sourceId"}
     if (
         not isinstance(data, dict)
-        or data.keys() - {"netSearch", "authoring", "scouting"}
+        or data.keys() - {"netSearch", "authoring", "scouting", "variants"}
         != keys | {"model", "effort", "goalBelow", "brief"}
         or type(data.get("netSearch", False)) is not bool
         or type(data.get("authoring", False)) is not bool
         or (data.get("authoring") and not data.get("netSearch"))
         or type(data.get("scouting", False)) is not bool
         or (data.get("scouting") and not data.get("authoring"))
+        or type(data.get("variants", False)) is not bool
+        or (data.get("variants") and not data.get("scouting"))
         or any(data[k] != identity[k] for k in keys)
         or not isinstance(data["model"], str)
         or not re.fullmatch(r"gpt-[0-9]+(?:\.[0-9]+)?-astra", data["model"])
