@@ -368,12 +368,6 @@ def command(scope, action, snapshot_id, run_id, *, role_models=None):
         if current.status in _ACTIVE or action not in ("start_dataset", "start_proxy"):
             raise campaigns.CampaignConflict("研究任务已在运行或操作无效")
         ds = _dataset(scope, view) if action == "start_dataset" else None
-        bindings = santa_native.bindings(scope.teamId)
-        if role_models is not None:
-            try:
-                bindings = santa_native.configure(bindings, role_models)
-            except ValueError as exc:
-                raise campaigns.CampaignConflict(str(exc)) from exc
         director = None
         if ds:
             from . import santa_director
@@ -396,9 +390,22 @@ def command(scope, action, snapshot_id, run_id, *, role_models=None):
                 raise campaigns.CampaignConflict(
                     "该题集已绑定专用科研负责人，不可同时覆盖五个角色"
                 )
+        scouting = bool(director and director.get("scouting"))
+        bindings = (
+            santa_native.bindings(scope.teamId, scouting=True)
+            if scouting
+            else santa_native.bindings(scope.teamId)
+        )
+        if role_models is not None:
+            try:
+                bindings = santa_native.configure(bindings, role_models)
+            except ValueError as exc:
+                raise campaigns.CampaignConflict(str(exc)) from exc
         run = Run(home, scope, view.snapshotId, ds, bindings)
         if director:
             run.record["director"] = director
+            if scouting:
+                run.view.agents = [a for a in run.view.agents if a.role in bindings]
             for agent in run.view.agents:
                 agent.modelId = (
                     santa_director.label(director)

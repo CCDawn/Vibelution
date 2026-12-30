@@ -19,13 +19,14 @@ _NATIVE_ERRORS = (ValueError, RuntimeError, OSError, SQLiteError)
 _BINDING_FIELDS = ("providerId", "modelId", "modelName", "agentId", "configHash")
 
 
-def bindings(team_id: str) -> dict:
-    """Pin five independent text-only role configurations before the run."""
+def bindings(team_id: str, *, scouting=False) -> dict:
+    """Pin only participating, independent role configurations."""
     roster = {
         role: native_run.bind(
             team_id, native_run.role_agent(team_id, role), role, mode="santa"
         )
         for role in native_run.ROLES
+        if not scouting or role != "reviewer"
     }
     if len({row["agentId"] for row in roster.values()}) != len(roster):
         raise native_run.NativeDecisionError("santa_role_agents_not_unique")
@@ -157,6 +158,8 @@ def ask(
     if choice := selection(binding, context):
         attempt["memberBinding"] = {field: binding[field] for field in _BINDING_FIELDS}
         attempt.update(**choice, **choice["modelSelection"])
+    if context.get("researchTask"):
+        attempt["researchTask"] = context["researchTask"]
     attempt["recheck"] = role == "reviewer" and "disputed" in context
     evidence = {
         "id": key,
@@ -188,7 +191,23 @@ def ask(
                 if not turn:
                     return _finish(attempt, "native_dispatch_unconfirmed")
         attempt.update(turnId=turn, originTurnId=turn)
-        return _poll(attempt, stopped, deadline)
+        answer, receipt, reason = _poll(attempt, stopped, deadline)
+        if not reason and context.get("researchTask") in ("digest", "inquiry"):
+            from core.research.autonomy import scout
+
+            try:
+                if attempt["researchTask"] == "inquiry":
+                    if answer["topic"] not in context["topics"]:
+                        raise ValueError("未授权主题")
+                else:
+                    scout.cited(answer, context["sources"])
+            except ValueError:
+                return (
+                    None,
+                    {**receipt, "status": "failed", "failure": "native_invalid_decision"},
+                    "native_invalid_decision",
+                )
+        return answer, receipt, reason
     except native_run.NativeDecisionError as exc:
         return _finish(attempt, str(exc))
     except _NATIVE_ERRORS:

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchJson } from "../../api/client";
 import { type Competition, type SantaData, type SantaResearch } from "../../api/kaggle";
+import { santaMembers } from "./SantaResearchPanel";
 import { SantaDataPanel } from "./SantaDataPanel";
 
 vi.mock("../../api/client", () => ({ fetchJson: vi.fn() }));
@@ -217,4 +218,12 @@ describe("Santa I5 team experiment", () => {
     expect(button("检查服务器文件").disabled).toBe(false);
     expect(posts()).toEqual([]);
   });
+});
+
+it("uses the four active research roles without inventing an idle reviewer", () => {
+  const agents = ["lead", "method", "engineer", "critic"].map(role => ({ role, status: "waiting", note: "" }));
+  const people = santaMembers({ ...idle, agents }, cn => cn);
+  expect(people.map(m => m.name)).toEqual(["调研员", "实验工程师", "质疑者", "科研负责人"]);
+  expect(people[0].note).toContain("论文");
+  expect(santaMembers(idle, cn => cn)).toHaveLength(5);
 });

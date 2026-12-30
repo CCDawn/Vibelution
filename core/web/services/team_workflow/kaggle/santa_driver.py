@@ -19,7 +19,14 @@ from core.research.kaggle import (
 )
 from core.research.kaggle.channels import digest
 
-from . import santa_director, santa_lab, santa_native, santa_recall, santa_validation
+from . import (
+    santa_director,
+    santa_lab,
+    santa_native,
+    santa_recall,
+    santa_scout,
+    santa_validation,
+)
 from .santa_research import Round
 
 _AUTHORS = {"A": "method", "B": "engineer"}
@@ -69,6 +76,8 @@ def _ask(run, contexts):
                 "status": "reserved",
                 "reservedAt": time.time(),
             }
+            if context.get("researchTask"):
+                task["researchTask"] = context["researchTask"]
             if choice:
                 task.update(choice)
             if attempt:
@@ -528,7 +537,13 @@ def execute(run, puzzles, initial):
         if net and view.best < director["goalBelow"]:
             view.reason = "已达到负责人设定的目标"
             break
-        if view.callLimit - view.calls < (6 if director else 5):
+        scouting = bool(authoring and director.get("scouting"))
+        minimum = (
+            (4 + 2 * santa_scout.needed(run.record))
+            if scouting
+            else (6 if director else 5)
+        )
+        if view.callLimit - view.calls < minimum:
             view.reason = "剩余额度不足以完成下一轮"
             break
         view.round = n
@@ -555,6 +570,9 @@ def execute(run, puzzles, initial):
                 "remainingCalls": view.callLimit - view.calls,
                 "previousDecision": view.rounds[-1].decision if view.rounds else "",
             }
+            if scouting:
+                santa_scout.prepare(run, context, _ask, _store)
+                context["remainingCalls"] = view.callLimit - view.calls
             design, source = santa_lab.design(
                 run, context, puzzles, current, _ask, _store
             )
@@ -574,6 +592,9 @@ def execute(run, puzzles, initial):
                     "syntheticOnly": design["test"],
                 },
             )
+            if scouting:
+                common["profile"]["researchDesign"]["adaptation"] = design["adaptation"]
+                design["researchRound"] = run.record["reviews"][-1]["round"]
             common["history"] = [
                 {
                     **row,
@@ -633,14 +654,19 @@ def execute(run, puzzles, initial):
             else santa_trials.synthesizing(common["history"])
         ):
             common["profile"]["synthesis"] = True
-        plans = _propose(run, common, design)
-        view.phase = "review"
-        review = _ask(
-            run, {role: {**common, "plans": plans} for role in ("critic", "reviewer")}
-        )
+        if scouting:
+            plans, review, verdict = santa_scout.experiment(run, common, design, _ask)
+        else:
+            plans = _propose(run, common, design)
+            view.phase = "review"
+            review = _ask(
+                run,
+                {role: {**common, "plans": plans} for role in ("critic", "reviewer")},
+            )
+            verdict = review["reviewer"]["verdict"]
         run.check()
         current, stats, facts = _evaluate(
-            run, puzzles, current, plans, review["reviewer"]["verdict"], source, memo
+            run, puzzles, current, plans, verdict, source, memo
         )
         view.phase = "decide"
         if design:
@@ -655,6 +681,12 @@ def execute(run, puzzles, initial):
                     f"Astra 自编 · {design['mechanism']} · {design['sha256'][:10]} · 修复 {design['repairs']} 次 · "
                     f"合成自测 {design['test'][0]} → {design['test'][1]} · 对照 {(design.get('comparison') or {}).get('mechanism', '首次')} · {design['difference']}",
                 )
+        if scouting:
+            view.rounds[-1].plans[:0] = [
+                santa_scout.label(run.record["reviews"][-1]),
+                "Astra 综合 · " + design["basis"] + " · " + design["adaptation"],
+                "独立质疑 · " + review["critic"]["note"],
+            ]
         decision = {
             **common,
             "plans": run.record["history"][-1]["plans"],
@@ -664,11 +696,16 @@ def execute(run, puzzles, initial):
         exhausted = bool(bank) and not santa_joint.active(
             santa_recall.brief(run), profile
         )
-        if not exhausted and n < view.roundLimit and view.callLimit - view.calls >= 6:
+        next_minimum = 4 + 2 * santa_scout.needed(run.record) if scouting else 6
+        if (
+            not exhausted
+            and n < view.roundLimit
+            and view.callLimit - view.calls >= next_minimum
+        ):
             if director:
                 if (
                     view.best >= director["goalBelow"]
-                    and view.callLimit - view.calls >= 7
+                    and view.callLimit - view.calls > next_minimum
                 ):
                     available = families[1:]
                     if net and not authoring:

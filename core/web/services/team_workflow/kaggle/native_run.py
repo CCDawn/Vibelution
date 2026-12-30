@@ -308,7 +308,9 @@ def settle(attempt, result):
                 from core.research.kaggle import santa_protocol
 
                 decision = santa_protocol.parse(
-                    "lead" if attempt.get("recheck") else attempt["role"], text
+                    "lead" if attempt.get("recheck") else attempt["role"],
+                    text,
+                    task=attempt.get("researchTask"),
                 )
             elif attempt.get("mode") == "code":
                 from core.research.kaggle import algorithm_protocol

@@ -40,23 +40,31 @@ export function santaMembers(state: SantaResearch | undefined, t: Translate) {
     failed: t("失败", "Failed"),
   };
 
+  const scouting = state?.agents.length === 4 &&
+    ["method", "engineer", "critic", "lead"].every(key => state.agents.some(a => a.role === key));
   const members: ResearchMember[] = roles.map(([role, cn, en], i) => {
     const agent = state?.agents.find(entry => entry.role === role);
     const progress = agent?.status ?? "waiting";
-    const task = [
+    const task = scouting ? [
+      t("查证论文与源码", "Verify papers and source code"), t("配置双路实验", "Configure both experiments"),
+      t("检验假设和重复风险", "Challenge the hypothesis and novelty"), "",
+      t("综合证据并设计新算法", "Synthesize findings and design algorithms"),
+    ][i] : [
       t("提出新搜索策略", "Propose strategies"), t("设计对照实验", "Design experiments"),
       t("寻找反例", "Find counterexamples"), t("独立复核实验方案", "Review methods"),
       t("根据结果判断是否继续", "Decide whether to continue"),
     ][i];
     return {
-      id: role, name: t(cn, en), icon: [FlaskConical, CodeXml, ScanSearch, ClipboardCheck, Compass][i],
+      id: role,
+      name: scouting && role === "method" ? t("调研员", "Research scout") : t(cn, en),
+      icon: [FlaskConical, CodeXml, ScanSearch, ClipboardCheck, Compass][i],
       status: agentStatus[progress as keyof typeof agentStatus] ?? progress,
       tone: progress === "failed" ? "danger" : progress === "running" ? "accent" : progress === "done" ? "success" : "neutral",
       note: agent?.note || task,
       detail: agent?.modelId ? (agent.escalationReason ? t("已升级 · ", "Upgraded · ") : "") + agent.modelId : agent?.note ? task : undefined,
     };
   });
-  return members;
+  return scouting ? members.filter(member => member.id !== "reviewer") : members;
 }
 
 export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, projects }: {

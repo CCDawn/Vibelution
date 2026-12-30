@@ -18,9 +18,13 @@ from core.infrastructure.file_lock import cross_process_file_lock
 from core.research.kaggle import santa_trials, study_store
 from scripts.windowless_subprocess import no_window_subprocess_kwargs
 
-from ..research_runtime.operator_authorization import local_control_operator, server_operator_scope
+from ..research_runtime.operator_authorization import (
+    local_control_operator,
+    server_operator_scope,
+)
 from ..research_runtime.operator_permissions import operator_has_privileged_role
-from . import santa_data, santa_native, santa_research as research
+from . import santa_data, santa_native
+from . import santa_research as research
 
 
 def launch(run: research.Run) -> None:
@@ -96,7 +100,10 @@ def execute(scope: santa_data.Scope, run_id: str) -> None:
     run = _accept(scope, run_id)
     try:
         run.check()
-        run.bindings = santa_native.bindings(scope.teamId)
+        if (run.record.get("director") or {}).get("scouting"):
+            run.bindings = santa_native.bindings(scope.teamId, scouting=True)
+        else:
+            run.bindings = santa_native.bindings(scope.teamId)
         if "roleModels" in run.record:
             run.bindings = santa_native.configure(run.bindings, run.record["roleModels"])
         if sha256_hex(run.bindings) != run.record["bindingHash"]:
@@ -108,7 +115,7 @@ def execute(scope: santa_data.Scope, run_id: str) -> None:
     except InterruptedError:
         run.view.status = "stopped"
         run.view.reason = "operator_stopped" if run.stop.exists() else "deadline"
-    except Exception:
+    except Exception:  # noqa: BLE001 - record a terminal worker failure at the process boundary
         run.view.status = "failed"
         run.view.reason = "worker_validation_failed"
     else:
@@ -123,8 +130,7 @@ if __name__ == "__main__":
     actor = local_control_operator()
     if not operator_has_privileged_role(actor.roles):
         raise PermissionError("command_forbidden")
-    with server_operator_scope(actor.operator_id, roles=actor.roles):
-        with session_runtime():
-            execute(santa_data.Scope(
-                teamId=research.workspace.TEAM, researchProjectId="kaggle-santa-2026", campaignId=sys.argv[1],
-            ), sys.argv[2])
+    with server_operator_scope(actor.operator_id, roles=actor.roles), session_runtime():
+        execute(santa_data.Scope(
+            teamId=research.workspace.TEAM, researchProjectId="kaggle-santa-2026", campaignId=sys.argv[1],
+        ), sys.argv[2])
