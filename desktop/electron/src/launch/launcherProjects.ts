@@ -78,11 +78,7 @@ export async function serverProjects(): Promise<string[]> {
     return (await stat(root).catch(() => null))?.isDirectory() ? [root] : [];
   }
   if (process.platform !== "linux") return [];
-  const { stdout } = await promisify(execFile)("/usr/bin/systemctl",
-    ["--user", "show", "vibelution-workbench.service", "--property=MainPID", "--value"],
-    { timeout: 1200, windowsHide: true, maxBuffer: 1024 });
-  const pid = stdout.trim();
-  if (!/^[1-9]\d*$/.test(pid)) return [];
+  const pid = await servicePid();
   return [await serverIntegrationRoot(await realpath(join("/proc", pid, "cwd")), homedir())];
 }
 
@@ -155,4 +151,52 @@ export class LauncherProjects {
     if (!choice) throw new Error("ASSISTANT_PROJECT_UNAVAILABLE");
     return choice.root;
   }
+}
+
+// Release checkouts are served by systemd. Only a fresh native observation
+// can authorize opening a window. Never start a second backend in that tree.
+export function serverRelease(path: string): boolean {
+  return process.platform === "linux" &&
+    dirname(path) === join(homedir(), ".local", "share", "vibelution-server", "releases") &&
+    /^vibe-[0-9a-f]{9,40}$/.test(basename(path));
+}
+
+export function serverWindowUrl(value: unknown, id: string, root: string, pid: number): string {
+  const rows = (value as {items?: Record<string,unknown>[]})?.items;
+  const row = Array.isArray(rows) && rows.find(r => r.id === id && r.path === root);
+  if (!row || !serverRelease(root) || row.alive !== true || row.checkedOut !== true ||
+      !Number.isSafeInteger(pid) || pid <= 0 || (row.pids as {backend?:number})?.backend !== pid ||
+      typeof row.port !== "number" || !Number.isInteger(row.port) || row.port <= 0 || row.port > 65535) {
+    throw new Error("SERVER_WORKBENCH_UNAVAILABLE");
+  }
+  return "http://127.0.0.1:" + row.port + "/";
+}
+
+export function serverProjectView(value: unknown, view: "assistant" | "branches"): unknown {
+  const inventory = value as {items?: Record<string,unknown>[]};
+  if (process.platform !== "linux" || !Array.isArray(inventory?.items)) return value;
+  const live = inventory.items.find(row => row?.alive === true && row.checkedOut === true &&
+    typeof row.path === "string" && serverRelease(row.path));
+  if (!live) return value;
+  // The integration checkout still appears in branch management for startup.
+  // Do not enroll an offline development backend as a second server project.
+  if (view === "assistant") return {...inventory, items: inventory.items.filter(row =>
+    row?.id !== "main" || row.alive !== false || row.checkedOut !== true)};
+  return {...inventory, items: inventory.items.map(row => row === live ?
+    {...row, branch: "正式工作台 · " + basename(String(row.path))} : row)};
+}
+
+async function servicePid(): Promise<string> {
+  const { stdout } = await promisify(execFile)("/usr/bin/systemctl",
+    ["--user", "show", "vibelution-workbench.service", "--property=MainPID", "--value"],
+    { timeout: 1200, windowsHide: true, maxBuffer: 1024 });
+  const pid = stdout.trim();
+  if (!/^[1-9]\d*$/.test(pid)) throw new Error("SERVER_WORKBENCH_UNAVAILABLE");
+  return pid;
+}
+
+export async function currentServerWindow(value: unknown, id: string, root: string): Promise<string> {
+  const pid = await servicePid();
+  if (await realpath(join("/proc", pid, "cwd")) !== root) throw new Error("SERVER_WORKBENCH_UNAVAILABLE");
+  return serverWindowUrl(value, id, root, Number(pid));
 }

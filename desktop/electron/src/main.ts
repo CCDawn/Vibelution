@@ -28,7 +28,7 @@ import {
   parseDesktopCliArgs,
   parseDesktopLifecycleLaunchMetadata
 } from "./cli/desktopCli.js";
-import { LauncherProjects, serverProjects } from "./launch/launcherProjects.js";
+import { LauncherProjects, serverProjects, serverProjectView, serverRelease, currentServerWindow } from "./launch/launcherProjects.js";
 import { IPC_CHANNELS } from "./ipc.js";
 import { linuxAssistantJob } from "./assistant/linuxAssistantJob.js";
 import { AssistantHost } from "./assistant/assistantHost.js";
@@ -505,7 +505,7 @@ const launcherStateStore = new LauncherStateStore(
     if (assistantInventory.ok && !("legacy" in assistantInventory)) {
       const connection = launcherAssistantProjects;
       const before = connection?.appliedRevision;
-      void connection?.reconcile(assistantInventory.value).then(() => {
+      void connection?.reconcile(serverProjectView(assistantInventory.value, "assistant")).then(() => {
         if (connection !== launcherAssistantProjects || before === connection.appliedRevision) return;
         const payload = { ...launcherStateStore.snapshot(), projectInventoryChanged: true };
         if (!windowProvider?.sendToLauncher(IPC_CHANNELS.launcherStateChanged, payload))
@@ -7298,6 +7298,22 @@ async function orchestrateBranchInstanceLifecycleImpl(
   if (!instanceId) {
     throw new Error("branch instance id is required");
   }
+  const target = resolveIsolatedClaimTarget(launcherStateStore.projectBranchInstances(), instanceId);
+  if (target && serverRelease(target.projectRoot)) {
+    if (operation !== "start" || !windowProvider) {
+      return { schemaVersion: 1, operation, instanceId, accepted: false, code: "SERVICE_MANAGED",
+        message: "正式工作台由系统服务管理，请勿从分支操作启停。" };
+    }
+    const path = "branch-instances?runtimeOnly=true";
+    const current = await orchestrateLauncherApi(path, { schemaVersion: 1, path, init: {method: "GET"} }, signal);
+    const url = await currentServerWindow(current, instanceId, target.projectRoot);
+    signal?.throwIfAborted();
+    admission?.check();
+    branchExecution?.check();
+    await windowProvider.openOrFocusInstanceWorkbench({instanceId, url, title: "Vibelution · 正式工作台",
+      present: !hiddenPresentation});
+    return {schemaVersion: 1, operation, instanceId, accepted: true, port: Number(new URL(url).port)};
+  }
   if (!branchExecution && isCurrentCheckoutInstance(instanceId)) {
     const mainResult = await orchestrateLauncherLifecycle(operation, payload, provenance, signal);
     return { ...mainResult, instanceId };
@@ -7893,7 +7909,7 @@ function resolveLauncherIpcHost() {
       return result;
     },
     resolveLocalStatus: () => launcherStateStore.projectStatus(),
-    resolveLocalBranchInstances: () => launcherStateStore.projectBranchInstances(),
+    resolveLocalBranchInstances: () => serverProjectView(launcherStateStore.projectBranchInstances(), "branches"),
     resolveLifecycleInFlight: (instanceId) => {
       const snapshot = launcherLifecycleSupervisor.snapshot(instanceId);
       return snapshot === null

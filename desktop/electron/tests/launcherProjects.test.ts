@@ -65,3 +65,20 @@ describe("standalone launcher project catalog", () => {
     await expect(serverIntegrationRoot(release,home)).rejects.toThrow();
   });
 });
+
+import { serverWindowUrl, serverProjectView } from "../src/launch/launcherProjects.js";
+import { homedir } from "node:os";
+
+it.runIf(process.platform === "linux")("opens the live service, not the stopped integration checkout", () => {
+  const main = {id:"main", checkedOut:true, alive:false};
+  const path = join(homedir(), ".local/share/vibelution-server/releases/vibe-abcdef012");
+  const server = {id:"s", checkedOut:true, alive:true, path, port:18642, pids:{backend:54}};
+  const raw = {items:[main, server]};
+  expect(serverWindowUrl(raw,"s",path,54)).toBe("http://127.0.0.1:18642/");
+  expect(()=>serverWindowUrl(raw,"s",path,55)).toThrow();
+  expect(serverProjectView(raw,"assistant")).toEqual({items:[server]});
+  expect(serverProjectView(raw,"branches")).toMatchObject({items:[main,{branch:"正式工作台 · vibe-abcdef012"}]});
+  expect(serverProjectView({items:[main]},"assistant")).toEqual({items:[main]});
+  main.alive = true;
+  expect(serverProjectView(raw,"assistant")).toEqual(raw);
+});
