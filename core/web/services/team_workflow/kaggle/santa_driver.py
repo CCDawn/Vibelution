@@ -521,20 +521,28 @@ def _evaluate(
 def execute(run, puzzles, initial):
     view = run.view
     reference = santa.evaluate(puzzles, initial)
-    bank = santa_recall.value_bank(run, puzzles)
+    settings = run.record.get("director") or {}
+    focus = santa_director.blind_ids(settings)
+    if focus and digest(initial) != settings["blind"]["sha256"]:
+        raise ValueError("盲测起点摘要不符")
+    bank = None if focus else santa_recall.value_bank(run, puzzles)
     if bank:
         payload = json.dumps(
             bank, sort_keys=True, separators=(",", ":"), ensure_ascii=False
         ).encode()
         run.record["valueBank"] = digest(payload)
     original = initial
-    previous = santa_recall.recall(run, puzzles, initial, reference.score)
+    if focus:
+        run.record.update(recall=[], priorLessons=[], resumedFrom=None)
+        previous = initial
+    else:
+        previous = santa_recall.recall(run, puzzles, initial, reference.score)
     if previous is not initial:
         initial = previous
         reference = santa.evaluate(puzzles, initial)
     run.record["artifacts"] = {}
     cpp = bool((run.record.get("director") or {}).get("cpp"))
-    peer = santa_cpp_lab.load_peer(run, puzzles, _store) if cpp else None
+    peer = santa_cpp_lab.load_peer(run, puzzles, _store) if cpp and not focus else None
     if peer:
         _store(run, "example-base.csv", original)
         initial = santa.merge(puzzles, [initial, peer])
@@ -623,12 +631,15 @@ def execute(run, puzzles, initial):
             }
             if cpp:
                 data = santa_cpp_lab.cpp.dataset(puzzles, original, peer)
+                if focus:
+                    data = {i: data[i] for i in focus}
+                    common["profile"].update(blind=True, pairedStart=n > 1)
                 design, source = santa_cpp_lab.design(
                     run, context, data, current, _ask, _store
                 )
                 common["profile"].update(
                     cpp=True,
-                    focusRows=director.get("focusRows", view.rows),
+                    focusRows=director.get("focusRows", len(data)),
                     peerSteps=run.record.get("peer", {}).get("steps"),
                     researchDesign={
                         k: v for k, v in design.items() if k not in ("sha256", "shape")
@@ -743,7 +754,8 @@ def execute(run, puzzles, initial):
             if cpp:
                 view.rounds[-1].plans.insert(
                     0,
-                    f"Astra C++20 · {design['mechanism']} · 真题 {design['sampleIds']} · 修复 {design['repairs']} 次 · {'增量修改' if design['incremental'] else '完整编写'} · 公开对照 {run.record.get('peer', {}).get('steps', '无')}",
+                    (f"隔离盲测 {len(focus)} 题 · " if focus else "")
+                    + f"Astra C++20 · {design['mechanism']} · 真题 {design['sampleIds']} · 修复 {design['repairs']} 次 · {'增量修改' if design['incremental'] else '完整编写'} · 公开对照 {run.record.get('peer', {}).get('steps', '无')}",
                 )
             elif authoring:
                 view.rounds[-1].plans.insert(

@@ -10,7 +10,7 @@ from core.research.autonomy import native
 from . import santa
 from .channels import digest
 
-HEADER = """
+API = """
 #include <bits/stdc++.h>
 using namespace std;
 using ll = long long;
@@ -23,7 +23,74 @@ struct Puzzle {
     char arm; vector<int> radices; bool reuse, desc, pilot;
 };
 Program solve(const Puzzle&);
+namespace slp {
+    struct Rule { char op; ll a,b; }; // operands are values
+    using Rules=map<ll,Rule>; // output value -> one producer
+    ll calc(char op,ll a,ll b,ll limit); // invalid => 0
+    Rules decode(const Puzzle&,const Program&); // valid input; omit starts
+    Program emit(const Puzzle&,const Rules&); // prune, schedule, allocate; failure => {}
+}
 """
+HEADER = (
+    API
+    + """
+namespace slp {
+ll calc(char op,ll a,ll b,ll limit){
+    if(a<=0 || b<=0 || a>limit || b>limit) return 0;
+    __int128 x=a;
+    switch(op){
+        case '+': x+=b;break;
+        case '-': x-=b;break;
+        case '*': x*=b;break;
+        case '/': if(a%b)return 0;x/=b;break;
+        default: return 0;
+    }
+    return x>0 && x<=limit ? (ll)x : 0;
+}
+Rules decode(const Puzzle& p,const Program& ops){
+    vector<ll> reg=p.start;reg.resize(48);
+    Rules rules;
+    for(auto [op,i,j,k]:ops){
+        ll a=reg.at(i),b=reg.at(j),x=calc(op,a,b,p.limit);
+        if(!x)return {};
+        rules.try_emplace(x,Rule{op,a,b});
+        reg.at(k)=x;
+    }
+    for(ll x:p.start)rules.erase(x);
+    return rules;
+}
+Program emit(const Puzzle& p,const Rules& rules){
+    map<ll,int> loc,uses;
+    for(int i=0;i<(int)p.start.size();i++)loc[p.start[i]]=i;
+    vector<ll> order;
+    set<ll> visiting;
+    auto visit=[&](auto&& self,ll x)->bool{
+        if(loc.count(x))return true;
+        if(!visiting.insert(x).second || !rules.count(x))return false;
+        auto [op,a,b]=rules.at(x);
+        if(x<=0 || calc(op,a,b,p.limit)!=x || !self(self,a) || !self(self,b))return false;
+        ++uses[a];++uses[b];loc[x]=-1;order.push_back(x);
+        return true;
+    };
+    for(ll x:p.targets)if(!visit(visit,x))return {};
+    bitset<48> busy;
+    for(auto [x,i]:loc)if(i>=0 && uses[x])busy.set(i);
+    Program ans;
+    for(ll x:order){
+        auto [op,a,b]=rules.at(x);
+        int i=loc[a],j=loc[b];
+        if(!--uses[a])busy.reset(i);
+        if(!--uses[b])busy.reset(j);
+        int k=0;while(k<48 && busy[k])++k;
+        if(k==48)return {};
+        ans.push_back({op,i,j,k});loc[x]=k;
+        if(uses[x])busy.set(k);
+    }
+    return ans;
+}
+}
+"""
+)
 DRIVER = """
 int main(){
     ios::sync_with_stdio(false);
@@ -104,9 +171,18 @@ def _input(rows, arm, plan, pilot):
     return ("\n".join(lines) + "\n").encode()
 
 
-def evaluate(binary, rows, arm, plan, stopped, *, pilot=False):
+def paired_rows(rows, arm):
+    # Only the starting program changes. Score both against the original incumbent.
+    return {
+        i: (p, t if arm == "B" and t != "[]" else b, "[]", "[]")
+        for i, (p, b, _, t) in rows.items()
+    }
+
+
+def evaluate(binary, rows, arm, plan, stopped, *, pilot=False, paired=False):
     start = time.monotonic_ns()
-    data = _input(rows, arm, plan, pilot)
+    inputs = paired_rows(rows, arm) if paired else rows
+    data = _input(inputs, "A" if paired else arm, plan, pilot)
     output, receipt = native.execute(
         binary, data, stopped, seconds=30 if pilot else 180
     )
@@ -150,7 +226,11 @@ def evaluate(binary, rows, arm, plan, stopped, *, pilot=False):
             improved.append(i)
             saved += len(before) - n
             best[i] = neutral[i] = cell
-        elif n == len(before) and steps != before:
+        elif (
+            n == len(before)
+            and steps != before
+            and (not paired or steps != json.loads(inputs[i][1]))
+        ):
             neutral[i] = cell
             tied += 1
         elif n > len(before):
@@ -160,7 +240,9 @@ def evaluate(binary, rows, arm, plan, stopped, *, pilot=False):
         neutral,
         {
             "searched": len(rows),
-            "receivedTies": sum(t != "[]" for _, _, _, t in rows.values()),
+            "receivedTies": sum(
+                t != "[]" for _, _, _, t in rows.values() if not paired or arm == "B"
+            ),
             "saved": saved,
             "ties": tied,
             "longer": worse,
