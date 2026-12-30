@@ -338,10 +338,15 @@ it("distinguishes disconnected from connected without activity, with no backgrou
   await render();
   expect(container.textContent).toContain("尚未连接项目");
   expect(container.textContent).toContain("进行中 —");
-  indexed = [{projectId:"p", projectName:"Example", state:"ready", index:{total:0,tasks:[]}}];
+  const project = {projectId:"p", projectName:"Example", state:"ready", index:{total:0,tasks:[]}};
+  indexed = [project];
   await click("跨项目任务中心");
   await click("刷新进度");
-  expect(container.textContent).toContain("已连接，索引暂无任务");
+  expect(container.textContent).toContain("部分项目未接入流程监测");
+  expect(container.textContent).toContain("进行中 —");
+  indexed = [{...project,runs:["team_run","research_run"].map(kind=>({kind,state:"ready",total:0,items:[]}))}];
+  await click("刷新进度");
+  expect(container.textContent).toContain("1 个项目 · 自动更新");
   expect(container.textContent).toContain("进行中 0");
   const before = requests("projectTasks").length;
   visibility = "hidden";
@@ -360,5 +365,43 @@ it("deduplicates native task ids by project without creating a second control", 
   expect(container.textContent).toContain("科研任务 · 运行中");
   await click("跨项目任务中心");
   expect(document.querySelector("[data-project-task-center]")!.textContent).toContain("进行中 2");
+  expect(executed()).toEqual([]);
+});
+
+it("discovers new work from history, tracks real changes and respects explicit filters", async () => {
+  status.projectTasksVersion = 1;
+  teamReply = async()=>page([]);
+  const run = {teamId:"team-1",flowId:"flow-1",runId:"run-1",status:"running",nodeId:"",attempt:null,pending:null};
+  const research = {...run, nodeId:"evaluation",attempt:2,progressFingerprint:"a".repeat(64)};
+  const feeds = [{kind:"team_run",state:"ready",total:1,items:[run]},
+    {kind:"research_run",state:"ready",total:1,items:[research]}];
+  const project = {projectId:"project-1",projectName:"Example",state:"ready",index:{total:0,tasks:[]}};
+  indexed = [project];
+  await render();
+  expect(button("已结束 1").getAttribute("aria-selected")).toBe("true");
+  rows = [dispatch({receipt:{taskId:"native-1",status:"running"}})];
+  teamReply = async()=>page([team({status:"running",current:1,stepCount:4})]);
+  indexed = [{...project,runs:feeds}];
+  const tick = async(ms:number) => {
+    await act(async()=>{await vi.advanceTimersByTimeAsync(ms);});
+    await settle();
+  };
+  await tick(12050);
+  expect(button("进行中 3").getAttribute("aria-selected")).toBe("true");
+  expect(container.textContent).toContain("第 2 / 4 步");
+  expect(container.textContent).toContain("evaluation · 第 2 次");
+  await tick(5100);
+  expect(container.textContent).not.toContain("检测到进展");
+  research.progressFingerprint = "b".repeat(64);
+  research.status = "waiting_human";
+  await tick(5100);
+  expect(button("待处理 1").getAttribute("aria-selected")).toBe("true");
+  expect(container.textContent).toContain("科研任务 · 待人工确认");
+  expect(container.textContent).toContain("检测到进展");
+  await click("进行中 2");
+  await tick(5100);
+  expect(button("进行中 2").getAttribute("aria-selected")).toBe("true");
+  await click("跨项目任务中心");
+  expect(document.querySelector("[data-project-task-center]")!.textContent).toContain("科研任务 · 待人工确认");
   expect(executed()).toEqual([]);
 });

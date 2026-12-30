@@ -12,7 +12,8 @@ const styles = {
   activity: "grid min-w-0 gap-2 border-t border-vui-border pt-3",
   project: "grid min-w-0 gap-1 py-1",
   projectName: "break-words",
-  entry: "flex flex-wrap items-center justify-between gap-1",
+  entry: "grid min-w-0 gap-1 px-2 py-2",
+  progress: "whitespace-normal [overflow-wrap:anywhere] text-vui-xs text-vui-fg-secondary",
   paging: "flex gap-2",
   feedback: "text-vui-xs",
 };

@@ -6,6 +6,7 @@ import anyio
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.web.services.external_management.contracts import ActiveTasksResponse
+from .project_run_activity import KINDS, RunFeed, read_run_feed
 from .task_card_metadata import project_display_name
 
 
@@ -18,6 +19,7 @@ class _Project(_Strict):
     projectName: str = Field(default="", max_length=160)
     state: Literal["ready", "unavailable", "not_authorized"]
     index: ActiveTasksResponse | None = None
+    runs: list[RunFeed] | None = None
 
 
 class _Owner(_Strict):
@@ -39,38 +41,53 @@ async def read_project_index(dispatch, identity, offset=0):
     selected = ids[offset:offset + 12]
     rows = [_Project(projectId=key, state="unavailable") for key in selected]
     gate = anyio.Semaphore(4)
-    bindings = {}
+    bindings = []
+    supports_runs = callable(getattr(dispatch.management, "runtime", None))
 
-    def authorize(key):
+    def authorize(key, scope):
         binding = dispatch._project_read_binding(key)
-        grant = dispatch._authorize_receipt_observation(key, "tasks:read")
+        grant = dispatch._authorize_receipt_observation(key, scope)
         return binding, grant
 
-    async def read(i, key):
+    async def read(i, key, slot=None):
+        row = rows[i]
+        target = row if slot is None else row.runs[slot]
+        scope = "tasks:read" if slot is None else "operations:read"
         async with gate:
             try:
-                with anyio.move_on_after(1.2):
-                    before = await anyio.to_thread.run_sync(authorize, key, abandon_on_cancel=True)
-                    raw = await dispatch.management.active_tasks(key, offset=0, limit=6)
-                    if raw.get("projectId") != key or raw.get("offset") != 0:
+                with anyio.move_on_after(1.2 if slot is None else 1.8):
+                    before = await anyio.to_thread.run_sync(authorize, key, scope, abandon_on_cancel=True)
+                    if slot is None:
+                        raw = await dispatch.management.active_tasks(key, offset=0, limit=6)
+                        if raw.get("projectId") != key or raw.get("offset") != 0:
+                            return
+                        data = ActiveTasksResponse.model_validate({k: v for k, v in raw.items() if k != "projectId"})
+                    else:
+                        feed = await read_run_feed(dispatch.management, key, target.kind)
+                    if await anyio.to_thread.run_sync(authorize, key, scope, abandon_on_cancel=True) != before:
                         return
-                    data = ActiveTasksResponse.model_validate({k: v for k, v in raw.items() if k != "projectId"})
-                    if await anyio.to_thread.run_sync(authorize, key, abandon_on_cancel=True) != before:
-                        return
-                    bindings[key] = before[0]
-                    rows[i] = _Project(projectId=key, projectName=project_display_name(before[0]),
-                                       index=data, state="ready")
+                    bindings.append((key, before[0]))
+                    if slot is None:
+                        row.projectName = project_display_name(before[0])
+                        row.index, row.state = data, "ready"
+                    else:
+                        row.runs[slot] = feed
             except Exception as exc:
                 # Fail independently. Never copy backend errors or credentials.
                 if getattr(exc, "code", "") in {"SUBJECT_DENIED", "SUBJECT_REVOKED", "SCOPE_REQUIRED",
                                                 "SCOPE_DENIED", "MANAGEMENT_SCOPE_DENIED"}:
-                    rows[i].state = "not_authorized"
+                    target.state = "not_authorized"
 
     with anyio.move_on_after(4):
         async with anyio.create_task_group() as group:
             for i, key in enumerate(selected):
                 group.start_soon(read, i, key)
-    if ids != dispatch.project_ids() or any(dispatch._project_read_binding(k) != b for k, b in bindings.items()):
+            if supports_runs:
+                for i, key in enumerate(selected):
+                    rows[i].runs = [RunFeed(kind=k) for k in KINDS]
+                    for slot in range(len(KINDS)):
+                        group.start_soon(read, i, key, slot)
+    if ids != dispatch.project_ids() or any(dispatch._project_read_binding(k) != b for k, b in bindings):
         raise ValueError("project_index_changed")
     return ProjectIndexPage(assistant=_Owner(agentId=identity["agentId"], directSessionId=identity["directSessionId"]),
                             projects=rows, totalProjects=len(ids), offset=offset,

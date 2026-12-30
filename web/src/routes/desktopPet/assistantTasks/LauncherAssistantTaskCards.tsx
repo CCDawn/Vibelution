@@ -102,6 +102,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
   useEffect(()=>{if(!identityConfirmed){setCenter("");setSelection(null);setReviewRequest(null);}},[identityConfirmed,identity]);
   const teamSupported = identityConfirmed && status.data?.teamRunsVersion === 1;
   const teamEnabled = reading && teamSupported;
+  const discovery = status.data?.projectTasksVersion === 1 ? 12_000 : false;
   const dispatches = useQuery({
     // No unscoped placeholderData: an assistant identity cannot inherit another one's cards.
     queryKey: ["launcher-assistant", "task-cards", agentId, sessionId],
@@ -125,7 +126,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
       if (query.state.status === "error") return assistantTaskErrorProbeInterval(dispatchProbeStartedAt.current, Date.now());
       if (query.state.status !== "success") return false;
       if (projectAssistantDispatchTasks(query.state.data ?? []).tasks.some(task => task.shouldPoll)) return 3_000;
-      return assistantDispatchKeepalivePending(query.state.data ?? []) ? ASSISTANT_TASK_KEEPALIVE_INTERVAL_MS : false;
+      return assistantDispatchKeepalivePending(query.state.data ?? []) ? ASSISTANT_TASK_KEEPALIVE_INTERVAL_MS : discovery;
     },
   });
   const teamQueryKey = ["launcher-assistant", "team-task-cards", agentId, sessionId];
@@ -151,7 +152,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
         .tasks.some(task => task.shouldPoll)) return 3_000;
       // Legacy coverage gaps cannot recover through observation retries.
       return status === "error" || data?.pages.some(assistantTeamRunPageHasUnknownRows)
-        ? assistantTaskErrorProbeInterval(teamProbeStartedAt.current, Date.now()) : false;
+        ? assistantTaskErrorProbeInterval(teamProbeStartedAt.current, Date.now()) : discovery;
     },
   });
   useEffect(() => {

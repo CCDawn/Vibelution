@@ -103,3 +103,23 @@ export function taskCardState(task:AssistantTask,lang:"zh"|"en"){
  if(task.state==="unknown")return !task.sourceAvailable?(lang==="zh"?"待同步":"Sync unavailable"):!task.receiptBound?(lang==="zh"?"待核对":"Unconfirmed"):copy.states.unknown.label;
  return task.state==="awaiting_verification"?(lang==="zh"?"已结束":"Ended"):copy.states[task.state].label;
 }
+
+export function teamStep(task: Extract<AssistantTask, {kind:"team_run"}>) {
+  if (!/^\d+$/.test(task.current ?? "")) return task.current;
+  const index = Number(task.current);
+  return task.stepCount && index < task.stepCount ? index+1 : undefined;
+}
+
+export function taskProgressLine(task: AssistantTask, lang: "zh"|"en") {
+  if (!task.sourceAvailable || task.conflictingObservations) return "";
+  if (task.kind === "dispatch") {
+    return ["running","waiting_user","stopping"].includes(task.state) ? dispatchProgressSummary(task.progress,lang) : "";
+  }
+  if (task.state !== "running" && task.state !== "waiting_input") return "";
+  const zh = lang === "zh";
+  const current = teamStep(task);
+  const step = typeof current === "number"
+    ? (zh?"第 ":"Step ")+current+" / "+task.stepCount+(zh?" 步":"") : current;
+  const updated = task.updatedAt && formatRelativeTime(task.updatedAt, Date.now(), zh?"zh-CN":"en-US");
+  return [step, task.attemptCount && (zh?"尝试 "+task.attemptCount+" 次":task.attemptCount+" attempts"), updated].filter(Boolean).join(" · ");
+}

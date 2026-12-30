@@ -7,7 +7,7 @@ import {copyTextToClipboard,VButton,VChip,VDialog} from "../../../components/vui
 import type {AssistantTask} from "./assistantTeamRunTasks";
 import type {AssistantDispatchTask} from "./assistantDispatchTasks";
 import {taskCleanupTargets} from "./assistantTaskCleanup";
-import {dispatchFailureCodeLabel,dispatchProgressPhaseLabel,taskCardOwner,taskCardState,taskCardTitle} from "./assistantTaskPresentation";
+import {teamStep,dispatchFailureCodeLabel,dispatchProgressPhaseLabel,taskCardOwner,taskCardState,taskCardTitle} from "./assistantTaskPresentation";
 import {formatRelativeTime} from "../../chatShellFormat";
 import {COPY} from "./assistantTaskCopy";
 import {taskDisplayTitle} from "./assistantTaskMetadata";
@@ -102,7 +102,7 @@ export function LauncherAssistantTaskDetail({task,lang,actionsEnabled,cleanupBus
   {references?<div className={styles.section}>{task.kind==="team_run"&&task.lastKnown?<p className={styles.context}>{copy.lastVerified}</p>:null}<dl className={styles.references}>
    {ref(copy.created+"：",time(task.createdAt))}{ref(copy.projectId,task.projectId)}
    {task.kind==="dispatch"?<>{ref(copy.dispatchId,task.dispatchId)}{ref(copy.nativeTaskId,task.nativeTaskId)}</>:<>
-    {ref(copy.current+"：",task.current)}{ref(copy.steps+"：",task.stepCount)}{ref(copy.attempts+"：",task.attemptCount)}
+    {ref(copy.current+"：",teamStep(task))}{ref(copy.steps+"：",task.stepCount)}{ref(copy.attempts+"：",task.attemptCount)}
     {ref(copy.requestId,task.requestId)}{ref(copy.teamId,team?.teamId)}{ref(copy.flowId,team?.flowId)}{ref(copy.runId,team?.runId)}{ref(copy.revision,team?.revision)}{ref(copy.observedAt,team?.observedAt)}
    </>}
   </dl></div>:null}

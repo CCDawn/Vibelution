@@ -1078,6 +1078,17 @@ and registration bindings are checked before and after the read. The response
 distinguishes denied, unavailable and ready sources. An empty index cannot
 establish that a project is idle. Never use these counts to authorize restart.
 
+Each project can additionally return two independent active `runs` feeds under
+existing `operations:read` grants (team and formal research runs). Each shows
+up to three records, total and coverage. Missing feeds on older hosts mean
+unsupported, not idle. A matching native research revision can supply one
+current node from the bounded detail page, its attempt and pending human count.
+The assistant exposes no commands, raw goals or logs. Only a changed progress
+fingerprint on the same run is labeled as observed progress. Read time is
+separate. Visible panels discover idle sources every 12 seconds and poll
+active inventories every 5 seconds, pollable receipts every 3 seconds.
+The inventory is not a history or a monitor for unregistered system processes.
+
 `GET /api/assistant/team-snapshot?projectId=…&requestId=…&runId=…` is a separate,
 explicit preview of a registered `team_run` association. It re-reads the verified
 receipt and returns the time, total, truncation flag and latest role status
