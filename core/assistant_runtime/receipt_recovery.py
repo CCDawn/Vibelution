@@ -54,7 +54,10 @@ def _source_read_context(project_root):
     root = Path(project_root).resolve()
     if developer_sandbox._project_root(root) != root:
         raise ValueError("Source project root is ambiguous")
-    config = read_stable_file(Path(CONFIG_PATH), 16 * 1024 * 1024)
+    from core.infrastructure.server_workbench import server_workbench
+    server = server_workbench(root)
+    config_path = server.config if server else Path(CONFIG_PATH)
+    config = read_stable_file(config_path, 16 * 1024 * 1024)
     own = (assistant_native_root() / "data").resolve()
     public = tomllib.loads(config.raw.decode("utf-8"))
     storage = public.get("storage", {})
@@ -65,8 +68,13 @@ def _source_read_context(project_root):
     legacy_home = configured or default_data_home().resolve()
 
     def selected():
-        paths = _project_source_paths(root, config.path, legacy_home=legacy_home)
-        data = (configured or paths.data).resolve()
+        if server:
+            from vibelution_storage import resolve_project_storage_paths
+            paths = resolve_project_storage_paths(root, projects_home=server.home / "projects")
+            data = (server.home / "state/data").resolve()
+        else:
+            paths = _project_source_paths(root, config.path, legacy_home=legacy_home)
+            data = (configured or paths.data).resolve()
         if data == own or data.is_relative_to(own) or own.is_relative_to(data):
             raise ValueError("Source and assistant storage overlap")
         check_path(data / "workspace", missing_ok=True)

@@ -692,6 +692,11 @@ def _worktree_dirty_map(paths: list[Path]) -> dict[str, bool]:
 
 
 def _runtime_observation(path: Path) -> dict[str, Any]:
+    from .server_workbench import server_workbench
+    server = server_workbench(path)
+    if server:
+        return {"observedState": "running", "port": server.port,
+                "pids": {"backend": server.pid}, "alive": True}
     runtime_root = resolve_project_runtime_home(path)
     launcher_state = _read_json(runtime_root / "launcher" / "state.json")
     manager_state = _read_json(runtime_root / "runtime-manager" / "state.json")
