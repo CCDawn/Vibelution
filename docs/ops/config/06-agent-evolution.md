@@ -43,16 +43,13 @@ intake_mode = "auto"   # 示例：以实际枚举为准
 其他检索工具、强制审批、网络禁用和工具拒绝继续按既有策略处理。
 
 免审调用只接受 `topic` 和可选的整数 `max_results`（1–8，默认 8）。
-`topic` 必须原样使用下表中的一个词条，不添加年份、条件或任务内容。
-域名、URL、文件路径、凭证、私有项目内容、`parent_query_id` 和其他参数均不属于免审范围。
-范围外的调用沿用既有审批，正式资料搜集仍须满足既有查询绑定。
-命中时，工具执行授权场景记录 `public_paper_search_auto_approved`。
+`topic` 可跨学科，允许 ASCII 英文字母、汉字和词组之间的单个空格。
+总长度为 2–80 个字符，最多 10 个连续英文词或汉字片段（按空格或文字切换划分），汉字合计最多 32 个。
+例如 `selective prediction abstention language models`、`珊瑚白化 thermal stress` 和 `城市热岛 缓解策略`。
 
-| 英文主题 | 中文主题 |
-| --- | --- |
-| continuous thought machines | 连续思维机器 |
-| continual learning | 持续学习 |
-| catastrophic forgetting | 灾难性遗忘 |
-| transformer kv cache | Transformer 键值缓存 |
-| long context language models | 长上下文语言模型 |
-| recurrent language models | 循环语言模型 |
+含数字、标点、换行、URL、地址、路径、已知项目名、显式项目标识、凭证关键词或常见指令的调用沿用既有审批。
+`year_hint`、`include_domains`、`parent_query_id` 等附加参数也沿用既有审批。
+正式资料搜集仍须满足既有查询绑定。命中时，工具执行授权场景记录 `public_paper_search_auto_approved`。
+
+该检查基于字符格式和可识别的关键词，无法判断普通词形的未知代号、未标注的内部术语或内容是否确已公开。
+只对可信 Agent 开启，生成主题时只使用已知公开的学术术语。

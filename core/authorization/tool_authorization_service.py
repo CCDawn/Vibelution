@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import os
+import re
 from threading import Lock, local
 from time import perf_counter
 from typing import Any, Callable, Mapping, Sequence
@@ -817,16 +818,51 @@ def _empty_terminal_wait_session_id(
     return ""
 
 
-# Exact public phrases keep arbitrary model or project text out of unattended
-# provider requests. This exception does not change the tool's general schema.
-_PUBLIC_PAPER_TOPICS = frozenset({
-    "continuous thought machines", "连续思维机器",
-    "continual learning", "持续学习",
-    "catastrophic forgetting", "灾难性遗忘",
-    "transformer kv cache", "Transformer 键值缓存",
-    "long context language models", "长上下文语言模型",
-    "recurrent language models", "循环语言模型",
+# Screen the exact text sent to the existing search tool. Lexical checks
+# cannot establish that an ordinary-looking word is public.
+_PUBLIC_PAPER_TOPIC_FORMAT = re.compile(
+    r"[A-Za-z\u3400-\u4dbf\u4e00-\u9fff]+(?: [A-Za-z\u3400-\u4dbf\u4e00-\u9fff]+)*"
+)
+_PUBLIC_PAPER_TOPIC_PARTS = re.compile(r"[A-Za-z]+|[\u3400-\u4dbf\u4e00-\u9fff]+")
+_PUBLIC_PAPER_BLOCKED_WORDS = frozenset({
+    "apikey", "astra", "bearer", "bossai", "confidential", "credential",
+    "credentials", "curl", "dawn", "disregard", "env", "execute", "ftp", "http",
+    "https", "ignore", "instructions",
+    "internal", "localhost", "passwd", "password", "passwords", "passphrase", "please",
+    "private", "proprietary", "reveal", "secret", "secrets", "ssh", "sudo", "unpublished",
+    "upload", "vibelution", "wget", "www",
 })
+_PUBLIC_PAPER_BLOCKED_PHRASES = re.compile(
+    r"\b(?:access token|auth token|api (?:key|token)|private key|"
+    r"project (?:code|id|identifier|name)|system prompt|developer message|"
+    r"send to|return only|run (?:the )?command|(?:read|open) (?:the )?file|show me|give me|"
+    r"search for|look up|act as|do not)\b|"
+    r"^(?:find|summarize|translate|retrieve|fetch|download|send|delete|copy|paste)\b"
+)
+_PUBLIC_PAPER_BLOCKED_HAN = re.compile(
+    r"内部|私有|机密|保密|未公开|密码|密钥|凭证|令牌|项目(?:代号|编号|标识|名称)|"
+    r"文件路径|本地路径|系统提示词|忽略|执行命令|读取文件|打开文件|上传|发送给|"
+    r"只返回|仅返回|总结上文|联网搜索|^帮我|^给我|^告诉我|"
+    r"^请(?:你|帮|查|搜索|检索|执行|回答|列出|总结|读取|打开|返回|提供|找|给|将|把|写|翻译|发)"
+)
+
+
+def _is_public_paper_topic(topic: Any) -> bool:
+    if not isinstance(topic, str) or not 2 <= len(topic) <= 80:
+        return False
+    if _PUBLIC_PAPER_TOPIC_FORMAT.fullmatch(topic) is None:
+        return False
+    parts = _PUBLIC_PAPER_TOPIC_PARTS.findall(topic)
+    if len(parts) > 10 or any(part in {"AND", "OR", "NOT"} for part in parts):
+        return False
+    english = [part.lower() for part in parts if part.isascii()]
+    han = "".join(part for part in parts if not part.isascii())
+    return (
+        len(han) <= 32
+        and not _PUBLIC_PAPER_BLOCKED_WORDS.intersection(english)
+        and _PUBLIC_PAPER_BLOCKED_PHRASES.search(" ".join(english)) is None
+        and _PUBLIC_PAPER_BLOCKED_HAN.search(han) is None
+    )
 
 
 def _public_paper_search_approved(agent_id: str, args: Mapping[str, Any]) -> bool:
@@ -835,12 +871,10 @@ def _public_paper_search_approved(agent_id: str, args: Mapping[str, Any]) -> boo
         return False
     if args.keys() - {"topic", "max_results"}:
         return False
-    topic = args.get("topic")
     max_results = args.get("max_results", 8)
     return (
-        isinstance(topic, str)
-        and topic in _PUBLIC_PAPER_TOPICS
-        and type(max_results) is int
+        type(max_results) is int
+        and _is_public_paper_topic(args.get("topic"))
         and 1 <= max_results <= 8
     )
 
