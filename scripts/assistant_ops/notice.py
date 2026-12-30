@@ -75,7 +75,7 @@ ATTENTION = {
 }
 
 
-def enqueue(store, thread, send):
+def outstanding(store):
     # Acknowledging an older event can move its SQLite row to the end.
     # The live observation, not event insertion order, determines urgency.
     watch = {r["source"]: r for r in store.rows("watch")}
@@ -84,7 +84,7 @@ def enqueue(store, thread, send):
         current = watch.get(e["source"])
         if current and current["issue"] == e["issue"] and current["at"] == e["at"]:
             latest[e["source"]] = e
-    events = [
+    return [
         e
         for e in latest.values()
         if not e["acknowledged"]
@@ -92,18 +92,89 @@ def enqueue(store, thread, send):
         and e["issue"]
         and (e["source"] == "platform" or e["issue"] in ATTENTION)
     ]
+
+
+def enqueue(store, thread, send):
+    events = [e for e in outstanding(store) if not e.get("deliveryUncertain")]
     if not events:
         return 0
     check(str(UUID(thread)) == thread, "invalid_thread")
-    send(thread, summary(events))
+    # Persist before releasing the ledger lock. A timeout can happen after
+    # the queue accepted the request but before the CLI received its reply.
+    for event in events:
+        store.put("event", event["id"], dict(event, deliveryUncertain=now()))
+    try:
+        send(thread, summary(events))
+    except OSError as exc:  # No send was attempted. Safe to retry.
+        for event in events:
+            current = store.get("event", event["id"])
+            current.pop("deliveryUncertain", None)
+            current["deliveryDeferred"] = now()
+            store.put("event", event["id"], current)
+        if isinstance(exc, QueueUnavailable):
+            return 0
+        raise
     for event in events:
         current = store.get("event", event["id"])
         if current:
+            current.pop("deliveryUncertain", None)
+            current.pop("deliveryDeferred", None)
             store.put("event", event["id"], dict(current, queued=now()))
     return len(events)
 
 
+class QueueUnavailable(OSError):
+    """The read-only queue check failed before delivery."""
+
+
+def _probe(thread):
+    # A running daemon can still block on a single busy thread. Do not leave
+    # pending add requests there on every patrol. Never store the returned item.
+    path = Path.home() / ".codex/app-server-control/app-server-control.sock"
+    if not path.is_socket():
+        return  # Preserve CLI discovery on installations without a daemon.
+    try:
+        from websockets.exceptions import WebSocketException
+        from websockets.sync.client import unix_connect
+    except ImportError:
+        return  # Optional fast check, no extra install required.
+    try:
+        with unix_connect(path=str(path), open_timeout=3, close_timeout=1) as socket:
+
+            def request(seq, method, params):
+                socket.send(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": method,
+                            "params": params,
+                            **({"id": seq} if seq else {}),
+                        }
+                    )
+                )
+                if seq:
+                    for _ in range(8):
+                        reply = json.loads(socket.recv(timeout=3))
+                        if reply.get("id") == seq:
+                            return reply["result"]
+                    raise QueueUnavailable()
+
+            request(
+                1,
+                "initialize",
+                {
+                    "clientInfo": {"name": "vibelution_patrol", "version": "1.0"},
+                    "capabilities": {"experimentalApi": True},
+                },
+            )
+            request(None, "initialized", {})
+            request(2, "thread/queue/list", {"threadId": thread, "limit": 1})
+    except (OSError, WebSocketException, ValueError, KeyError, TypeError) as exc:
+        raise QueueUnavailable() from exc
+
+
 def queue_local(thread, message):
+    _probe(thread)
     subprocess.run(
         [
             str(Path.home() / ".local/bin/codex"),
