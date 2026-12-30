@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- fix(launcher): 个人助理复用同一会话的 Codex 上下文，按调用记录用量，区分缓存未命中和未回报。
 
 ## 11.2.4 - 2026-12-30
 - fix(launcher): Linux 正式工作台可在同一真实目录原地升级，保留个人助理的原授权、减权和撤销记录。
