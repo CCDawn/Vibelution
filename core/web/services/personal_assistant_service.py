@@ -936,6 +936,23 @@ def _eligible_dialogue_model_choices(options: dict) -> list[dict]:
     return choices
 
 
+def _rebind_options(session_id: str, agent: dict) -> dict:
+    """A removed dialogue model must not hide its eligible replacements."""
+    try:
+        return session_service.get_session_llm_options(session_id)
+    except session_service.SessionValidationError:
+        from core.web.services.session.agent_runtime import _session_parameter_agent
+
+        owner = _session_parameter_agent(session_id, source="session.llm_options")
+        if not agent.get("agentId") or owner.get("agentId") != agent["agentId"]:
+            raise
+        current = session_service.agent_dialogue_model_id(owner)
+        choices = session_service._session_llm_model_choices()
+        if not current or any(current in (c.get("modelId"), c.get("modelRef")) for c in choices):
+            raise
+        return {"choices": choices}
+
+
 def _model_settings(agent: dict) -> dict:
     """Bound dialogue model plus the whitelisted session model choices."""
     bindings = directory.normalize_agent_llm_bindings(agent.get("llmBindings"))
@@ -944,7 +961,7 @@ def _model_settings(agent: dict) -> dict:
     session_id = str(agent.get("directSessionId") or "").strip()
     if session_id and _owns_session(agent, _session_row(agent)):
         try:
-            options = session_service.get_session_llm_options(session_id)
+            options = _rebind_options(session_id, agent)
         except Exception:
             # Fail-open to an empty choices list; the read stays pure.
             logger.warning(
@@ -1062,7 +1079,7 @@ def update_personal_assistant_model(model_id: str) -> dict:
                 _text("个人助理会话尚未就绪，暂时不能调整模型。", "The personal assistant session is not ready. Its model cannot be changed yet.")
             )
         try:
-            options = session_service.get_session_llm_options(session_id)
+            options = _rebind_options(session_id, agent)
         except Exception as exc:
             raise directory.AgentDirectoryError(
                 _text("暂时无法读取可用模型列表，请稍后重试。", "Could not read the available models. Please try again later.")

@@ -65,6 +65,8 @@ def contracts() -> dict:
     result.update(branch_cleanup_actions.contracts())
     from core.web.services.local_assistant import platform_cleanup_actions
     result.update(platform_cleanup_actions.contracts())
+    from . import server_team
+    result.update(server_team.contracts())
     result["assistant_settings_update"] = {**result["assistant_settings_update"],
         "description": result["assistant_settings_update"]["description"] + " 当前轮结束后自动刷新生效，不要求用户手动刷新或重启。"}
     # This native read action predates describe support. Its empty arguments
@@ -96,6 +98,9 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
                 "tool": "personal_assistant_manage_tool",
                 "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。"}
     from .conversations.actions import contracts as conversation_contracts, execute as execute_conversation
+    if action == "server_team":
+        from . import server_team
+        return server_team.read(parameters)
     if action in conversation_contracts():
         return execute_conversation(action, parameters, runtime, governed=governed)
     if action in {"provider_test_batch_plan", "provider_test_batch", "provider_test_batch_status"}:

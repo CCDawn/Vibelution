@@ -3227,6 +3227,9 @@ class LLMClient:
             ) from exc
         if backend is not None:
             self._backend = backend
+        elif self.provider.provider_id == "launcher_codex":
+            from .launcher_codex import complete
+            self._backend = complete
         elif self.protocol_route.backend_identity == LOCAL_CHAT_BACKEND:
             self._backend = _local_completion_backend
         elif isinstance(self.adapter, DeepSeekAdapter):
