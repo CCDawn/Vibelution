@@ -239,6 +239,9 @@ def _candidate(row, patches, report, memo=None):
             )
             report["duplicates"] = report.get("duplicates", 0) + int(hit)
         report[outcome] += 1
+        if outcome == "noGain" and len(live) >= length:
+            detail = "equalLength" if len(live) == length else "longer"
+            report[detail] = report.get(detail, 0) + 1
         if alt and len(live) < best:
             best, cell = len(live), alt
     report["accepted"] += int(best < length)

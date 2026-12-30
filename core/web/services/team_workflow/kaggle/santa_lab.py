@@ -31,6 +31,7 @@ BRIEF = """你是 Santa 2026 科研负责人和算法作者，在离线隔离环
 不是从旧列表选名称。family 固定 authored。mechanism 自命中文算法名。note 说明核心推导和与前轮的区别。
 设计时先比较 lessons 的失败原因。nearest 必须填最接近的 id，空列表填 first。subject 用短语概括受改动对象，transform 概括核心变换，均限24字，同义请沿用历史用词。
 difference 指出与 nearest 的可验证区别及预期改变的实测计数。只换名称、判定顺序、超参无效。stage=probe 是自测或准入失败，允许按反馈修复，未进行正式计分。
+noGain 表示未净省。equalLength 和 longer 是其中有效图等长和变长的次数，未分项时不得推断持平。
 优先用小程序和一个简单正例快速取得证据。告知两岗其参数在代码中的真实作用，不能虚构没有采集的指标。前轮零收益必须换实质机制，不准只改参数、变量名或题段。若收到debug，请根据错误修复完整程序并让自测通过。
 method 和 engineer 分别给 DS 两位作者具体的可检验参数设计指导，清楚写明参数的实际作用；同一题集两路独立实验。falsifier 说明停止条件。
 以上短字段各单行100字以内，falsifier限70字，不要尖括号。
@@ -167,6 +168,12 @@ def evidence(record, *, failed_only=False):
                     "accepted",
                 )
             }
+            # Older runs recorded only the aggregate. Do not infer a tie.
+            if counts["noGain"]:
+                equal = sum(m.get("equalLength", 0) for m in reports.values())
+                longer = sum(m.get("longer", 0) for m in reports.values())
+                if equal + longer == counts["noGain"]:
+                    counts.update(equalLength=equal, longer=longer)
             row.update(
                 stage="measured" if reports else "rejected",
                 outcome=counts if reports else "未准入",

@@ -303,3 +303,45 @@ def test_probe_failure_scoped_to_same_owner_data_and_no_score(tmp_path):
         run.record = {**identity, **bad}
         assert santa_recall._prior(run, prior, b"abc", rows) is None
     assert len(rows) == 1
+
+
+def test_no_gain_remembers_equal_and_longer_without_inferring_old_outcomes():
+    from collections import Counter
+
+    from core.infrastructure.canonical_json import sha256_hex
+    from core.web.services.team_workflow.kaggle import santa_lab
+
+    row = lab.fixture(CASE)
+    tied = [
+        [7, "+", 2, 5],
+        [9, "+", 7, 2],
+        [14, "+", 9, 5],
+        [16, "+", 9, 7],
+        [21, "+", 16, 5],
+    ]
+    longer = [*tied[:-1], [18, "+", 16, 2], [21, "+", 18, 3]]
+    stats = Counter()
+    assert lab._candidate(row, [tied, longer], stats)[1] == 5
+    assert stats["noGain"] == 2 and stats["equalLength"] == stats["longer"] == 1
+    program = {"A": stats}
+    dec = answer()
+    record = {
+        "calls": [
+            {
+                "callNo": 1,
+                "role": "lead",
+                "status": "done",
+                "decision": dec,
+                "receipt": {"replyHash": sha256_hex(dec)},
+            }
+        ],
+        "probes": [{"call": 1}],
+        "history": [{"design": {"call": 1}, "program": program, "stepsSaved": 0}],
+    }
+    counts = santa_lab.memory(record)[0]["outcome"]
+    assert counts["longer"] == counts["equalLength"] == 1
+    program["A"] = {"noGain": 2}
+    legacy = santa_lab.memory(record)[0]["outcome"]
+    assert (
+        legacy["noGain"] == 2 and "equalLength" not in legacy and "longer" not in legacy
+    )
