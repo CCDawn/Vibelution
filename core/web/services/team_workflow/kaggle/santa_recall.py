@@ -190,9 +190,16 @@ def recall(run, puzzles, initial, baseline):
                 folders.append((folder.stat().st_mtime_ns, folder))
             except OSError:
                 continue
-    # Short failed runs must not displace a proven incumbent. Bound the
-    # metadata scan and replay at most four verified experiments as before.
+    # Only four verified runs can supply a program. In net search older
+    # replays may still disqualify failed directions. Never trust cached
+    # observations without checking the original program and both arms.
     verified = []
+    missing = (
+        set(santa_joint.EXCHANGES)
+        if (run.record.get("director") or {}).get("netSearch")
+        else set()
+    )
+    older = []
     for _, folder in sorted(folders, reverse=True)[:12]:
         run.check()
         try:
@@ -200,9 +207,19 @@ def recall(run, puzzles, initial, baseline):
         except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError):
             continue
         if prior:
-            verified.append((folder.name, prior))
-            if len(verified) == 4:
+            prior_rows = prior[0] or []
+            if len(verified) < 4:
+                verified.append((folder.name, prior))
+            else:
+                older.append(
+                    [x for x in prior_rows if x["plan"].get("strategy") in missing]
+                )
+            if missing:
+                missing.difference_update(x["plan"].get("strategy") for x in prior_rows)
+            if len(verified) == 4 and not missing:
                 break
+    for group in reversed(older):
+        rows.extend(group)
     for run_id, (prior_rows, score, candidate) in reversed(verified):
         # A new public baseline changes the gains. Keep verified solutions,
         # but never carry over claims about their marginal value.

@@ -355,3 +355,56 @@ def test_cone_reverse_subtraction_single_helper():
     report = {}
     alt = santa_joint.candidate(puzzle, cell, recipe("cone_short"), evidence=report)
     assert santa._replay("new", puzzle, alt) == 2 and report["oneNew"] == 1
+
+
+@pytest.mark.parametrize("net,count", [(True, 5), (False, 4)])
+def test_fifth_replayed_run_can_retire_an_arm_but_not_supply_a_program(
+    tmp_path, monkeypatch, net, count
+):
+    import os
+    from types import SimpleNamespace
+
+    from core.web.services.team_workflow.kaggle import santa_recall
+
+    run = SimpleNamespace(
+        home=tmp_path,
+        folder=tmp_path / "next",
+        record={"director": {"netSearch": net}},
+        check=lambda: None,
+    )
+    folders = []
+    for i in range(7):
+        f = tmp_path / f"{i:032x}"
+        f.mkdir()
+        os.utime(f, (100 + i, 100 + i))
+        folders.append(f)
+
+    def prior(run, folder, puzzles):
+        i = folders.index(folder)
+        if i == 0:
+            return None, 10, b"other baseline"
+        if i == 1:
+            raise ValueError("mismatched artifact")
+        return (
+            [
+                {
+                    "plan": recipe(santa_joint.EXCHANGES[i]),
+                    "gain": 0,
+                    "unique": 0,
+                    "source": folder.name,
+                    "round": 1,
+                    "arm": "A",
+                }
+            ],
+            10 if i == 2 else 100,
+            b"old",
+        )
+
+    monkeypatch.setattr(santa_recall, "_prior", prior)
+    monkeypatch.setattr(santa_recall.experience, "window", lambda rows: rows)
+    original = b"current"
+    assert santa_recall.recall(run, b"data", original, 100) is original
+    assert [x["source"] for x in run.record["recall"]] == [
+        f.name for f in folders[-count:]
+    ]
+    assert run.record["resumedFrom"] is None
