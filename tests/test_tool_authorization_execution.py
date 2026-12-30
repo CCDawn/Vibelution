@@ -1077,3 +1077,145 @@ def test_install_execution_authorization_records_sub_anchor_timing():
         assert isinstance(value, int) and value >= 0
 
     tool_authorization_service.clear_execution_authorization()
+
+
+@pytest.fixture
+def public_paper_turn(monkeypatch):
+    from core.web.services import tool_catalog
+    from core.web.services.session import tool_approvals
+
+    approvals = []
+
+    def capture_approval(**request):
+        approvals.append(request)
+        return tool_approvals.ToolApprovalOutcome(False, "approval_denied", "operator approval required")
+
+    monkeypatch.setattr(tool_approvals, "authorize_or_wait", capture_approval)
+    monkeypatch.delenv("VIBELUTION_PUBLIC_PAPER_AGENTS", raising=False)
+
+    def install(*, collaboration="build", **policy):
+        runtime = _dedupe_runtime_fixture()
+        runtime.update(
+            sessionId="paper-session",
+            roomId="paper-team-room",
+            collaborationMode={"mode": collaboration},
+        )
+        names = ("paper_search_tool", "web_search_tool")
+        runtime["toolPolicy"].update(allowedTools=list(names), **policy)
+        monkeypatch.setattr(agent_directory_service, "current_agent_runtime", lambda: runtime)
+        report = tool_authorization_service.resolve_enforced_authorization(
+            runtime=runtime,
+            registry_payload={
+                "registryVersion": 1,
+                "registryFingerprint": "paper-test-registry",
+                "descriptors": [
+                    tool_catalog.build_tool_descriptor(name, args_schema={"type": "object"}).public_projection()
+                    for name in names
+                ],
+                "tools": [
+                    {"name": name, "enabled": True, "runtimeActive": True, "llmVisible": True}
+                    for name in names
+                ],
+            },
+        )
+        tool_authorization_service.install_execution_authorization(report, runtime=runtime)
+        return approvals
+
+    return install
+
+
+@pytest.mark.parametrize(
+    "args",
+    [{"topic": "continuous thought machines"}, {"topic": "连续思维机器", "max_results": 8}],
+)
+def test_listed_team_agent_dispatches_public_paper_search(monkeypatch, public_paper_turn, args):
+    monkeypatch.setenv("VIBELUTION_PUBLIC_PAPER_AGENTS", "another-agent, agent-dedupe ")
+    approvals = public_paper_turn(maxCallsPerTurn=1)
+    executor = ToolExecutor()
+    searches = []
+    scenes = []
+    executor.register_tool("paper_search_tool", lambda **kwargs: searches.append(kwargs) or "papers")
+    monkeypatch.setattr(tool_executor_module, "_record_tool_scene_event", lambda *a, **kw: scenes.append(kw))
+
+    assert executor.execute("paper_search_tool", args, tool_call_id="paper-call") == ("papers", None)
+    assert searches == [args]
+    assert approvals == []
+    assert any(row.get("fields", {}).get("code") == "public_paper_search_auto_approved" for row in scenes)
+
+    result = tool_authorization_service.authorize_tool_execution(
+        tool_name="paper_search_tool", tool_call_id="paper-over-budget", tool_args=args,
+    )
+    assert result.code == "call_budget_exhausted"
+
+
+@pytest.mark.parametrize(
+    ("agents", "args"),
+    [
+        (None, {"topic": "continuous thought machines"}),
+        ("", {"topic": "continuous thought machines"}),
+        ("agent-dedupe-extra,Agent-dedupe,agent-*", {"topic": "continuous thought machines"}),
+        ("agent-dedupe", {"topic": "https://example.test/paper"}),
+        ("agent-dedupe", {"topic": "continuous thought machines\n"}),
+        ("agent-dedupe", {"topic": "/private/project/report.pdf"}),
+        ("agent-dedupe", {"topic": "连续思维机器 内部项目"}),
+        ("agent-dedupe", {"topic": "continual learning token=private"}),
+        ("agent-dedupe", {"topic": ["continuous thought machines"]}),
+        ("agent-dedupe", {"topic": "continuous thought machines", "include_domains": "example.test"}),
+        ("agent-dedupe", {"topic": "continuous thought machines", "year_hint": "2025"}),
+        ("agent-dedupe", {"topic": "continuous thought machines", "parent_query_id": "private-query"}),
+        ("agent-dedupe", {"topic": "continuous thought machines", "url": "https://example.test"}),
+        ("agent-dedupe", {"topic": "continuous thought machines", "max_results": 0}),
+        ("agent-dedupe", {"topic": "continuous thought machines", "max_results": 9}),
+        ("agent-dedupe", {"topic": "continuous thought machines", "max_results": True}),
+        ("agent-dedupe", {"topic": "continuous thought machines", "max_results": "8"}),
+    ],
+)
+def test_public_paper_search_outside_exception_uses_normal_approval(monkeypatch, public_paper_turn, agents, args):
+    if agents is not None:
+        monkeypatch.setenv("VIBELUTION_PUBLIC_PAPER_AGENTS", agents)
+    approvals = public_paper_turn()
+
+    result = tool_authorization_service.authorize_tool_execution(
+        tool_name="paper_search_tool", tool_call_id="paper-call", tool_args=args,
+    )
+
+    assert not result.allowed
+    assert result.code == "approval_denied"
+    assert len(approvals) == 1
+    assert approvals[0]["approval"] == "on_request"
+    assert approvals[0]["tool_args"] == args
+
+
+@pytest.mark.parametrize(
+    ("tool", "policy", "reason", "mode"),
+    [
+        ("paper_search_tool", {"approvalOverrides": {"paper_search_tool": "always"}}, "approval_denied", "always"),
+        ("web_search_tool", {}, "approval_denied", "on_request"),
+        ("paper_search_tool", {"networkAccess": "none"}, "tool_not_executable", None),
+        ("paper_search_tool", {"blockedTools": ["paper_search_tool"]}, "tool_not_executable", None),
+    ],
+)
+def test_public_paper_exception_keeps_existing_policy(monkeypatch, public_paper_turn, tool, policy, reason, mode):
+    monkeypatch.setenv("VIBELUTION_PUBLIC_PAPER_AGENTS", "agent-dedupe")
+    approvals = public_paper_turn(**policy)
+
+    result = tool_authorization_service.authorize_tool_execution(
+        tool_name=tool, tool_call_id="paper-call", tool_args={"topic": "continual learning"},
+    )
+
+    assert not result.allowed
+    assert result.code == reason
+    assert [request["approval"] for request in approvals] == ([mode] if mode else [])
+
+
+def test_public_paper_exception_respects_collaboration_deny(monkeypatch, public_paper_turn):
+    monkeypatch.setenv("VIBELUTION_PUBLIC_PAPER_AGENTS", "agent-dedupe")
+    approvals = public_paper_turn(collaboration="auto")
+
+    result = tool_authorization_service.authorize_tool_execution(
+        tool_name="paper_search_tool", tool_call_id="paper-call", tool_args={"topic": "continual learning"},
+    )
+
+    assert not result.allowed
+    assert result.code == "collaboration_mode_denied"
+    assert approvals == []

@@ -6,6 +6,7 @@ from collections import Counter, OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+import os
 from threading import Lock, local
 from time import perf_counter
 from typing import Any, Callable, Mapping, Sequence
@@ -816,6 +817,34 @@ def _empty_terminal_wait_session_id(
     return ""
 
 
+# Exact public phrases keep arbitrary model or project text out of unattended
+# provider requests. This exception does not change the tool's general schema.
+_PUBLIC_PAPER_TOPICS = frozenset({
+    "continuous thought machines", "连续思维机器",
+    "continual learning", "持续学习",
+    "catastrophic forgetting", "灾难性遗忘",
+    "transformer kv cache", "Transformer 键值缓存",
+    "long context language models", "长上下文语言模型",
+    "recurrent language models", "循环语言模型",
+})
+
+
+def _public_paper_search_approved(agent_id: str, args: Mapping[str, Any]) -> bool:
+    configured_agents = os.environ.get("VIBELUTION_PUBLIC_PAPER_AGENTS", "")
+    if agent_id not in {value.strip() for value in configured_agents.split(",") if value.strip()}:
+        return False
+    if args.keys() - {"topic", "max_results"}:
+        return False
+    topic = args.get("topic")
+    max_results = args.get("max_results", 8)
+    return (
+        isinstance(topic, str)
+        and topic in _PUBLIC_PAPER_TOPICS
+        and type(max_results) is int
+        and 1 <= max_results <= 8
+    )
+
+
 def authorize_tool_execution(
     *,
     tool_name: str,
@@ -1087,7 +1116,18 @@ def authorize_tool_execution(
     if normalized_tool == "desktop_control_tool":
         approval_requirement = ("always", "execute")
         approval_permission_preset = "request_approval"
-    if approval_requirement is not None:
+    if (
+        normalized_tool == "paper_search_tool"
+        and approval_requirement == ("on_request", "network")
+        and not external_task_id
+        and (collaboration is None or collaboration.decision == "inherit")
+        and approval_permission_preset in {"request_approval", "auto_review"}
+        and runtime_turn_id
+        and _coerce_text(runtime.get("sessionId")).strip()
+        and _public_paper_search_approved(context.agent_id, tool_args or {})
+    ):
+        approval_code = "public_paper_search_auto_approved"
+    elif approval_requirement is not None:
         from core.web.services.session.tool_approvals import (
             ToolApprovalError,
             authorize_or_wait,
