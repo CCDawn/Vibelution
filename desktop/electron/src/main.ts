@@ -28,6 +28,7 @@ import {
   parseDesktopCliArgs,
   parseDesktopLifecycleLaunchMetadata
 } from "./cli/desktopCli.js";
+import { LauncherProjects, serverProjects } from "./launch/launcherProjects.js";
 import { IPC_CHANNELS } from "./ipc.js";
 import { linuxAssistantJob } from "./assistant/linuxAssistantJob.js";
 import { AssistantHost } from "./assistant/assistantHost.js";
@@ -502,7 +503,14 @@ const launcherStateStore = new LauncherStateStore(
     // This observer consumes native _capture envelopes, before store projection.
     // Failed or legacy/unknown sources carry no permission-changing authority.
     if (assistantInventory.ok && !("legacy" in assistantInventory)) {
-      void launcherAssistantProjects?.reconcile(assistantInventory.value).catch(() => console.warn("ASSISTANT_REGISTRY_UPDATE_FAILED"));
+      const connection = launcherAssistantProjects;
+      const before = connection?.appliedRevision;
+      void connection?.reconcile(assistantInventory.value).then(() => {
+        if (connection !== launcherAssistantProjects || before === connection.appliedRevision) return;
+        const payload = { ...launcherStateStore.snapshot(), projectInventoryChanged: true };
+        if (!windowProvider?.sendToLauncher(IPC_CHANNELS.launcherStateChanged, payload))
+          assistantLauncherWindowProvider?.sendToLauncher(IPC_CHANNELS.launcherStateChanged, payload);
+      }).catch(() => console.warn("ASSISTANT_REGISTRY_UPDATE_FAILED"));
     }
     return {
       status: state.status,
@@ -3281,6 +3289,7 @@ async function flushPendingPublicDeepLinks(): Promise<void> {
 
 async function completeAssistantOnlyStartup(startup: Promise<void>, argv: readonly string[]): Promise<void> {
   await startup;
+  await restoreLastProject();
   residentDeepLinksReady = true;
   const rawUrl = findVibelutionDeepLinkArg(argv);
   if (rawUrl) await handlePublicDeepLinkUrl(rawUrl, "startup");
@@ -7897,6 +7906,7 @@ function resolveLauncherIpcHost() {
 
 ipcMain.handle(IPC_CHANNELS.launcherInvoke, async (event, payload: LauncherIpcInvokePayload) => {
   if (!isTrustedLauncherControlFrame(event)) throw new Error("blocked launcher window sender");
+  if (projectRecall && typeof payload?.path === "string" && payload.path.split(/[?#]/, 1)[0] === "branch-instances") await projectRecall;
   if ((!launcherBootstrap || !windowProvider) && payload?.schemaVersion === 1 && typeof payload.path === "string"
       && payload.path.split(/[?#]/, 1)[0] === "branch-instances"
       && (!payload.init?.method || payload.init.method === "GET")) {
@@ -7996,27 +8006,67 @@ ipcMain.handle(IPC_CHANNELS.returnToDesktop, (event) => {
   window.close();
 });
 
-let assistantProjectSelection: Promise<{ connected: boolean }> | null = null;
-ipcMain.handle(IPC_CHANNELS.selectProject, (event) => {
+function launcherProjects() {
+  return new LauncherProjects(app.getPath("userData"), {
+    registered: () => {
+      const profile = resolveDesktopLaunchSettings({
+        env: process.env, cliArgs: { ...desktopCliArgs, assistant: false }, fileExists: () => false,
+        resourcesRoot: process.resourcesPath, userDataRoot: app.getPath("userData"),
+      });
+      return [...(launcherAssistantProjects?.integrationRoots() ?? []), profile.workspaceRoot];
+    },
+    instances: async () => Object.values((await readRegistry(instancesRegistryPath())).instances)
+      .map(entry => entry.projectRoot || ""),
+    server: serverProjects,
+  });
+}
+
+let projectRecall: Promise<void> | undefined;
+let assistantProjectSelection: Promise<{ connected: boolean; remembered?: boolean }> | null = null;
+async function restoreLastProject() {
+  if (shutdownApproved || windowProvider || assistantProjectSelection || projectControlPlaneStartup) return;
+  projectRecall = (async () => {
+    const root = await launcherProjects().restore();
+    if (!root || shutdownApproved || windowProvider || assistantProjectSelection || projectControlPlaneStartup) return;
+    // Management only: do not reap, launch a backend, or replay old requests.
+    if (await ensureProjectControlPlane(root, true) && !shutdownApproved) startProjectControlPlaneObservers();
+  })().catch(() => console.warn("launcher.project.restore_unavailable"));
+  try { await projectRecall; } finally { projectRecall = undefined; }
+}
+
+ipcMain.handle(IPC_CHANNELS.listProjects, (event) => {
+  if (!isTrustedLauncherControlFrame(event)) throw new Error("blocked launcher window sender");
+  return launcherProjects().list();
+});
+
+ipcMain.handle(IPC_CHANNELS.selectProject, (event, id?: unknown) => {
   if (!isTrustedLauncherControlFrame(event)) {
     throw new Error("blocked launcher window sender");
   }
   if (assistantProjectSelection) return assistantProjectSelection;
   const operation = (async () => {
     if (shutdownApproved) return { connected: false };
+    if (projectRecall) await projectRecall;
+    if (shutdownApproved) return { connected: false };
     if (windowProvider && launcherBootstrap) return { connected: true };
-    const selection = await dialog.showOpenDialog({ title: "选择要管理的 Vibelution 项目", properties: ["openDirectory"] });
-    if (selection.canceled || selection.filePaths.length !== 1 || shutdownApproved) return { connected: false };
-    const root = selection.filePaths[0];
-    try {
-      if (!statSync(root).isDirectory() || !statSync(join(root, "core", "launcher")).isDirectory()
-        || !statSync(join(root, "web", "package.json")).isFile()) throw new Error();
-    } catch { throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE"); }
+    const catalog = launcherProjects();
+    let root: string;
+    if (id !== undefined) {
+      if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) throw new Error("ASSISTANT_PROJECT_UNAVAILABLE");
+      root = await catalog.resolveChoice(id);
+    } else {
+      const selection = await dialog.showOpenDialog({ title: "选择要管理的 Vibelution 项目", properties: ["openDirectory"] });
+      if (selection.canceled || selection.filePaths.length !== 1 || shutdownApproved) return { connected: false };
+      try { root = await catalog.validateFolder(selection.filePaths[0]); }
+      catch { throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE"); }
+    }
+    if (shutdownApproved) return { connected: false };
     if (!await ensureProjectControlPlane(root, true) || shutdownApproved) throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE");
+    const remembered = await catalog.remember(root).then(() => true, () => false);
     await windowProvider!.openLauncher();
     await flushPendingPublicDeepLinks();
     startProjectControlPlaneObservers();
-    return { connected: true };
+    return { connected: true, remembered };
   })();
   assistantProjectSelection = operation;
   void operation.finally(() => { if (assistantProjectSelection === operation) assistantProjectSelection = null; }).catch(() => undefined);

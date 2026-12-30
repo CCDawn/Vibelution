@@ -1,3 +1,4 @@
+import {activityLabel} from "./useProjectActivity";
 import {LauncherTaskCenter} from "./LauncherTaskCenter";
 import {useEffect,useState} from "react";
 import {Bot,LoaderCircle,UsersRound} from "lucide-react";
@@ -44,32 +45,43 @@ export function LauncherAssistantTaskSidebar({lang="zh",onNavigate}:{lang?:"zh"|
  const model=useLauncherTasks();
  const [chosen,setChosen]=useState<{identity:string|undefined;group:Group}|null>(null);const copy=COPY[lang];
  const groups:Group[]=["attention","active","ended"];
- const initial=groups.find(value=>model?.tasks.some(task=>taskGroup(task)===value))??"attention";
- const settled=Boolean(model?.enabled&&!model.loading&&!model.refreshing);
+ const activity=model?.activity;
+ const entries=activity?.entries??[];
+ const initial=groups.find(value=>(value==="active" && entries.length) || model?.tasks.some(task=>taskGroup(task)===value))??"attention";
+ const settled=Boolean(model?.enabled&&!model.loading&&!model.refreshing&&!activity?.pending);
  const warning=model?.unavailable?copy.unavailable:model?.teamUnavailable?copy.teamUnavailable:model?.partial?copy.teamPartial:model?.invalid?copy.invalid:"";
  const hostedNotices=usePublishLauncherNotices([]);
  useEffect(()=>{
-  if(model&&settled&&chosen?.identity!==model.identity)setChosen({identity:model.identity,group:initial});
-  else if(model&&settled&&!chosen)setChosen({identity:model.identity,group:initial});
- },[model?.identity,settled,initial,chosen]);
+  if(model&&settled&&(model.tasks.length||entries.length)&&chosen?.identity!==model.identity)setChosen({identity:model.identity,group:initial});
+ },[model?.identity,model?.tasks.length,entries.length,settled,initial,chosen]);
  if(!model)return null;
  const count=(group:Group)=>{
-  const known=model.tasks.filter(task=>taskGroup(task)===group).length;
+  const known=model.tasks.filter(task=>taskGroup(task)===group).length+(group==="active"?entries.length:0);
   if(model.loading&&!model.tasks.length)return "…";
-  if(!known&&(!model.enabled||model.unavailable||model.teamUnavailable))return "—";
+  if(!known&&(activity?.unknown||!model.enabled||model.unavailable||model.teamUnavailable))return "—";
   return known;
  };
  const group=chosen&&chosen.identity===model.identity?chosen.group:initial;
+ const native=group==="active"?entries:[];
  const filtered=model.tasks.filter(task=>taskGroup(task)===group);
+ const size=filtered.length+native.length;
  return <section className={styles.root} aria-label={copy.label} data-assistant-task-cards>
   <LauncherTaskCenter lang={lang} onNavigate={onNavigate}/>
+  {activity && <p role="status" className={styles.scope}>{activity.summary(lang==="zh")}</p>}
   <VTabs value={group} onValueChange={value=>setChosen({identity:model.identity,group:value as Group})} aria-label={lang==="zh"?"任务分类":"Task categories"}
    className={styles.tabs} listClassName={styles.tabList} triggerClassName={styles.tab}
    items={groups.map(value=>({id:value,label:(value==="attention"?(lang==="zh"?"待处理":"Needs you"):copy[value])+" "+count(value)}))}/>
   {warning&&!hostedNotices?<div className={styles.notice} role="status"><span>{warning}</span><VButton variant="ghost" density="compact" isPending={model.refreshing} onClick={()=>{void model.refresh();}}>{copy.refresh}</VButton></div>:null}
   {model.loading&&!model.tasks.length?<div role="status" aria-label={copy.loading} className={styles.list}><VSkeleton className="h-12"/><VSkeleton className="h-12"/></div>:null}
-  <div className={filtered.length?styles.list:styles.emptyList} data-task-group={group}>{filtered.slice(0,model.shown).map(task=><TaskRow key={task.id} task={task} lang={lang} onNavigate={onNavigate}/>)}</div>
-  {!model.loading&&!warning&&!filtered.length?<p className={styles.empty}>{lang==="zh"?"暂无此类任务":"No tasks in this category"}</p>:null}
-  {filtered.length>model.shown||model.hasNextPage?<VButton variant="ghost" density="compact" isPending={model.loadingMore} onClick={()=>{void model.more(group);}}>{copy.more}</VButton>:null}
+  <div className={size?styles.list:styles.emptyList} data-task-group={group}>{filtered.slice(0,model.shown).map(task=><TaskRow key={task.id} task={task} lang={lang} onNavigate={onNavigate}/>)}
+   {native.slice(0,Math.max(0,model.shown-filtered.length)).map(({key,task,name})=>
+    <div key={key} className={styles.indexRow}>
+     <strong className={agentStyles.agentTitle} title={name}>{name}</strong>
+     <span>{activityLabel(task,lang==="zh")}</span>
+     <small>{new Date(task.updatedAt).toLocaleString(lang)}</small>
+    </div>)}
+  </div>
+  {!model.loading&&!warning&&!size&&!activity?.unknown?<p className={styles.empty}>{lang==="zh"?"暂无此类任务":"No tasks in this category"}</p>:null}
+  {size>model.shown||model.hasNextPage?<VButton variant="ghost" density="compact" isPending={model.loadingMore} onClick={()=>{void model.more(group);}}>{copy.more}</VButton>:null}
  </section>;
 }

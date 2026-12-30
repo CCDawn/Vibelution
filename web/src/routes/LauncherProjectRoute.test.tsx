@@ -21,7 +21,7 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
 });
-afterEach(async () => { await act(async () => root.unmount()); host.remove(); client.clear(); });
+afterEach(async () => { vi.unstubAllGlobals(); await act(async () => root.unmount()); host.remove(); client.clear(); });
 async function render() {
   await act(async () => root.render(<QueryClientProvider client={client}><LauncherProjectRoute /></QueryClientProvider>));
   await vi.waitFor(() => { expect(getLauncherBranchInstances).toHaveBeenCalled(); });
@@ -34,6 +34,22 @@ function selectButton() {
 }
 
 describe("Launcher project selection", () => {
+  it("offers known roots and selects by id only, leaving missing roots disabled", async () => {
+    vi.mocked(getLauncherBranchInstances).mockRejectedValue(new Error("LAUNCHER_PROJECT_NOT_SELECTED"));
+    vi.stubGlobal("vibelutionLauncher", {listProjects: async () => ({partial:true, projects:[
+      {id:"current",name:"Current",root:"/projects/current",source:"server",available:true,recent:true},
+      {id:"offline",name:"Offline",root:"/projects/offline",source:"registered",available:false,recent:false},
+    ]})});
+    vi.mocked(selectLauncherProject).mockRejectedValue(new Error("private"));
+    await render();
+    await vi.waitFor(()=>expect(host.textContent).toContain("上次选择 · 服务器"));
+    expect(host.textContent).toContain("部分项目来源暂时不可用");
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="打开 Offline"]')?.disabled).toBe(true);
+    await act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="打开 Current"]')!.click());
+    expect(selectLauncherProject).toHaveBeenCalledWith("current");
+    expect(host.textContent).toContain("无法打开项目");
+    expect(host.textContent).not.toContain("private");
+  });
   it("keeps the unselected state without invalidating data when the selection is cancelled", async () => {
     vi.mocked(getLauncherBranchInstances).mockRejectedValue(new Error("LAUNCHER_PROJECT_NOT_SELECTED"));
     vi.mocked(selectLauncherProject).mockResolvedValue({ connected: false });

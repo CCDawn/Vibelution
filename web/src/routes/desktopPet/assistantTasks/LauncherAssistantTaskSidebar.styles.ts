@@ -1,5 +1,6 @@
 const styles={
  root:"flex h-full min-h-0 min-w-0 flex-col gap-2",
+ indexRow:"grid min-w-0 gap-0.5 px-2 py-2 text-vui-xs text-vui-fg-secondary",
  scope:"m-0 px-1 text-vui-xs font-medium text-vui-fg-secondary",
  tabs:"min-w-0 !gap-0",
  tabList:"!flex w-full !flex-nowrap !gap-0 !p-0.5",

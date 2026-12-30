@@ -12,7 +12,7 @@ if (declarations.length !== names.length) throw new Error("Missing deep link han
 
 function fixture() {
   const context: Record<string, any> = {
-    pendingPublicDeepLinks: [], residentDeepLinksReady: false, windowProvider: null,
+    restoreLastProject: vi.fn(), pendingPublicDeepLinks: [], residentDeepLinksReady: false, windowProvider: null,
     launcherBootstrap: null, findVibelutionDeepLinkArg, parsePublicVibelutionDeepLink,
     requestOpenLauncherFromAssistant: vi.fn(async () => ({ opened: true })),
     recordElectronSupervisorEvent: vi.fn(async () => undefined),

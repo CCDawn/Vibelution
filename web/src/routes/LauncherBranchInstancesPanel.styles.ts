@@ -30,6 +30,7 @@ const styles = {
   panelHeader:
     "flex min-w-0 shrink-0 items-start justify-between gap-3 px-6 py-5 max-[640px]:px-4",
   panelEyebrow: "m-0 [font-size:var(--vui-font-xs)] uppercase tracking-[0.08em] text-vui-fg-tertiary",
+  projectName: "min-w-0 truncate text-vui-sm text-vui-fg-secondary",
   panelHeaderActions: "ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5",
   controlWindow: "m-0 flex min-w-0 items-center gap-1.5 [font-size:var(--vui-font-xs)] text-vui-fg-secondary",
   filterRow: "flex min-w-0 shrink-0 flex-wrap items-center gap-3 px-6 pb-4 max-[640px]:px-4",

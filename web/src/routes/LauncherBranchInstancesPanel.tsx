@@ -65,6 +65,7 @@ type LauncherBranchInstancesPanelProps = {
   selectedId: string;
   onSelect: (id: string) => void;
   pendingOperation?: LifecyclePendingInput;
+  projectRoot?: string;
   launcherTitle?: string;
   launcherOnline?: boolean;
   launcherReading?: boolean;
@@ -96,6 +97,7 @@ export function LauncherBranchInstancesPanel({
   items,
   onSelect,
   pendingOperation,
+  projectRoot,
   launcherTitle,
   launcherOnline = false,
   launcherReading = false,
@@ -706,6 +708,7 @@ export function LauncherBranchInstancesPanel({
       {detailItem ? <LauncherBranchDetailPanel item={detailItem} zh={zh} pending={pendingOperation} actions={renderLifecycleActions(detailItem)} onBack={() => setDetailId(null)} /> : <>
       <header className={styles.panelHeader}>
         <h1 className={styles.heading}>{zh ? "项目与分支" : "Projects and branches"}</h1>
+        {projectRoot && <span className={styles.projectName} title={projectRoot}>{projectRoot.split(/[\\/]/).filter(Boolean).at(-1)}</span>}
         <div className={styles.panelHeaderActions}>{launcherReading || !launcherOnline ? <span role="status" className={styles.connectionStatus}>{launcherReading ? labels.reading : labels.offline}</span> : null}{headerAction}</div>
       </header>
       <div className={styles.filterRow}>

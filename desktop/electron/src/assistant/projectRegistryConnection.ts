@@ -164,6 +164,10 @@ export class AssistantProjectRegistryConnection {
     return value as RecoveryMarker;
   }
 
+  get appliedRevision(): number { return this.acknowledgedRevision; }
+
+  integrationRoots(): string[] { this.assertOpen(); return this.registry.integrationRoots(); }
+
   /** Trusted main callers only; both reads retain disk/physical-root validation. */
   snapshot(): AssistantProjectRegistrySnapshot { this.assertOpen(); return this.registry.snapshot(); }
   registration(projectId: string): AssistantProjectRegistration | null { this.assertOpen(); return this.registry.registration(projectId); }

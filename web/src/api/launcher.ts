@@ -36,7 +36,16 @@ export class LauncherProjectNotSelectedError extends Error {
 export function isLauncherProjectNotSelected(error: unknown): boolean {
   return error instanceof LauncherProjectNotSelectedError || (error instanceof Error && error.message === "LAUNCHER_PROJECT_NOT_SELECTED");
 }
-type LauncherWindowActions = { returnToDesktop?: () => Promise<void>; selectProject?: () => Promise<{ connected: boolean }> };
+type ProjectSelection = { connected: boolean; remembered?: boolean };
+type LauncherProjects = {
+  projects: { id: string; name: string; root: string; source: "recent"|"server"|"registered"|"instance"; recent: boolean; available: boolean }[];
+  partial: boolean;
+};
+type LauncherWindowActions = {
+  returnToDesktop?: () => Promise<void>;
+  listProjects?: () => Promise<LauncherProjects>;
+  selectProject?: (id?: string) => Promise<ProjectSelection>;
+};
 function launcherWindowActions(): LauncherWindowActions {
   const bridge = (globalThis as { vibelutionLauncher?: LauncherWindowActions }).vibelutionLauncher;
   if (!bridge) throw new Error("请在桌面 Launcher 中使用此操作。");
@@ -47,10 +56,14 @@ export function returnLauncherToDesktop(): Promise<void> {
   if (!bridge.returnToDesktop) return Promise.reject(new Error("当前 Launcher 需要更新后才能返回桌宠。"));
   return bridge.returnToDesktop();
 }
-export function selectLauncherProject(): Promise<{ connected: boolean }> {
+export async function listLauncherProjects(): Promise<LauncherProjects> {
+  const bridge = (globalThis as { vibelutionLauncher?: LauncherWindowActions }).vibelutionLauncher;
+  return bridge?.listProjects?.() ?? { projects: [], partial: false };
+}
+export function selectLauncherProject(id?: string): Promise<ProjectSelection> {
   const bridge = launcherWindowActions();
   if (!bridge.selectProject) return Promise.reject(new Error("当前 Launcher 需要更新后才能选择项目。"));
-  return bridge.selectProject();
+  return id === undefined ? bridge.selectProject() : bridge.selectProject(id);
 }
 /**
  * Client-synthesized start-block code, stamped onto legacy branch-instance
@@ -151,6 +164,7 @@ export type LauncherWorktreeDryRunItem = {
 };
 
 export type LauncherStateSnapshotV1 = {
+  projectInventoryChanged?: boolean;
   schemaVersion: 1;
   revision: number;
   observedAt: string;
