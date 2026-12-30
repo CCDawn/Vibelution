@@ -21,6 +21,7 @@ from core.research.kaggle import (
 from core.research.kaggle.channels import digest
 
 from . import (
+    santa_cpp_lab,
     santa_director,
     santa_lab,
     santa_native,
@@ -399,12 +400,19 @@ def _standard(run, puzzles, current, plans, verdict, source, memo):
     return candidates, clocks, reports
 
 
-def _evaluate(run, puzzles, current, plans, verdict, source=None, memo=None, rows=None):
+def _evaluate(
+    run, puzzles, current, plans, verdict, source=None, memo=None, rows=None, peer=None
+):
     view = run.view
     n = view.round
     view.phase = "evaluate"
     run.save()
-    if source is not None and (run.record.get("director") or {}).get("variants"):
+    cpp = bool((run.record.get("director") or {}).get("cpp"))
+    if cpp:
+        candidates, clocks, reports = santa_cpp_lab.evaluate(
+            run, puzzles, current, source, peer, plans, verdict, _store
+        )
+    elif source is not None and (run.record.get("director") or {}).get("variants"):
         candidates, clocks, reports = santa_variants.evaluate(
             puzzles,
             rows,
@@ -431,8 +439,10 @@ def _evaluate(run, puzzles, current, plans, verdict, source=None, memo=None, row
         if any(santa_joint.scheduling(plans[k].get("strategy", "")) for k in candidates)
         else None
     )
+    if cpp:
+        stats["native"] = reports
     for key, raw in candidates.items():
-        if source is not None:
+        if source is not None and not cpp:
             report = reports[key]
             actual = sum(
                 a < b
@@ -482,6 +492,9 @@ def _evaluate(run, puzzles, current, plans, verdict, source=None, memo=None, row
     view.best = stats["best"]
 
     def measured(key):
+        if cpp and key in reports:
+            m = reports[key]
+            return f" · {'无外部候选' if key == 'A' else '允许公开对照'} · 自身起点减少 {m['saved']} 步 · 等长保留 {m['ties']} 题"
         if source is not None and key in reports:
             return santa_lab.summary(reports[key])
         row = stats.get("rebuild", {}).get(key)
@@ -547,6 +560,8 @@ def execute(run, puzzles, initial):
     view.rows = reference.rows
     view.baseline = view.best = reference.score
     current = initial
+    cpp = bool((run.record.get("director") or {}).get("cpp"))
+    peer = santa_cpp_lab.load_peer(run, puzzles, _store) if cpp else None
     retired = set()
     memo = novelty.Evaluations()
     for n in range(1, view.roundLimit + 1):
@@ -561,9 +576,13 @@ def execute(run, puzzles, initial):
             break
         scouting = bool(authoring and director.get("scouting"))
         minimum = (
-            (4 + 2 * santa_scout.needed(run.record))
-            if scouting
-            else (6 if director else 5)
+            6
+            if cpp
+            else (
+                (4 + 2 * santa_scout.needed(run.record))
+                if scouting
+                else (6 if director else 5)
+            )
         )
         if view.callLimit - view.calls < minimum:
             view.reason = "剩余额度不足以完成下一轮"
@@ -596,29 +615,41 @@ def execute(run, puzzles, initial):
                 "remainingCalls": view.callLimit - view.calls,
                 "previousDecision": view.rounds[-1].decision if view.rounds else "",
             }
-            if scouting:
+            if cpp:
+                sample = run.folder / "best-0.csv"
+                data = santa_cpp_lab.cpp.dataset(puzzles, sample.read_bytes(), peer)
+                design, source = santa_cpp_lab.design(run, context, data, _ask, _store)
+                common["profile"].update(
+                    cpp=True,
+                    peerSteps=run.record.get("peer", {}).get("steps"),
+                    researchDesign={
+                        k: v for k, v in design.items() if k not in ("sha256", "shape")
+                    },
+                )
+            elif scouting:
                 santa_scout.prepare(run, context, _ask, _store)
                 context["remainingCalls"] = view.callLimit - view.calls
-            design, source = santa_lab.design(
-                run, context, puzzles, current, _ask, _store
-            )
-            common["profile"].update(
-                authoring=True,
-                researchDesign={
-                    "algorithm": design["mechanism"],
-                    "subject": design["subject"],
-                    "transform": design["transform"],
-                    "comparedTo": design["comparison"],
-                    "priorMethods": design["priorMethods"],
-                    "difference": design["difference"],
-                    "hypothesis": design["note"],
-                    "falsifier": design["falsifier"],
-                    "A": design["method"],
-                    "B": design["engineer"],
-                    "syntheticOnly": design["test"],
-                },
-            )
-            if scouting:
+            if not cpp:
+                design, source = santa_lab.design(
+                    run, context, puzzles, current, _ask, _store
+                )
+                common["profile"].update(
+                    authoring=True,
+                    researchDesign={
+                        "algorithm": design["mechanism"],
+                        "subject": design["subject"],
+                        "transform": design["transform"],
+                        "comparedTo": design["comparison"],
+                        "priorMethods": design["priorMethods"],
+                        "difference": design["difference"],
+                        "hypothesis": design["note"],
+                        "falsifier": design["falsifier"],
+                        "A": design["method"],
+                        "B": design["engineer"],
+                        "syntheticOnly": design["test"],
+                    },
+                )
+            if scouting and not cpp:
                 common["profile"]["researchDesign"]["adaptation"] = design["adaptation"]
                 design["researchRound"] = run.record["reviews"][-1]["round"]
             common["history"] = [
@@ -692,7 +723,7 @@ def execute(run, puzzles, initial):
             verdict = review["reviewer"]["verdict"]
         run.check()
         current, stats, facts = _evaluate(
-            run, puzzles, current, plans, verdict, source, memo, rows
+            run, puzzles, current, plans, verdict, source, memo, rows, peer
         )
         view.phase = "decide"
         if design:
@@ -701,7 +732,12 @@ def execute(run, puzzles, initial):
                 0,
                 "研究设计 · " + design["note"] + " · 停止条件：" + design["falsifier"],
             )
-            if authoring:
+            if cpp:
+                view.rounds[-1].plans.insert(
+                    0,
+                    f"Astra C++20 · {design['mechanism']} · 真题 {design['sampleIds']} · 修复 {design['repairs']} 次 · 公开对照 {run.record.get('peer', {}).get('steps', '无')}",
+                )
+            elif authoring:
                 view.rounds[-1].plans.insert(
                     0,
                     f"Astra 自编 · {design['mechanism']} · {design['sha256'][:10]} · 修复 {design['repairs']} 次 · "
@@ -724,7 +760,9 @@ def execute(run, puzzles, initial):
         exhausted = bool(bank) and not santa_joint.active(
             santa_recall.brief(run), profile
         )
-        next_minimum = 4 + 2 * santa_scout.needed(run.record) if scouting else 6
+        next_minimum = (
+            4 + 2 * santa_scout.needed(run.record) if scouting and not cpp else 6
+        )
         if (
             not exhausted
             and n < view.roundLimit

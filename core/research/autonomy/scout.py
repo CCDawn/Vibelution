@@ -92,7 +92,7 @@ def open_papers(topic):
     return results[:2]
 
 
-def collect(topic, *, reference, implementation, check):
+def collect(topic, *, reference=None, implementation=None, check):
     """Bound search latency, retain origin & digest, never run external code."""
     search = providers.PublicResearchSearchProvider(timeout=6, per_kind_limit=2)
     # The caller maps the agent's choice to public terms. No prompt history here.
@@ -102,6 +102,10 @@ def collect(topic, *, reference, implementation, check):
         "papers": (open_papers, (topic,)),
         "repositories": (search.search_github, (topic,)),
     }
+    if reference is None:
+        requests.pop("reference")
+    if implementation is None:
+        requests.pop("implementation")
     cards, errors, seen = [], {}, set()
     check()
     with ThreadPoolExecutor(max_workers=len(requests)) as pool:

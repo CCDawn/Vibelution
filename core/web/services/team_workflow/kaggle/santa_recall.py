@@ -156,9 +156,9 @@ def _prior(run, folder, puzzles, prior_lessons=None):
             if recipe.get("strategy") == "authored":
                 design = h["design"]
                 source = artifact(f"algorithm-{design['call']}.txt")
-                if (
-                    digest(source) != design["sha256"]
-                    or santa_authored.canonical(source.decode())[1] != design["shape"]
+                if digest(source) != design["sha256"] or (
+                    design.get("language") != "cpp20"
+                    and santa_authored.canonical(source.decode())[1] != design["shape"]
                 ):
                     return None
                 stats["design"] = design

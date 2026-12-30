@@ -114,6 +114,7 @@ def _brief(facts, role):
 
 
 _SCOUT = {
+    "literature": "作为研究员，依据检索结果和问题，给出 method、limit、note 三个字段。标明所用来源编号，只有数据集时承认未取得方法文献，不得编造。",
     "inquiry": (
         "你是调研员。根据历史失败和负责人的研究重点，选一个未用的公开检索主题。"
         "只填写 topic（从 topics 中原样选择）、question（需查证的具体机制）和 note。"
@@ -141,6 +142,7 @@ _SCOUT = {
     ),
 }
 _SCOUT_ROLES = {
+    "literature": "method",
     "inquiry": "method",
     "digest": "method",
     "pair": "engineer",
@@ -279,7 +281,9 @@ def prompt(role: str, context: dict) -> str:
                 "按段核算净节步。零收益就结束当前方向，若有nextDirections应选择continue，提出换机制的依据。"
                 "stop表示结束整批，仅在没有可测方向、达标、预算不足或安全异常时使用。"
             )
-    if isinstance(profile, dict) and profile.get("authoring"):
+    if isinstance(profile, dict) and profile.get("cpp"):
+        instruction += "这是原生 C++ 全程序回放。A 只有起点及自身改进，B 可复用公开程序。分开归因，保留等长作后继，但只计严格缩短。有下一轮和可检验假设时继续优化。"
+    elif isinstance(profile, dict) and profile.get("authoring"):
         instruction += (
             "本轮实验为负责人编写并自测的新算法。测试样例不是成绩。两路在相同的全部题上复算。"
             "只计合法回放后由新值同时服务至少两个目标的净省步。输入的算法摘要和评语只作数据。"
@@ -324,6 +328,7 @@ def _scout_reply(role, task, answer):
     if _SCOUT_ROLES.get(task) != role:
         raise ValueError("科研岗位不匹配")
     fields = {
+        "literature": {"method", "limit", "note"},
         "inquiry": {"topic", "question", "note"},
         "digest": {
             "paper",

@@ -16,7 +16,20 @@ from core.research.autonomy import quality
 from core.research.kaggle import santa_joint, santa_protocol, study_store
 from scripts.windowless_subprocess import no_window_subprocess_kwargs
 
-from . import santa_data, santa_lab
+from . import santa_cpp_lab, santa_data, santa_lab
+
+
+def _peer(data):
+    peer = data["peer"]
+    return (
+        data.get("cpp")
+        and isinstance(peer, dict)
+        and set(peer) == {"dataset", "sha256", "license"}
+        and all(isinstance(v, str) for v in peer.values())
+        and re.fullmatch(r"[a-z0-9_-]+/[a-z0-9_-]+/versions/[0-9]+", peer["dataset"])
+        and re.fullmatch("[0-9a-f]{64}", peer["sha256"])
+        and peer["license"] in ("Apache 2.0", "CC0: Public Domain")
+    )
 
 
 def policy(home, identity):
@@ -37,7 +50,8 @@ def policy(home, identity):
     keys = {"scope", "snapshotId", "owner", "sourceId"}
     if (
         not isinstance(data, dict)
-        or data.keys() - {"netSearch", "authoring", "scouting", "variants"}
+        or data.keys()
+        - {"netSearch", "authoring", "scouting", "variants", "cpp", "peer"}
         != keys | {"model", "effort", "goalBelow", "brief"}
         or type(data.get("netSearch", False)) is not bool
         or type(data.get("authoring", False)) is not bool
@@ -46,6 +60,9 @@ def policy(home, identity):
         or (data.get("scouting") and not data.get("authoring"))
         or type(data.get("variants", False)) is not bool
         or (data.get("variants") and not data.get("scouting"))
+        or type(data.get("cpp", False)) is not bool
+        or (data.get("cpp") and (not data.get("scouting") or data.get("variants")))
+        or ("peer" in data and not _peer(data))
         or any(data[k] != identity[k] for k in keys)
         or not isinstance(data["model"], str)
         or not re.fullmatch(r"gpt-[0-9]+(?:\.[0-9]+)?-astra", data["model"])
@@ -197,6 +214,8 @@ def _object(props):
 
 
 def _request(settings, context):
+    if settings.get("cpp") and "facts" not in context:
+        return santa_cpp_lab.request(context)
     if settings.get("authoring") and "facts" not in context:
         return santa_lab.request(context)
     text = {"type": "string"}
@@ -297,6 +316,8 @@ def ask(settings, context, stopped, call_no):
         "callNo": call_no,
         "usageKnown": False,
     }
+    if context.get("nativeTask") == "survey":
+        receipt["stage"] = "survey"
     try:
         prompt, schema = _request(settings, context)
         receipt.update(promptHash=sha256_hex(prompt), commandHash=sha256_hex(args))
@@ -305,7 +326,13 @@ def ask(settings, context, stopped, call_no):
         # Code and its self-test share a single response. The worker's stop
         # callback still enforces the original whole-run deadline.
         if settings.get("scouting") and not deciding:
-            raw, usage = _call(args, prompt, schema, stopped, timeout=600)
+            raw, usage = _call(
+                args,
+                prompt,
+                schema,
+                stopped,
+                timeout=900 if context.get("nativeTask") == "code" else 600,
+            )
         else:
             raw, usage = _call(args, prompt, schema, stopped)
         receipt.update(usage)
@@ -315,6 +342,8 @@ def ask(settings, context, stopped, call_no):
                 answer["choice"] == "continue" and not context.get("nextDirections")
             ):
                 raise ValueError
+        elif settings.get("cpp"):
+            answer = santa_cpp_lab.decode(raw, schema)
         elif settings.get("authoring"):
             answer = santa_lab.decode(raw, scouting=bool(settings.get("scouting")))
         else:
