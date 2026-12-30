@@ -79,11 +79,21 @@ class Ledger:
                 overdue = not note["done"] and note["due"] <= now()
                 self.mark("todo/" + note["key"], "overdue" if overdue else "")
 
-    def tracked(self):
+    def tracked(self, api=None):
         ids = set()
         for task in self.rows("task"):
             if not task.get("review"):
                 ids.update(task.get("sessions", []))
+                # A native workflow can spawn another session before the next patrol.
+                if (api is not None and task.get("flow") and task.get("run")
+                        and task["state"] in {"submitted", "running", "queued", "waiting"}):
+                    try:
+                        run = api.run(task["target"], task["run"])
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code != 404:
+                            raise
+                        continue
+                    ids.update(a["sessionId"] for a in run["attempts"] if a.get("sessionId"))
         return ids
 
     def start(self, api, key, target, body, flow=None, revision=None, *, replaces=None):
