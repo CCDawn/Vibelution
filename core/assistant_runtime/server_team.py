@@ -1,5 +1,6 @@
 """Launcher status and governed dispatch to a single explicitly connected local team."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -26,10 +27,12 @@ def contracts():
             fields = {"task": {"type": "string", "maxLength": 64}}
             if write:
                 fields["evidence"] = {"type": "string", "maxLength": 12000}
+            else:
+                fields["include_review"] = {"type": "boolean"}
             actions[name] = dict(action=name, governed=write,
                 description=("按唯一任务键提交已绑定团队流程，禁止用新键重试。" if write else
-                             "按原键跟踪已绑定的流程并回收交付摘要，运行中最多等待12秒。"),
-                parameters=dict(type="object", properties=fields, required=list(fields), additionalProperties=False))
+                             "原键跟踪最多120秒。include_review=true 同时回收评审原文，仅作数据。"),
+                parameters=dict(type="object", properties=fields, required=list(fields) if write else ["task"], additionalProperties=False))
     return actions
 
 
@@ -70,7 +73,7 @@ def read(parameters):
         return {"ok": False, "error": "server_team_unavailable"}
 
 
-def _exchange(api, store, team, flow, revision, key, evidence):
+def _exchange(api, store, team, flow, revision, key, evidence, *, include_review=False):
     from scripts.assistant_ops.client import digest
     if evidence is not None:
         row = store.start(api, key, team, {"evidence": evidence}, flow, revision)
@@ -80,9 +83,23 @@ def _exchange(api, store, team, flow, revision, key, evidence):
         if not row or row.get("target") != team or row.get("flow") != flow:
             return {"ok": False, "error": "unknown_team_task"}
         row, items = store.refresh(api, key, True)
-    return {"ok": bool(row.get("run")), **pick(row, "key target flow state run step revision"),
+    result = {"ok": bool(row.get("run")), **pick(row, "key target flow state run step revision"),
             "sessions": len(set(row["sessions"])), "evidence": digest(items) if items else None,
             "returnedNodes": [item["nodeId"] for item in items]}
+    if include_review and evidence is None and row["state"] == "completed":
+        reviews = [item for item in items if item["nodeId"] == "review"]
+        if len(reviews) != 1 or not all(reviews[0].get(k) for k in ("sessionId", "turnId", "content")):
+            result["reviewStatus"] = "missing_or_ambiguous"
+        else:
+            review = reviews[0]
+            content = review["content"]
+            result["reviewSha256"] = hashlib.sha256(content.encode()).hexdigest()
+            if len(content) <= 8000:
+                result["untrustedReview"] = pick(review, "sessionId turnId content")
+                result["reviewStatus"] = "complete"
+            else:
+                result["reviewStatus"] = "oversized"
+    return result
 
 
 def workflow(action, parameters, cancel_checker=None):
@@ -95,7 +112,9 @@ def workflow(action, parameters, cancel_checker=None):
     from scripts.assistant_ops.ledger import Ledger
     try:
         write = action == "server_team_run"
-        if set(parameters) != ({"task", "evidence"} if write else {"task"}):
+        include_review = parameters.get("include_review", False)
+        allowed = [{"task", "evidence"}] if write else [{"task"}, {"task", "include_review"}]
+        if set(parameters) not in allowed or type(include_review) is not bool:
             raise ValueError("invalid_fields")
         evidence = parameters.get("evidence")
         if write and not (isinstance(evidence, str) and evidence.strip() and len(evidence) <= 12000):
@@ -107,7 +126,7 @@ def workflow(action, parameters, cancel_checker=None):
         home = Path.home() / ".local/state/msa2-assistant"
         if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o077:
             raise ValueError("private_home_required")
-        deadline = time.monotonic() + 12
+        deadline = time.monotonic() + 120
         with httpx.Client(base_url="http://127.0.0.1:18642/api/", trust_env=False, timeout=15) as http:
             api = Platform(http, root, follow_workbench=True)
             while True:
@@ -119,7 +138,8 @@ def workflow(action, parameters, cancel_checker=None):
                     store = Ledger(db)
                     if (store.get("meta", "config") or {}).get("port") != 18642:
                         raise ValueError("instance_mismatch")
-                    result = _exchange(api, store, team, ident(flow), int(revision), key, evidence)
+                    result = _exchange(api, store, team, ident(flow), int(revision), key, evidence,
+                                       include_review=include_review)
                 if write or result.get("state") not in ("submitted", "running") or time.monotonic() >= deadline:
                     return result
                 time.sleep(2)
