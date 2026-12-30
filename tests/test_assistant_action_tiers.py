@@ -23,7 +23,7 @@ _APPROVED_OPERATOR_ACTIONS = frozenset({
     "agent_archive", "team_archive", "team_member_remove", "team_member_add",
     "project_lifecycle", "runtime_command",
     # 团队/流程编排写
-    "team_create", "team_update", "team_run", "flow_save", "flow_start",
+    "team_create", "team_update", "team_run", "server_team_run", "flow_save", "flow_start",
     "team_recovery_confirm_deployment", "research_command",
     # 权限收缩与 ACL
     "authorization_reduce", "authorization_revoke",
@@ -83,7 +83,7 @@ def closed_gate(monkeypatch):
 
 
 def test_operator_tier_set_is_exactly_the_approved_catalog():
-    assert len(action_tiers.OPERATOR_TIER_ACTIONS) == 34
+    assert len(action_tiers.OPERATOR_TIER_ACTIONS) == 35
     assert action_tiers.OPERATOR_TIER_ACTIONS == _APPROVED_OPERATOR_ACTIONS
     # 只读对账/预览的对应动作必须留在默认档。
     assert not action_tiers.OPERATOR_TIER_ACTIONS & {

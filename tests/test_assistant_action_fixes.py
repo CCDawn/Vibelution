@@ -201,7 +201,12 @@ async def test_preview_bound_approval_retries_after_transient_backend_unavailabl
     assert state["preview_calls"] == 2
 
 
-def test_operator_tier_actions_have_no_ghost_names_and_keep_real_session_controls() -> None:
+def test_operator_tier_actions_have_no_ghost_names_and_keep_real_session_controls(monkeypatch) -> None:
+    # Include the opt-in Linux connector when constructing the full catalog.
+    import sys
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("VIBELUTION_LAUNCHER_SERVER_TEAM", "test-team")
+    monkeypatch.setenv("VIBELUTION_LAUNCHER_SERVER_FLOW", "test-flow@1")
     full_catalog = _full_launcher_catalog()
     ghosts = action_tiers.OPERATOR_TIER_ACTIONS - full_catalog
     assert ghosts == frozenset(), f"ghost operator-tier actions: {sorted(ghosts)}"

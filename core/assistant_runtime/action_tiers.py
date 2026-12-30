@@ -30,7 +30,7 @@ OPERATOR_TIER_ACTIONS: frozenset[str] = frozenset({
     "agent_archive", "team_archive", "team_member_remove", "team_member_add",
     "project_lifecycle", "runtime_command",
     # Team / flow orchestration writes.
-    "team_create", "team_update", "team_run", "flow_save", "flow_start",
+    "team_create", "team_update", "team_run", "server_team_run", "flow_save", "flow_start",
     "team_recovery_confirm_deployment", "research_command",
     # Permission reduction and ACL writes.
     "authorization_reduce", "authorization_revoke",

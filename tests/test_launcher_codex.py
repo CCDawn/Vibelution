@@ -93,3 +93,36 @@ def test_stale_rebind_keeps_owner_and_slot_checks(monkeypatch):
     monkeypatch.setattr(service, "_session_llm_model_choices", lambda: [{"modelId": "old"}])
     with pytest.raises(service.SessionValidationError):
         personal._rebind_options("s", {"agentId": "a"})
+
+
+def test_bound_flow_reuses_ledger_and_collects(monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from core.assistant_runtime import local_actions, action_tiers
+    from scripts.assistant_ops.ledger import Ledger
+
+    monkeypatch.setattr(server_team.sys, "platform", "linux")
+    monkeypatch.setenv("VIBELUTION_LAUNCHER_SERVER_TEAM", "t")
+    monkeypatch.delenv("VIBELUTION_LAUNCHER_SERVER_FLOW", raising=False)
+    assert "server_team_run" not in server_team.contracts()
+    monkeypatch.setenv("VIBELUTION_LAUNCHER_SERVER_FLOW", "f@1")
+    assert server_team.contracts()["server_team_run"]["governed"]
+    assert "server_team_run" in action_tiers.OPERATOR_TIER_ACTIONS
+    assert local_actions.execute("server_team_run", {}, {})["status"] == "approval_required"
+    submitted = []
+    run = dict(teamId="t", flow={"id": "f"}, id="run1", status="completed",
+               revision=2, current=2, attempts=[dict(sessionId="s")])
+    api = SimpleNamespace(health={}, post=lambda url, body: submitted.append(body) or run,
+                          run=lambda *_: run, artifacts=lambda _: [{"nodeId": "review", "content": "private"}])
+    with closing(sqlite3.connect(":memory:")) as conn:
+        store = Ledger(conn)
+        args = (api, store, "t", "f", 1, "key")
+        assert server_team._exchange(*args, "test")["run"] == "run1"
+        assert server_team._exchange(*args, "test")["state"] == "submitted"
+        assert len(submitted) == 1
+        with pytest.raises(ValueError, match="task_key_conflict"):
+            server_team._exchange(*args, "different")
+        assert not server_team._exchange(api, store, "other", "f", 1, "key", None)["ok"]
+        receipt = server_team._exchange(*args, None)
+        assert receipt["state"] == "completed" and receipt["returnedNodes"] == ["review"]
+        assert receipt["evidence"] and "private" not in str(receipt)

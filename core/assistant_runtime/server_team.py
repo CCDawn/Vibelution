@@ -1,9 +1,10 @@
-"""Read-only operator projection for a single explicitly connected local team."""
+"""Launcher status and governed dispatch to a single explicitly connected local team."""
 
 import json
 import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -15,10 +16,21 @@ from scripts.assistant_ops.client import Platform, ident, pick
 def contracts():
     if sys.platform != "linux" or not os.getenv("VIBELUTION_LAUNCHER_SERVER_TEAM"):
         return {}
-    return {"server_team": {"action": "server_team", "governed": False,
+    actions = {"server_team": {"action": "server_team", "governed": False,
             "description": "读取本机指定团队与真实工作流进度，不授予派单、改权、训练或验收权限。",
             "parameters": {"type": "object", "properties": {"task": {"type": "string"}},
                            "additionalProperties": False}}}
+
+    if os.getenv("VIBELUTION_LAUNCHER_SERVER_FLOW"):
+        for name, write in (("server_team_run", True), ("server_team_result", False)):
+            fields = {"task": {"type": "string", "maxLength": 64}}
+            if write:
+                fields["evidence"] = {"type": "string", "maxLength": 12000}
+            actions[name] = dict(action=name, governed=write,
+                description=("按唯一任务键提交已绑定团队流程，禁止用新键重试。" if write else
+                             "按原键跟踪已绑定的流程并回收交付摘要，运行中最多等待12秒。"),
+                parameters=dict(type="object", properties=fields, required=list(fields), additionalProperties=False))
+    return actions
 
 
 def _project(api, team, task):
@@ -56,3 +68,61 @@ def read(parameters):
             return _project(Platform(http, root, follow_workbench=True), team, task)
     except (OSError, sqlite3.Error, KeyError, ValueError, TypeError, httpx.HTTPError):
         return {"ok": False, "error": "server_team_unavailable"}
+
+
+def _exchange(api, store, team, flow, revision, key, evidence):
+    from scripts.assistant_ops.client import digest
+    if evidence is not None:
+        row = store.start(api, key, team, {"evidence": evidence}, flow, revision)
+        items = []
+    else:
+        row = store.get("task", key)
+        if not row or row.get("target") != team or row.get("flow") != flow:
+            return {"ok": False, "error": "unknown_team_task"}
+        row, items = store.refresh(api, key, True)
+    return {"ok": bool(row.get("run")), **pick(row, "key target flow state run step revision"),
+            "sessions": len(set(row["sessions"])), "evidence": digest(items) if items else None,
+            "returnedNodes": [item["nodeId"] for item in items]}
+
+
+def workflow(action, parameters, cancel_checker=None):
+    """Share assistant_ops' lock, signature, idempotency key and tracking ledger."""
+    from core.infrastructure.native_runtime import is_launcher_assistant_process
+    if (not is_launcher_assistant_process() or action not in {"server_team_result", "server_team_run"}
+            or action not in contracts()):
+        raise ValueError("server_team_unavailable")
+    import fcntl
+    from scripts.assistant_ops.ledger import Ledger
+    try:
+        write = action == "server_team_run"
+        if set(parameters) != ({"task", "evidence"} if write else {"task"}):
+            raise ValueError("invalid_fields")
+        evidence = parameters.get("evidence")
+        if write and not (isinstance(evidence, str) and evidence.strip() and len(evidence) <= 12000):
+            raise ValueError("invalid_evidence")
+        key = ident(parameters["task"])
+        team = ident(os.environ["VIBELUTION_LAUNCHER_SERVER_TEAM"])
+        flow, revision = os.environ["VIBELUTION_LAUNCHER_SERVER_FLOW"].rsplit("@", 1)
+        root = os.environ["VIBELUTION_LAUNCHER_SERVER_RELEASE"]
+        home = Path.home() / ".local/state/msa2-assistant"
+        if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o077:
+            raise ValueError("private_home_required")
+        deadline = time.monotonic() + 12
+        with httpx.Client(base_url="http://127.0.0.1:18642/api/", trust_env=False, timeout=15) as http:
+            api = Platform(http, root, follow_workbench=True)
+            while True:
+                if callable(cancel_checker) and cancel_checker():
+                    return {"ok": False, "error": "cancelled"}
+                with (home / "lock").open("a") as lock, closing(sqlite3.connect(
+                        (home / "ops.db").as_uri() + "?mode=rw", uri=True)) as db:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    store = Ledger(db)
+                    if (store.get("meta", "config") or {}).get("port") != 18642:
+                        raise ValueError("instance_mismatch")
+                    result = _exchange(api, store, team, ident(flow), int(revision), key, evidence)
+                if write or result.get("state") not in ("submitted", "running") or time.monotonic() >= deadline:
+                    return result
+                time.sleep(2)
+    except (OSError, sqlite3.Error, KeyError, ValueError, TypeError, httpx.HTTPError) as exc:
+        return {"ok": False, "error": "task_key_conflict" if str(exc) == "task_key_conflict" else
+                "server_team_unavailable", "nextAction": "check_original_task_only"}

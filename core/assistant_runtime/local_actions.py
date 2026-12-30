@@ -98,6 +98,9 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
                 "tool": "personal_assistant_manage_tool",
                 "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。"}
     from .conversations.actions import contracts as conversation_contracts, execute as execute_conversation
+    if action in ("server_team_run", "server_team_result"):
+        from . import server_team
+        return server_team.workflow(action, parameters, cancel_checker)
     if action == "server_team":
         from . import server_team
         return server_team.read(parameters)
