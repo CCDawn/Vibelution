@@ -146,6 +146,9 @@ def test_real_sample_debug_ties_and_single_target_savings(tmp_path, monkeypatch)
             else:
                 if view.round == 1:
                     assert "编译" in ctx["debug"]["error"]
+                    assert "priorSource:1:" in ctx["debug"]["error"]
+                    assert ctx["priorSource"] == "1: invalid C++"
+                    assert "source" not in ctx["debug"]
                 else:
                     assert ctx["priorSource"] and ctx["priorResults"]["A"]["ties"] == 31
                 code = """Program solve(const Puzzle& p){
@@ -154,6 +157,8 @@ def test_real_sample_debug_ties_and_single_target_savings(tmp_path, monkeypatch)
                     if(!p.tie.empty()) return p.tie;
                     auto t=p.base; swap(t[0],t[1]);return t;
                 }"""
+            if view.round == 1 and "debug" in ctx:
+                code = "@@ 1:1\n" + code
             if view.round == 2:
                 code = "@@ 4:4\n                    if(!p.tie.empty()) return p.tie;"
             reply = {
@@ -201,6 +206,8 @@ def test_real_sample_debug_ties_and_single_target_savings(tmp_path, monkeypatch)
         santa.evaluate(puzzles, (run.folder / "tie-A-1.csv").read_bytes()).score == 2000
     )
     assert run.record["history"][0]["design"]["repairs"] == 1
+    assert run.record["builds"][1]["parent"] == santa_cpp.digest(b"invalid C++")
+    assert run.record["builds"][1]["incremental"]
     assert view.baseline == 2001
     assert run.record["history"][1]["design"]["incremental"]
     for arm in "AB":
@@ -374,3 +381,16 @@ def test_blind_pair_isolated_and_shortens_only_from_tie(tmp_path, monkeypatch):
     assert a["saved"] == a["receivedTies"] == 0 and b["receivedTies"] == 2
     assert b["improved"] == [1] and b["saved"] == 1
     assert santa_cpp.programs((tmp_path / "best-2.csv").read_bytes())[2] == cells[2]
+
+
+def test_diagnostics_only_translate_candidate_lines():
+    from core.web.services.team_workflow.kaggle import santa_cpp_lab as lab
+
+    offset = santa_cpp.HEADER.count("\n")
+    error = (
+        f"/solver.cpp:{offset + 2}:1: error solver.cpp:1:2: /solver.cpp:{offset + 3}:1:"
+    )
+    assert (
+        lab._diagnostic(error, "a\nb")
+        == f"priorSource:2:1: error solver.cpp:1:2: /solver.cpp:{offset + 3}:1:"
+    )

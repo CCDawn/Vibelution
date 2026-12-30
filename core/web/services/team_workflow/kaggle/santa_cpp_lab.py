@@ -21,7 +21,7 @@ CODE = (
     + """
 Op 是 (运算符,左寄存器,右寄存器,写入寄存器)。48 个寄存器从0编号，初始按 start 顺序写入。+ - * / 为正整数运算，除尽，结果不能超过 limit。乘法用 __int128。各 targets 在任意时刻出现过即可，不必最终保留。返回完整指令序列，返回空表示保留 base。
 examples 里 base 是早期程序，peer 是公开对照，current 是实际计分起点。对照两份指令，说明具体删改和能否推广，禁止把公开收益当作自研。p.base 已为本轮当前最佳，A/B 共享相同起点、公开对照和同题等长候选。p.cases 是进程实际题数，p.pilot 指小样本编译预检。每路正式总限180秒、单核、512MiB，预检30秒，按实际题数分配并留余量。无共享要求。若 p.tie 非空要尝试利用前轮的等长程序。允许内部暂时变长。找不到更短解时主动返回合法且结构不同的等长方案供下一轮接力，不要只换寄存器编号。不得硬编码题目。
-若有 priorSource，它是带行号的已验源码正文。可优先增量修改，source 以 @@ 起行:终行 独占第一行，随后写替换用的 C++ 原文，不带行号。可按旧行号递增放多个块，区间含两端，空块表示删除。也可直接给完整函数和辅助函数。修复时以同一 priorSource 为准，debug 中有失败回复与错误。若继承代码中写死1000题，请依据 p.cases 修改。priorResults 是实测。A/B 只改变一个因素。
+若有 priorSource，它是本次编辑的带行号源码正文。可优先增量修改，source 以 @@ 起行:终行 独占第一行，随后写替换用的 C++ 原文，不带行号。可按旧行号递增放多个块，区间含两端，空块表示删除。也可直接给完整函数和辅助函数。若有 debug，以当前 priorSource 为准。编译或预检失败时已切换为刚失败的正文，诊断中的 priorSource 行号已换算。局部错误优先只回 @@ 补丁，保留未涉及部分。若继承代码中写死1000题，请依据 p.cases 修改。priorResults 是实测。A/B 只改变一个因素。
 source 以外均为单行中文短字段，basis 填真实来源编号，adaptation 说明采纳或拒绝理由。mechanism 是名称，note 解释真题发现和算法，method、engineer 分别指导 DS 设置 A/B 的 radices（1至6个2到32互异整数）、reuse、desc（order 为 asc/desc），说明实际用途，falsifier 是推翻条件。"""
 )
 
@@ -278,15 +278,28 @@ def _relay(idx, cell, ties, round_no):
     return "[]"
 
 
+def _numbered(body):
+    return "\n".join(f"{i}: {s}" for i, s in enumerate(body.splitlines(), 1))
+
+
+def _diagnostic(error, body):
+    offset = cpp.HEADER.count("\n")
+    count = len(body.splitlines())
+
+    def reference(match):
+        line = int(match[1]) - offset
+        return f"priorSource:{line}:" if 1 <= line <= count else match[0]
+
+    return re.sub(r"(?<![\w./])/?solver\.cpp:(\d+):", reference, error)
+
+
 def design(run, context, rows, current, ask, store):
     cells = cpp.programs(current)
     ties = _ties(run)
     data = _survey(run, context, rows, ask, store, cells, ties)
     parent = _parent(run)
     if parent:
-        data["priorSource"] = "\n".join(
-            f"{i}: {s}" for i, s in enumerate(parent.splitlines(), 1)
-        )
+        data["priorSource"] = _numbered(parent)
     if run.record["history"]:
         data["priorResults"] = run.record["history"][-1]["native"]
     sample = {int(x["id"]): x for x in data["examples"]}
@@ -338,7 +351,13 @@ def design(run, context, rows, current, ask, store):
                 record[arm] = {"metrics": result, "receipt": receipt}
         except ValueError as error:
             record["error"] = str(error)[:1200]
-            data["debug"] = {"source": answer["source"], "error": record["error"]}
+            # Keep the failed draft local to this retry. Only a passing build enters history.
+            parent = body
+            data["priorSource"] = _numbered(body)
+            data["debug"] = {
+                "failedCall": call,
+                "error": _diagnostic(record["error"], body),
+            }
             run.save()
             continue
         details = {k: v for k, v in answer.items() if k != "source"}
