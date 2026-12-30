@@ -3,7 +3,7 @@
 import json
 import re
 
-from core.research.autonomy import experience
+from core.research.autonomy import experience, novelty
 from core.research.kaggle import (
     santa,
     santa_authored,
@@ -14,7 +14,7 @@ from core.research.kaggle import (
 )
 from core.research.kaggle.channels import digest
 
-from . import santa_data
+from . import santa_data, santa_lab
 
 
 def _file(path, limit):
@@ -94,7 +94,7 @@ def value_bank(run, puzzles):
     return data
 
 
-def _prior(run, folder, puzzles):
+def _prior(run, folder, puzzles, prior_lessons=None):
     old = study_store.read(_file(folder / "run.json", 2 << 20))
     if not isinstance(old, dict) or any(
         old[key] != run.record[key]
@@ -103,7 +103,7 @@ def _prior(run, folder, puzzles):
         return None
     view = old["view"]
     if (
-        view["status"] != "completed"
+        view["status"] not in ("completed", "failed")
         or view["runId"] != folder.name
         or view["source"] != run.view.source
         or old["artifacts"]["puzzles.csv"] != digest(puzzles)
@@ -116,6 +116,12 @@ def _prior(run, folder, puzzles):
             raise ValueError("artifact changed")
         return data
 
+    if view["status"] == "failed":
+        if prior_lessons is not None and all(
+            old.get(k) == run.record.get(k) for k in ("publicReference", "valueBank")
+        ):
+            prior_lessons[:0] = santa_lab.evidence(old, failed_only=True)
+        return None
     history = old["history"]
     if not 1 <= len(history) <= run.view.roundLimit:
         return None
@@ -159,6 +165,8 @@ def _prior(run, folder, puzzles):
             rows.append(observation(folder.name, n, key, recipe, stats))
     if stats["best"] != view["best"]:
         return None
+    if prior_lessons is not None:
+        prior_lessons[:0] = santa_lab.evidence(old)
     return rows, stats["best"], sample
 
 
@@ -220,10 +228,15 @@ def recall(run, puzzles, initial, baseline):
         else set()
     )
     older = []
+    lessons = [] if (run.record.get("director") or {}).get("authoring") else None
     for _, folder in sorted(folders, reverse=True)[:12]:
         run.check()
         try:
-            prior = _prior(run, folder, puzzles)
+            prior = (
+                _prior(run, folder, puzzles)
+                if lessons is None
+                else _prior(run, folder, puzzles, lessons)
+            )
         except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError):
             continue
         if prior:
@@ -250,6 +263,8 @@ def recall(run, puzzles, initial, baseline):
             measured = santa.evaluate(puzzles, merged).score
             if measured < best:
                 initial, best, source = merged, measured, run_id
+    if lessons is not None:
+        run.record["priorLessons"] = novelty.lessons(lessons)
     run.record.update(recall=_window(run, rows), resumedFrom=source)
     return initial
 

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 
 from core.infrastructure.canonical_json import sha256_hex
-from core.research.autonomy import experience, exploration, quality
+from core.research.autonomy import experience, exploration, novelty, quality
 from core.research.kaggle import (
     santa,
     santa_authored,
@@ -341,7 +341,7 @@ def _diagnosis(row):
     )
 
 
-def _evaluate(run, puzzles, current, plans, verdict, source=None):
+def _evaluate(run, puzzles, current, plans, verdict, source=None, memo=None):
     view = run.view
     n = view.round
     view.phase = "evaluate"
@@ -364,6 +364,7 @@ def _evaluate(run, puzzles, current, plans, verdict, source=None):
                         {**recipe, "arm": key},
                         run.stopped,
                         reports[key],
+                        memo,
                     )
                     tasks[job] = key
                     continue
@@ -516,6 +517,7 @@ def execute(run, puzzles, initial):
     view.baseline = view.best = reference.score
     current = initial
     retired = set()
+    memo = novelty.Evaluations()
     for n in range(1, view.roundLimit + 1):
         run.check()
         director = run.record.get("director")
@@ -560,6 +562,11 @@ def execute(run, puzzles, initial):
                 authoring=True,
                 researchDesign={
                     "algorithm": design["mechanism"],
+                    "subject": design["subject"],
+                    "transform": design["transform"],
+                    "comparedTo": design["comparison"],
+                    "priorMethods": design["priorMethods"],
+                    "difference": design["difference"],
                     "hypothesis": design["note"],
                     "falsifier": design["falsifier"],
                     "A": design["method"],
@@ -633,7 +640,7 @@ def execute(run, puzzles, initial):
         )
         run.check()
         current, stats, facts = _evaluate(
-            run, puzzles, current, plans, review["reviewer"]["verdict"], source
+            run, puzzles, current, plans, review["reviewer"]["verdict"], source, memo
         )
         view.phase = "decide"
         if design:
@@ -646,7 +653,7 @@ def execute(run, puzzles, initial):
                 view.rounds[-1].plans.insert(
                     0,
                     f"Astra 自编 · {design['mechanism']} · {design['sha256'][:10]} · 修复 {design['repairs']} 次 · "
-                    f"合成自测 {design['test'][0]} → {design['test'][1]}",
+                    f"合成自测 {design['test'][0]} → {design['test'][1]} · 对照 {(design.get('comparison') or {}).get('mechanism', '首次')} · {design['difference']}",
                 )
         decision = {
             **common,

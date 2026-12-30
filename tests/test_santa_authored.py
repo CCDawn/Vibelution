@@ -49,6 +49,10 @@ def answer(source=CODE):
         "source": source,
         "family": "authored",
         "mechanism": "共享分支",
+        "subject": "旧图父节点",
+        "transform": "共享乘积",
+        "difference": "省去中间乘法",
+        "nearest": "first",
         "note": "联合改写",
         "example": CASE,
         "falsifier": "净省为零",
@@ -173,12 +177,16 @@ def test_debug_then_pivot_and_private_receipts(tmp_path, monkeypatch):
                 assert "ZeroDivisionError" in str(context["debug"])
                 reply = answer()
             else:
-                assert context["tested"][-1]["saved"] == 0
+                assert context["lessons"][-1]["saved"] == 0
+                assert context["lessons"][0]["stage"] == "probe"
+                assert context["lessons"][0]["outcome"].startswith("ZeroDivisionError")
                 reply = dict(
                     answer(
                         CODE.replace("return", "if seed>0: return") + "\n return []"
                     ),
                     mechanism="新路径",
+                    transform="提取公因式",
+                    nearest=context["lessons"][-1]["id"],
                 )
         else:
             assert context["results"]["program"]["A"]["accepted"] == 0
@@ -217,3 +225,81 @@ def test_debug_then_pivot_and_private_receipts(tmp_path, monkeypatch):
     assert "def solve" not in run.view.model_dump_json()
     assert len(santa_recall.brief(run)) == 4
     assert (run.folder / "algorithm-2.txt").is_file()
+
+
+def test_graph_memo_ignores_dead_and_symmetric_edges_not_problem_or_minus():
+    from collections import Counter
+
+    from core.research.autonomy import novelty
+
+    row = lab.fixture(CASE)
+    memo = novelty.Evaluations()
+    stats = Counter()
+    original = lab._candidate(row, [PATCH], stats, memo)
+    other = [[14, "*", 2, 7], [7, "+", 5, 2], [21, "*", 3, 7], [9, "+", 7, 2]]
+    assert lab._candidate(row, [other], stats, memo) == original
+    assert stats["duplicates"] == 1 and stats["accepted"] == 2
+    assert lab._candidate(("other", *row[1:]), [other], stats, memo)[1] == 3
+    assert stats["duplicates"] == 1
+    assert lab._identity({1: ("-", 4, 3)}) != lab._identity({1: ("-", 3, 4)})
+
+
+def test_predicate_reordering_in_comparison_only():
+    left = (
+        "def solve(layout,seed):\n if seed>1 and seed in layout: return []\n return []"
+    )
+    right = left.replace("seed>1 and seed in layout", "seed in layout and seed>1")
+    assert lab.canonical(left)[1] != lab.canonical(right)[1]
+    assert (
+        lab.canonical(left, predicates=True)[1]
+        == lab.canonical(right, predicates=True)[1]
+    )
+
+
+def test_probe_failure_scoped_to_same_owner_data_and_no_score(tmp_path):
+    from core.infrastructure.canonical_json import sha256_hex
+    from core.research.kaggle import study_store
+    from core.research.kaggle.channels import digest
+
+    prior = tmp_path / ("a" * 32)
+    prior.mkdir()
+    identity = {
+        "scope": {"team": "test"},
+        "owner": "one",
+        "snapshotId": "match",
+        "sourceId": "data",
+        "evaluator": "v1",
+    }
+    dec = answer()
+    old = {
+        **identity,
+        "view": {"runId": prior.name, "source": "dataset", "status": "failed"},
+        "artifacts": {"puzzles.csv": digest(b"abc")},
+        "calls": [
+            {
+                "role": "lead",
+                "status": "done",
+                "callNo": 1,
+                "decision": dec,
+                "receipt": {"replyHash": sha256_hex(dec)},
+            }
+        ],
+        "probes": [{"call": 1, "failure": "invalid sample"}],
+    }
+    study_store.write(prior / "run.json", old)
+    run = SimpleNamespace(record=identity, view=SimpleNamespace(source="dataset"))
+    rows = []
+    assert santa_recall._prior(run, prior, b"abc", rows) is None
+    assert (
+        rows[0]["stage"] == "probe"
+        and "saved" not in rows[0]
+        and "source" not in rows[0]
+    )
+    for bad in (
+        {"owner": "two"},
+        {"snapshotId": "changed"},
+        {"publicReference": {"steps": 1}},
+    ):
+        run.record = {**identity, **bad}
+        assert santa_recall._prior(run, prior, b"abc", rows) is None
+    assert len(rows) == 1

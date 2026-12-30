@@ -45,7 +45,7 @@ _run_solver()
 """
 
 
-def canonical(source):
+def canonical(source, *, predicates=False):
     if not isinstance(source, str) or len(source.encode()) > 10000:
         raise ValueError("源码超过10000字节")
     normalized = algorithm_guard.validate(source)
@@ -60,6 +60,12 @@ def canonical(source):
             item.name = "f"
         if isinstance(item, ast.Constant) and type(item.value) in (int, float):
             item.value = 0
+    if predicates:
+        for expr in ast.walk(tree):
+            if isinstance(expr, ast.BoolOp) and all(
+                isinstance(v, ast.Compare) for v in expr.values
+            ):
+                expr.values.sort(key=ast.dump)
     return normalized, digest(ast.dump(tree).encode())
 
 
@@ -179,8 +185,34 @@ def _shared(puzzle, old, live):
     return False
 
 
-def _candidate(row, patches, report):
+def _measure(row, live):
+    key, puzzle, graph, _, length = row
+    if not _shared(puzzle, graph, live):
+        return "unshared", None
+    if len(live) >= length or len(graph.keys() - live.keys()) <= len(
+        live.keys() - graph.keys()
+    ):
+        return "noGain", None
+    alt = santa_joint._allocate(puzzle, live, sorted(puzzle.targets))
+    if not alt:
+        return "unallocated", None
+    if santa._replay(key, puzzle, alt) != len(live):
+        raise ValueError("回放长度与有效图不符")
+    return "verified", alt
+
+
+def _identity(live):
+    # Ignore dead code, topological ordering and symmetric operand order only.
+    edges = [
+        (z, op, y, x) if op in ("+", "*") and y < x else (z, op, x, y)
+        for z, (op, x, y) in sorted(live.items())
+    ]
+    return digest(json.dumps(edges, separators=(",", ":")).encode())
+
+
+def _candidate(row, patches, report, memo=None):
     key, puzzle, graph, cell, length = row
+    scope = (key, digest(cell.encode())) if patches and memo is not None else None
     best = length
     for raw in patches:
         report["patches"] += 1
@@ -193,29 +225,27 @@ def _candidate(row, patches, report):
         except (KeyError, RecursionError, ValueError):
             report["invalid"] += 1
             continue
-        if not _shared(puzzle, graph, live):
-            report["unshared"] += 1
-            continue
-        if len(live) >= length or len(graph.keys() - live.keys()) <= len(
-            live.keys() - graph.keys()
-        ):
-            report["noGain"] += 1
-            continue
-        alt = santa_joint._allocate(puzzle, live, sorted(puzzle.targets))
-        if not alt:
-            report["unallocated"] += 1
-            continue
-        n = santa._replay(key, puzzle, alt)
-        if n != len(live) or n >= length:
-            raise ValueError("回放长度与有效图不符")
-        report["verified"] += 1
-        if n < best:
-            best, cell = n, alt
+        if memo is None:
+            outcome, alt = _measure(row, live)
+        else:
+            # Allocation failures can depend on scheduling. Never discard another order.
+            (outcome, alt), hit = memo.once(
+                scope,
+                _identity(live),
+                lambda live=live: _measure(row, live),
+                reusable=lambda result: (
+                    result[0] != "unallocated" and len(result[1] or "") <= 8192
+                ),
+            )
+            report["duplicates"] = report.get("duplicates", 0) + int(hit)
+        report[outcome] += 1
+        if alt and len(live) < best:
+            best, cell = len(live), alt
     report["accepted"] += int(best < length)
     return cell, best
 
 
-def experiment(rows, source, config, stopped, *, probe=False):
+def experiment(rows, source, config, stopped, *, probe=False, memo=None):
     layouts = [
         dict(
             config,
@@ -278,18 +308,18 @@ def experiment(rows, source, config, stopped, *, probe=False):
             ):
                 report.setdefault("firstError", f"{patches[0]} line {patches[1]}")
             patches = []
-        result.append(_candidate(row, patches, report))
+        result.append(_candidate(row, patches, report, memo))
     return result, report, execution
 
 
-def run(puzzles, current, source, config, stopped, evidence):
+def run(puzzles, current, source, config, stopped, evidence, memo=None):
     start = time.monotonic_ns()
     parsed = santa._puzzles(puzzles, practice=False)
     rows = [
         (k, parsed[k], santa_rewrite._values(parsed[k], cell), cell, n)
         for k, cell, n in santa._programs(parsed, current, santa._SCORED_IDS)
     ]
-    result, report, execution = experiment(rows, source, config, stopped)
+    result, report, execution = experiment(rows, source, config, stopped, memo=memo)
     evidence.update(report, execution=execution)
     output = io.StringIO(newline="")
     writer = csv.writer(output)
