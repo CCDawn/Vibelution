@@ -16,6 +16,8 @@ from .client import check, digest, ident
 from .ledger import Ledger, now
 
 LABELS = {
+    "manager_unread": "管理任务未签收",
+    "workflow_not_started": "团队任务未见启动",
     "failed": "失败",
     "timed_out": "任务超时",
     "error": "任务出错",
@@ -57,6 +59,8 @@ def summary(events):
 # Explicit deadlines and decisions remain visible. Informational changes stay
 # in the ledger, including recovery and successful deliveries awaiting review.
 ATTENTION = {
+    "manager_unread",
+    "workflow_not_started",
     "pending",
     "waiting",
     "overdue",
