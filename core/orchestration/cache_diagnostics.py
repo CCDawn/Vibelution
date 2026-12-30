@@ -475,9 +475,10 @@ def build_llm_usage_from_observation(
     uncached_tokens = _coerce_nonnegative_int(_usage_get(token_usage, "uncached_input_tokens", "uncachedInputTokens"))
     if input_tokens and not uncached_tokens:
         uncached_tokens = max(0, input_tokens - cached_tokens)
+    usage_observation = _as_mapping(response_metadata.get("usage_observation") or response_metadata.get("usageObservation"))
+    cache_seen = usage_observation.get("cache_usage_observed", usage_observation.get("cacheUsageObserved"))
     latency_ms = _coerce_nonnegative_int(_usage_get(token_usage, "latency_ms", "latencyMs"))
     if not latency_ms:
-        usage_observation = _as_mapping(response_metadata.get("usage_observation") or response_metadata.get("usageObservation"))
         latency_ms = _coerce_nonnegative_int(usage_observation.get("latency_ms") or usage_observation.get("latencyMs"))
     # Generation speed derives from provider-observed output tokens and the
     # measured final-call duration; fail-open to None when either is absent.
@@ -495,6 +496,7 @@ def build_llm_usage_from_observation(
         )
         if observed
         else 0,
+        **({"cacheUsageObserved": cache_seen} if observed and isinstance(cache_seen, bool) else {}),
         "cachedInputTokens": cached_tokens,
         "cacheReadInputTokens": cached_tokens,
         "cacheCreationInputTokens": cache_creation_tokens,

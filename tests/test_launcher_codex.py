@@ -177,3 +177,86 @@ def test_native_flow_context_keeps_constraints_and_current_evidence(monkeypatch)
         assert old[0]["tool_calls"] == ["call"]
     other = policy + old + [dict(role="user", content="workflow_starting")]
     assert cli._team_context(other, tools) == (other, tools)
+
+
+def test_launcher_resumes_only_an_exact_session_prefix(monkeypatch):
+    from core.llm.client import llm_status_context
+    import uuid
+    requested = []
+    sessions = []
+    monkeypatch.setattr(cli, "_cursor", None)
+
+    def run(prompt, check, *, resume):
+        requested.append((resume, prompt))
+        sessions.append(resume or str(uuid.uuid4()))
+        result = _turn(answer="ok")
+        if resume:
+            result[-1]["usage"].update(input_tokens=21, cached_input_tokens=14, output_tokens=5)
+        return [{"type": "thread.started", "thread_id": sessions[-1]}, *result]
+
+    monkeypatch.setattr(cli, "_run", run)
+    history = [{"role": "user", "content": "long native history"}]
+    tools = [{"name": "read"}]
+    bar = {"role": "user", "content": "## Turn Status Bar\niteration: 1"}
+    with llm_status_context(session_id="a", turn_id="1"):
+        cli._infer(history + [bar], tools, None)
+    history.extend([{"role": "assistant", "content": "ok"}, {"role": "user", "content": "new observation"}])
+    with llm_status_context(session_id="a", turn_id="2"):
+        updated = {**bar, "content": "## Turn Status Bar\niteration: 2"}
+        _, _, usage = cli._infer(history + [updated], tools, None)
+        assert b"iteration: 2" in requested[-1][1] and b"iteration: 1" not in requested[-1][1]
+        assert requested[-1][0] == sessions[0]
+        assert b"long native history" not in requested[-1][1]
+        assert b"new observation" in requested[-1][1]
+        assert usage == dict(prompt_tokens=11, completion_tokens=3, total_tokens=14,
+                             prompt_tokens_details={"cached_tokens": 10})
+        history.append({"role": "user", "content": "another"})
+        cli._infer(history, [], None)
+        assert requested[-1][0] == "" and b"long native history" in requested[-1][1]
+        history[0]["content"] = "compacted"
+        history.append({"role": "user", "content": "more"})
+        cli._infer(history, [], None)
+        assert requested[-1][0] == "" and b"compacted" in requested[-1][1]
+    with llm_status_context(session_id="b", turn_id="3"):
+        cli._infer(history + [{"role": "user", "content": "more"}], [], None)
+        assert requested[-1][0] == ""
+
+
+def test_launcher_cache_counter_presence_and_deltas():
+    from core.llm.usage_normalize import cache_usage_observation
+    total = {"input_tokens": 9, "output_tokens": 2}
+    zero = dict(total, cached_input_tokens=0)
+    assert not cache_usage_observation(cli._usage(total, {}))[0]
+    assert cache_usage_observation(cli._usage(zero, {}))[0]
+    assert "prompt_tokens_details" not in cli._usage(dict(zero, input_tokens=10), total)
+    for invalid in [dict(zero, input_tokens=7), dict(zero, input_tokens=11, cached_input_tokens=4)]:
+        with pytest.raises(LLMError):
+            cli._usage(invalid, zero)
+
+
+@pytest.mark.parametrize("observed", [True, False])
+def test_zero_hit_and_unknown_are_distinct_in_turn_journal(observed):
+    from core.orchestration.cache_diagnostics import build_llm_usage_from_observation, normalize_runtime_llm_usage
+    usage = build_llm_usage_from_observation(
+        dict(observed=True, input_tokens=9, output_tokens=1, cached_input_tokens=0),
+        response_metadata={"usage_observation": {"cache_usage_observed": observed}},
+    )
+    result = normalize_runtime_llm_usage(usage)
+    assert result["cacheUsageObserved"] is observed
+    assert result["uncachedInputTokens"] == (9 if observed else 0)
+
+
+def test_closed_turn_checks_moved_context_and_tool_content():
+    header = [dict(role="assistant", content="[上下文保留合同] same"),
+              dict(role="user", content="## Dynamic System Context\nsame"),
+              dict(role="user", content="## 个人记忆\nsame")]
+    ask = dict(role="user", content="query")
+    tool = dict(role="tool", tool_call_id="id", content='[Tool Result Facts]\ntruncated: false\n\nResult:\n{"a":1,"b":2}')
+    answer = dict(role="assistant", content="ok")
+    expected = cli._prefix(header + [ask, tool, answer], [], closed=True)
+    later = [ask, dict(tool, content='{"b": 2, "a": 1}'), answer] + header + [dict(role="user", content="new")]
+    assert expected == cli._prefix(later, [], closed=True, count=3)
+    for i in range(6):
+        modified = later.copy()
+        modified[i] = dict(later[i], content=later[i]["content"] + " changed")
+        assert expected != cli._prefix(modified, [], closed=True, count=3)
