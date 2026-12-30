@@ -15,6 +15,14 @@ def management_home(project_root: Path, *, active_paths=None) -> Path:
     # The legacy-to-canonical transition is performed by the existing
     # quiesced, verified storage migration, including management receipts.
     runtime = active.runtime if active.runtime == project_root / ".runtime" else canonical.runtime
+    if active_paths is not None and runtime != active.runtime:
+        from core.infrastructure.server_workbench import server_workbench
+        server = server_workbench(project_root)
+        if server:
+            deployed = resolve_project_storage_paths(project_root, projects_home=server.home / "projects")
+            if active.runtime != deployed.runtime or active.data != server.home / "state/data":
+                raise ValueError("Management storage does not match the running service")
+            runtime = deployed.runtime
     path = runtime / "external_management"
     try:
         path.lstat()
