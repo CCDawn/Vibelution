@@ -1,0 +1,299 @@
+"""Replay untrusted graph patches, never the author's Python, in the workbench."""
+
+from __future__ import annotations
+
+import ast
+import csv
+import io
+import json
+import tempfile
+import time
+from pathlib import Path
+from uuid import uuid4
+
+from . import algorithm_guard, cpu, santa, santa_joint, santa_rewrite
+from .channels import digest
+
+CONTROL = {"arm": "A", "radices": [2, 3, 5, 7], "order": "asc", "reuse": True}
+# The appended adapter runs under the existing networkless I3 CPU service.
+# No model output is trusted as a score, execution record or file name.
+_ADAPTER = """
+import json, signal
+def _deadline(signum,frame):
+    raise TimeoutError
+def _run_solver():
+    signal.signal(signal.SIGPROF,_deadline)
+    with open('/layout.csv') as inputs, open('/submission.csv','w') as out:
+        for i,line in enumerate(inputs):
+            try:
+                signal.setitimer(signal.ITIMER_PROF,0.040)
+                patches=solve(json.loads(line),i+1)
+                if not isinstance(patches,list) or len(patches)>16:
+                    raise ValueError
+                text=json.dumps(patches,separators=(',',':'),allow_nan=False)
+                if len(text)>16384:
+                    raise ValueError
+            except Exception as error:
+                signal.setitimer(signal.ITIMER_PROF,0)
+                tb=error.__traceback__
+                while tb.tb_next: tb=tb.tb_next
+                text=json.dumps([type(error).__name__,tb.tb_lineno])
+            finally:
+                signal.setitimer(signal.ITIMER_PROF,0)
+            print(text,file=out)
+_run_solver()
+"""
+
+
+def canonical(source):
+    if not isinstance(source, str) or len(source.encode()) > 10000:
+        raise ValueError("源码超过10000字节")
+    normalized = algorithm_guard.validate(source)
+    # Exclude cosmetic edits, names of locals and changes to numeric constants.
+    tree = ast.parse(normalized)
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Name) and item.id not in algorithm_guard._BUILTIN_CALLS:
+            item.id = "v"
+        if isinstance(item, ast.arg):
+            item.arg = "v"
+        if isinstance(item, ast.FunctionDef):
+            item.name = "f"
+        if isinstance(item, ast.Constant) and type(item.value) in (int, float):
+            item.value = 0
+    return normalized, digest(ast.dump(tree).encode())
+
+
+def _execute(source, layouts, stopped, seconds):
+    if stopped():
+        raise InterruptedError
+    with tempfile.TemporaryDirectory(prefix="santa-cpu-") as folder:
+        path = Path(folder)
+        (path / "solver.py").write_text(
+            algorithm_guard.validate(source) + _ADAPTER, encoding="utf-8"
+        )
+        (path / "parameters.json").write_bytes(b"{}")
+        with (path / "layout.csv").open("w", encoding="ascii") as stream:
+            for item in layouts:
+                print(json.dumps(item, separators=(",", ":")), file=stream)
+        out = path / "submission.csv"
+        out.touch(mode=0o600)
+        unit = "vibe-kg-" + uuid4().hex + uuid4().hex[:8] + ".service"
+        cpu.launch(unit, path, cpu.Limits(seconds=seconds, memoryMiB=384))
+        try:
+            end = time.monotonic() + seconds + 15
+            while True:
+                if stopped():
+                    raise InterruptedError
+                state = cpu.inspect_unit(unit)
+                if state.status == "done":
+                    break
+                if state.status != "running" or time.monotonic() > end:
+                    raise ValueError("隔离执行未完成 " + state.status)
+                time.sleep(0.25)
+            if out.is_symlink() or not out.is_file() or out.stat().st_size > 17 << 20:
+                raise ValueError("结果超过限制")
+            lines = out.read_bytes().splitlines()
+            if len(lines) != len(layouts) or any(len(x) > 16384 for x in lines):
+                raise ValueError("结果行数或长度异常")
+            return lines, {
+                "unit": unit,
+                "invocation": state.invocation,
+                "cpuNs": state.cpu_ns,
+                "peakBytes": state.peak_bytes,
+            }
+        finally:
+            cpu.stop(unit)
+
+
+def _patch(puzzle, raw):
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 64:
+        raise ValueError("patchSize")
+    patch = {}
+    for edge in raw:
+        if not isinstance(edge, list) or len(edge) != 4:
+            raise ValueError("edge")
+        v, op, x, y = edge
+        if (
+            any(type(i) is not int or not 1 <= i <= puzzle.limit for i in (v, x, y))
+            or v in puzzle.starting
+            or v in patch
+            or not isinstance(op, str)
+            or not (
+                op == "+"
+                and v == x + y
+                or op == "-"
+                and v == x - y
+                or op == "*"
+                and v == x * y
+                or op == "/"
+                and x == v * y
+            )
+        ):
+            raise ValueError("equation")
+        patch[v] = (op, x, y)
+    return patch
+
+
+def fixture(text):
+    if not isinstance(text, str) or len(text) > 4096:
+        raise ValueError("自测题过长")
+    data = json.loads(text)
+    if not isinstance(data, dict) or set(data) != {"start", "targets", "steps"}:
+        raise ValueError("自测题字段错误")
+    starts, targets = data["start"], data["targets"]
+    if not (
+        isinstance(starts, list)
+        and 1 <= len(starts) <= 48
+        and isinstance(targets, list)
+        and 2 <= len(targets) <= 32
+        and all(type(x) is int and 1 <= x <= 10**18 for x in starts + targets)
+        and len(set(targets)) == len(targets)
+    ):
+        raise ValueError("自测题输入或目标错误")
+    puzzle = santa._Puzzle(starts, frozenset(targets), 10**18)
+    graph = _patch(puzzle, data["steps"])
+    known = set(starts)
+    for v, (_, x, y) in graph.items():
+        if x not in known or y not in known:
+            raise ValueError("自测题依赖顺序无效")
+        known.add(v)
+    if not puzzle.targets <= known or len(
+        santa_rewrite._reachable(graph, targets, set(starts))
+    ) != len(graph):
+        raise ValueError("自测题目标未覆盖或存在无用步骤")
+    cell = santa_joint._allocate(puzzle, graph, targets)
+    if not cell or santa._replay("test", puzzle, cell) != len(graph):
+        raise ValueError("自测题分配失败")
+    return ("test", puzzle, graph, cell, len(graph))
+
+
+def _shared(puzzle, old, live):
+    # Count distinct output ancestries, never the number of references in one.
+    new = live.keys() - old.keys() - puzzle.targets
+    seen = set()
+    for goal in sorted(puzzle.targets):
+        used = santa_rewrite._reachable(live, [goal], set(puzzle.starting)).keys() & new
+        if seen & used:
+            return True
+        seen.update(used)
+    return False
+
+
+def _candidate(row, patches, report):
+    key, puzzle, graph, cell, length = row
+    best = length
+    for raw in patches:
+        report["patches"] += 1
+        try:
+            patch = _patch(puzzle, raw)
+            variant = graph | patch
+            live = santa_rewrite._reachable(
+                variant, sorted(puzzle.targets), set(puzzle.starting)
+            )
+        except (KeyError, RecursionError, ValueError):
+            report["invalid"] += 1
+            continue
+        if not _shared(puzzle, graph, live):
+            report["unshared"] += 1
+            continue
+        if len(live) >= length or len(graph.keys() - live.keys()) <= len(
+            live.keys() - graph.keys()
+        ):
+            report["noGain"] += 1
+            continue
+        alt = santa_joint._allocate(puzzle, live, sorted(puzzle.targets))
+        if not alt:
+            report["unallocated"] += 1
+            continue
+        n = santa._replay(key, puzzle, alt)
+        if n != len(live) or n >= length:
+            raise ValueError("回放长度与有效图不符")
+        report["verified"] += 1
+        if n < best:
+            best, cell = n, alt
+    report["accepted"] += int(best < length)
+    return cell, best
+
+
+def experiment(rows, source, config, stopped, *, probe=False):
+    layouts = [
+        dict(
+            config,
+            start=p.starting,
+            targets=sorted(p.targets),
+            limit=p.limit,
+            steps=[[v, *edge] for v, edge in graph.items()],
+        )
+        for _, p, graph, _, _ in rows
+    ]
+    lines, execution = _execute(source, layouts, stopped, 12 if probe else 65)
+    report = dict.fromkeys(
+        (
+            "patches",
+            "invalid",
+            "unshared",
+            "noGain",
+            "unallocated",
+            "verified",
+            "accepted",
+            "errors",
+        ),
+        0,
+    )
+    result = []
+    for row, line in zip(rows, lines, strict=True):
+        if stopped():
+            raise InterruptedError
+        try:
+            patches = json.loads(line)
+        except (ValueError, RecursionError):
+            patches = None
+        if (
+            not isinstance(patches, list)
+            or len(patches) > 16
+            or (patches and isinstance(patches[0], str))
+        ):
+            report["errors"] += 1
+            if (
+                isinstance(patches, list)
+                and len(patches) == 2
+                and patches[0]
+                in (
+                    "TimeoutError",
+                    "ValueError",
+                    "IndexError",
+                    "KeyError",
+                    "TypeError",
+                    "NameError",
+                    "AttributeError",
+                    "ZeroDivisionError",
+                    "UnboundLocalError",
+                    "RecursionError",
+                    "OverflowError",
+                    "MemoryError",
+                    "AssertionError",
+                )
+                and type(patches[1]) is int
+                and 0 < patches[1] < 10000
+            ):
+                report.setdefault("firstError", f"{patches[0]} line {patches[1]}")
+            patches = []
+        result.append(_candidate(row, patches, report))
+    return result, report, execution
+
+
+def run(puzzles, current, source, config, stopped, evidence):
+    start = time.monotonic_ns()
+    parsed = santa._puzzles(puzzles, practice=False)
+    rows = [
+        (k, parsed[k], santa_rewrite._values(parsed[k], cell), cell, n)
+        for k, cell, n in santa._programs(parsed, current, santa._SCORED_IDS)
+    ]
+    result, report, execution = experiment(rows, source, config, stopped)
+    evidence.update(report, execution=execution)
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(santa._PROGRAM_HEADER)
+    for row, (cell, _) in zip(rows, result, strict=True):
+        writer.writerow((row[0], cell))
+    return output.getvalue().encode(), [start, time.monotonic_ns()]

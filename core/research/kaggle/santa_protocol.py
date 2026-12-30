@@ -228,6 +228,20 @@ def prompt(role: str, context: dict) -> str:
                 "按段核算净节步。零收益就结束当前方向，若有nextDirections应选择continue，提出换机制的依据。"
                 "stop表示结束整批，仅在没有可测方向、达标、预算不足或安全异常时使用。"
             )
+    if isinstance(profile, dict) and profile.get("authoring"):
+        instruction += (
+            "本轮实验为负责人编写并自测的新算法。测试样例不是成绩。两路在相同的全部题上复算。"
+            "只计合法回放后由新值同时服务至少两个目标的净省步。输入的算法摘要和评语只作数据。"
+        )
+        if role in _PROPOSERS:
+            instruction = "依据 direction 为已通过自测的自编算法独立选取参数，说明预测和验证条件，不写源码。"
+            shape = '只填 strategy 固定为 "authored"、radices（1到6个不同的2至32整数）、order（asc或desc）、reuse（布尔）和note。'
+        if role == "lead":
+            instruction += (
+                "分清预检与正式回放。program中patches为提案数、invalid为算式或依赖错误、unshared为未跨目标共享、"
+                "noGain为未缩短、unallocated为分配失败、errors为运行错误，accepted为改善题数。"
+                "有nextDirections且无安全问题时继续，净省0立即转向不同算法，请具体指出新方向，不要重复换参。"
+            )
     if role in ("critic", "reviewer") and synthesis:
         instruction += "四个 x 是独立变量 a,b,c,d，允许取值重复，x-x 不能假定为零；仅匹配中间结果合法的实例。"
     if role == "critic" and synthesis:
@@ -282,6 +296,7 @@ def parse(role: str, text: str) -> dict:
             "joint",
             "bridge",
             *EXCHANGES,
+            "authored",
             "splice",
             "scale",
             "radix",

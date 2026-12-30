@@ -6,6 +6,7 @@ import re
 from core.research.autonomy import experience
 from core.research.kaggle import (
     santa,
+    santa_authored,
     santa_joint,
     santa_protocol,
     santa_trials,
@@ -146,6 +147,15 @@ def _prior(run, folder, puzzles):
                 "method", json.dumps({**h["plans"][key], "note": "ok"})
             )
             recipe.pop("note")
+            if recipe.get("strategy") == "authored":
+                design = h["design"]
+                source = artifact(f"algorithm-{design['call']}.txt")
+                if (
+                    digest(source) != design["sha256"]
+                    or santa_authored.canonical(source.decode())[1] != design["shape"]
+                ):
+                    return None
+                stats["design"] = design
             rows.append(observation(folder.name, n, key, recipe, stats))
     if stats["best"] != view["best"]:
         return None
@@ -153,7 +163,7 @@ def _prior(run, folder, puzzles):
 
 
 def observation(run_id, n, key, plan, stats):
-    return {
+    row = {
         "source": run_id,
         "round": n,
         "arm": key,
@@ -161,6 +171,13 @@ def observation(run_id, n, key, plan, stats):
         "gain": stats["before"] - stats[key.lower()],
         "unique": stats["unique"][key],
     }
+    if plan.get("strategy") == "authored":
+        design = stats["design"]
+        row["algorithm"] = {
+            k: design[k] for k in ("mechanism", "note", "sha256", "shape")
+        }
+        row["algorithm"]["saved"] = stats["before"] - stats["best"]
+    return row
 
 
 def _window(run, rows):
@@ -173,7 +190,10 @@ def _window(run, rows):
         if key in santa_joint.EXCHANGES:
             latest.pop(key, None)
             latest[key] = row
-    return list(latest.values())
+    recent = []
+    if run.record["director"].get("authoring"):
+        recent = [row for row in rows if row.get("algorithm")][-12:]
+    return list(latest.values()) + recent
 
 
 def recall(run, puzzles, initial, baseline):

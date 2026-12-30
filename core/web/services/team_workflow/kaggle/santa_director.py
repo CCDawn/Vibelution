@@ -16,7 +16,7 @@ from core.research.autonomy import quality
 from core.research.kaggle import santa_joint, santa_protocol, study_store
 from scripts.windowless_subprocess import no_window_subprocess_kwargs
 
-from . import santa_data
+from . import santa_data, santa_lab
 
 
 def policy(home, identity):
@@ -37,9 +37,11 @@ def policy(home, identity):
     keys = {"scope", "snapshotId", "owner", "sourceId"}
     if (
         not isinstance(data, dict)
-        or data.keys() - {"netSearch"}
+        or data.keys() - {"netSearch", "authoring"}
         != keys | {"model", "effort", "goalBelow", "brief"}
         or type(data.get("netSearch", False)) is not bool
+        or type(data.get("authoring", False)) is not bool
+        or (data.get("authoring") and not data.get("netSearch"))
         or any(data[k] != identity[k] for k in keys)
         or not isinstance(data["model"], str)
         or not re.fullmatch(r"gpt-[0-9]+(?:\.[0-9]+)?-astra", data["model"])
@@ -191,6 +193,8 @@ def _object(props):
 
 
 def _request(settings, context):
+    if settings.get("authoring") and "facts" not in context:
+        return santa_lab.request(context)
     text = {"type": "string"}
     note = {"note": text, "falsifier": text}
     if "facts" in context:
@@ -285,7 +289,7 @@ def ask(settings, context, stopped, call_no):
         "modelId": settings["model"],
         "reasoningEffort": settings["effort"],
         "role": "lead",
-        "stage": "decide" if deciding else "design",
+        "stage": "decide" if deciding else "debug" if "debug" in context else "design",
         "callNo": call_no,
         "usageKnown": False,
     }
@@ -302,6 +306,8 @@ def ask(settings, context, stopped, call_no):
                 answer["choice"] == "continue" and not context.get("nextDirections")
             ):
                 raise ValueError
+        elif settings.get("authoring"):
+            answer = santa_lab.decode(raw)
         else:
             answer = json.loads(raw)
             if (

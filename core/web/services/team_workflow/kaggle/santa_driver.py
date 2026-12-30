@@ -11,6 +11,7 @@ from core.infrastructure.canonical_json import sha256_hex
 from core.research.autonomy import experience, exploration, quality
 from core.research.kaggle import (
     santa,
+    santa_authored,
     santa_joint,
     santa_synthesis,
     santa_trials,
@@ -18,7 +19,7 @@ from core.research.kaggle import (
 )
 from core.research.kaggle.channels import digest
 
-from . import santa_director, santa_native, santa_recall, santa_validation
+from . import santa_director, santa_lab, santa_native, santa_recall, santa_validation
 from .santa_research import Round
 
 _AUTHORS = {"A": "method", "B": "engineer"}
@@ -139,6 +140,17 @@ def _directions(history, profile):
 
 
 def _propose(run, common, design=None):
+    if design and design["family"] == "authored":
+        answers = _ask(
+            run,
+            {role: {**common, "direction": design[role]} for role in _AUTHORS.values()},
+        )
+        if any(
+            a.get("strategy") != "authored" or a.get("order") not in ("asc", "desc")
+            for a in answers.values()
+        ):
+            raise ValueError("自编实验参数不符")
+        return {key: answers[role] for key, role in _AUTHORS.items()}
     directions = _directions(common["history"], common["profile"])
     if design:
         directions = {
@@ -189,7 +201,7 @@ def _propose(run, common, design=None):
                     reason = "已测试完全相同的配方，请改变候选优先因子。"
                 else:
                     break
-            elif proposal.get("strategy") in santa_joint.EXCHANGES:
+            elif proposal.get("strategy") in (*santa_joint.EXCHANGES, "authored"):
                 reason = "未指定净节步实验，不得选择该策略。"
             elif fixed[role] and any(
                 proposal.get(k) != v for k, v in fixed[role].items()
@@ -245,6 +257,8 @@ def _store(run, name, data):
 
 
 def _label(plan):
+    if plan.get("strategy") == "authored":
+        return santa_lab.label(plan)
     if plan.get("strategy") == "synthesize":
         return "生成规则 · " + "、".join(plan["rules"])
     name = plan.get("strategy", "radix")
@@ -327,7 +341,7 @@ def _diagnosis(row):
     )
 
 
-def _evaluate(run, puzzles, current, plans, verdict):
+def _evaluate(run, puzzles, current, plans, verdict, source=None):
     view = run.view
     n = view.round
     view.phase = "evaluate"
@@ -340,6 +354,19 @@ def _evaluate(run, puzzles, current, plans, verdict):
         for key, plan in plans.items():
             if verdict in ("both", key):
                 recipe = {k: v for k, v in plan.items() if k != "note"}
+                if source is not None:
+                    reports[key] = {}
+                    job = pool.submit(
+                        santa_authored.run,
+                        puzzles,
+                        current,
+                        source,
+                        {**recipe, "arm": key},
+                        run.stopped,
+                        reports[key],
+                    )
+                    tasks[job] = key
+                    continue
                 extra = {}
                 if recipe.get("strategy", "").partition("_")[0] in santa_joint.METRICS:
                     extra["evidence"] = reports[key] = {}
@@ -373,6 +400,25 @@ def _evaluate(run, puzzles, current, plans, verdict):
         else None
     )
     for key, raw in candidates.items():
+        if source is not None:
+            report = reports[key]
+            actual = sum(
+                a < b
+                for a, b in zip(
+                    santa.evaluate(puzzles, raw).lengths,
+                    santa.evaluate(puzzles, current).lengths,
+                    strict=True,
+                )
+            )
+            if report["accepted"] != actual or report["patches"] != sum(
+                report[k]
+                for k in ("invalid", "unshared", "noGain", "unallocated", "verified")
+            ):
+                raise ValueError("自编算法计数与回放不一致")
+            run.record.setdefault("executions", []).append(
+                {"round": n, "arm": key, **report.pop("execution")}
+            )
+            stats.setdefault("program", {})[key] = report
         if plans[key].get("strategy") in santa_joint.FAMILIES:
             stats.setdefault("rebuild", {})[key] = santa_joint.coverage(
                 current, raw, plans[key]["strategy"], repeat_ids=repeat_ids
@@ -404,6 +450,8 @@ def _evaluate(run, puzzles, current, plans, verdict):
     view.best = stats["best"]
 
     def measured(key):
+        if source is not None and key in reports:
+            return santa_lab.summary(reports[key])
         row = stats.get("rebuild", {}).get(key)
         if not row:
             return ""
@@ -472,7 +520,8 @@ def execute(run, puzzles, initial):
         run.check()
         director = run.record.get("director")
         net = bool(director and director.get("netSearch"))
-        if net and (bank or not santa_joint.available()):
+        authoring = bool(director and director.get("authoring"))
+        if net and (bank or (not authoring and not santa_joint.available())):
             raise ValueError("净节步搜索需要原生求解器和不带额外值的起点")
         if net and view.best < director["goalBelow"]:
             view.reason = "已达到负责人设定的目标"
@@ -495,7 +544,44 @@ def execute(run, puzzles, initial):
         }
         joint = santa_joint.active(common["history"], profile)
         design = None
-        if director:
+        source = None
+        if authoring:
+            context = {
+                **common,
+                "prior": director["brief"],
+                "goalBelow": director["goalBelow"],
+                "remainingCalls": view.callLimit - view.calls,
+                "previousDecision": view.rounds[-1].decision if view.rounds else "",
+            }
+            design, source = santa_lab.design(
+                run, context, puzzles, current, _ask, _store
+            )
+            common["profile"].update(
+                authoring=True,
+                researchDesign={
+                    "algorithm": design["mechanism"],
+                    "hypothesis": design["note"],
+                    "falsifier": design["falsifier"],
+                    "A": design["method"],
+                    "B": design["engineer"],
+                    "syntheticOnly": design["test"],
+                },
+            )
+            common["history"] = [
+                {
+                    **row,
+                    "algorithm": {
+                        k: v
+                        for k, v in row["algorithm"].items()
+                        if k in ("mechanism", "saved")
+                    },
+                }
+                for row in common["history"]
+                if "algorithm" in row
+            ][-6:]
+            joint = False
+            families = ["stop", "new_algorithm"]
+        elif director:
             families = ["stop"]
             if joint and not net:
                 families.extend(("joint", "paired"))
@@ -547,7 +633,7 @@ def execute(run, puzzles, initial):
         )
         run.check()
         current, stats, facts = _evaluate(
-            run, puzzles, current, plans, review["reviewer"]["verdict"]
+            run, puzzles, current, plans, review["reviewer"]["verdict"], source
         )
         view.phase = "decide"
         if design:
@@ -556,6 +642,12 @@ def execute(run, puzzles, initial):
                 0,
                 "研究设计 · " + design["note"] + " · 停止条件：" + design["falsifier"],
             )
+            if authoring:
+                view.rounds[-1].plans.insert(
+                    0,
+                    f"Astra 自编 · {design['mechanism']} · {design['sha256'][:10]} · 修复 {design['repairs']} 次 · "
+                    f"合成自测 {design['test'][0]} → {design['test'][1]}",
+                )
         decision = {
             **common,
             "plans": run.record["history"][-1]["plans"],
@@ -572,7 +664,7 @@ def execute(run, puzzles, initial):
                     and view.callLimit - view.calls >= 7
                 ):
                     available = families[1:]
-                    if net:
+                    if net and not authoring:
                         if stats["stepsSaved"]:
                             profile["repeatRows"] = len(
                                 santa_joint.repeats(puzzles, current)
