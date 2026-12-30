@@ -2797,6 +2797,7 @@ describe("IPC channels", () => {
       "launcherInvoke",
       "launcherNavigate",
       "launcherStateChanged",
+      "listProjects",
       "moveDesktopPetWindowDrag",
       "notifyConversationCompleted",
       "notifyHumanAttention",

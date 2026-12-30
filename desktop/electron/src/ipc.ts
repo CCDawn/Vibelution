@@ -25,6 +25,7 @@ export const IPC_CHANNELS = {
   getLauncherFreshness: "launcher:get-freshness",
   showLauncherWindow: "launcher:show-window",
   returnToDesktop: "launcher:return-to-desktop",
+  listProjects: "launcher:list-projects",
   selectProject: "launcher:select-project",
   notifyConversationCompleted: "launcher:notify-conversation-completed",
   conversationNotificationOpened: "launcher:conversation-notification-opened",

@@ -100,6 +100,12 @@ export class AssistantProjectRegistry {
     this.stored = this.raw === null ? { schemaVersion: 1, revision: 0, registrations: [] } : this.parse(this.raw);
   }
 
+  /** Discovery only. Missing checkouts must not hide other groups or change grants. */
+  integrationRoots(): string[] {
+    this.assertDiskUnchanged();
+    return [...new Set(this.stored.registrations.filter(row => row.active).map(row => row.integrationRoot))];
+  }
+
   snapshot(): AssistantProjectRegistrySnapshot {
     this.assertDiskUnchanged();
     return this.project(this.stored);

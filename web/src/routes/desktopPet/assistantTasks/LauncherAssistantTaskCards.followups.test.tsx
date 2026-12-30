@@ -38,6 +38,7 @@ const outcome = ({ targets }: CleanupRequest, itemStatus: "deleted" | "partial" 
     releasedBytes: 0, retained: [], failures: [] })),
 });
 let root: Root | null, container: HTMLDivElement, client: QueryClient, status: LauncherAssistantStatus;
+let indexed: unknown[];
 let rows: LauncherAssistantDispatch[], dispatchReply: () => Promise<LauncherAssistantDispatch[]>;
 let teamReply: (cursor?: string) => Promise<LauncherAssistantTeamRunsPage>;
 let previewReply: (request: CleanupRequest) => Promise<LauncherTaskCleanupPreview>;
@@ -49,12 +50,13 @@ beforeEach(() => {
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
   vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{ width: 100, height: 30 } as DOMRect] as unknown as DOMRectList);
   status = { teamRunsVersion: 1, assistant: { agentId: "assistant-1", directSessionId: "session-1", displayName: "助理" } };
+  indexed = [{projectId:"project-1",projectName:"",state:"not_authorized",index:null}];
   rows = [dispatch()]; dispatchReply = async () => rows; teamReply = async () => page([team()]);
   previewReply = async request => preview(request); executeReply = async request => outcome(request);
   invoke = vi.fn(async (request: { operation: string; cursor?: string } & Partial<CleanupRequest>) => {
     if (request.operation === "status") return status;
-    if (request.operation === "projectTasks") return { assistant: status.assistant, offset: 0, totalProjects: 1,
-      observedAt: new Date().toISOString(), projects: [{projectId:"project-1",projectName:"",state:"not_authorized",index:null}] };
+    if (request.operation === "projectTasks") return { assistant: status.assistant, offset: 0, totalProjects: indexed.length,
+      observedAt: new Date().toISOString(), projects: indexed };
     if (request.operation === "dispatches") return { dispatches: await dispatchReply() };
     if (request.operation === "teamRuns") return teamReply(request.cursor);
     if (request.operation === "previewTaskCleanup") return previewReply(request as CleanupRequest);
@@ -313,10 +315,10 @@ describe("cleanup focus recovery", () => {
   });
 });
 
-it("loads project activity only on demand and never executes when inspecting a task", async () => {
+it("shares one visible project activity read and never executes when inspecting a task", async () => {
   status.projectTasksVersion = 1;
   await render();
-  expect(requests("projectTasks")).toHaveLength(0);
+  expect(requests("projectTasks")).toHaveLength(1);
   await click("跨项目任务中心");
   await settle();
   const center = document.querySelector("[data-project-task-center]")!;
@@ -327,5 +329,36 @@ it("loads project activity only on demand and never executes when inspecting a t
   await click("完成");
   await settle();
   expect(document.querySelector("[data-project-task-center]")).toBeNull();
+  expect(executed()).toEqual([]);
+});
+
+it("distinguishes disconnected from connected without activity, with no background reads", async () => {
+  status.projectTasksVersion = 1;
+  rows = []; teamReply = async()=>page([]); indexed = [];
+  await render();
+  expect(container.textContent).toContain("尚未连接项目");
+  expect(container.textContent).toContain("进行中 —");
+  indexed = [{projectId:"p", projectName:"Example", state:"ready", index:{total:0,tasks:[]}}];
+  await click("跨项目任务中心");
+  await click("刷新进度");
+  expect(container.textContent).toContain("已连接，索引暂无任务");
+  expect(container.textContent).toContain("进行中 0");
+  const before = requests("projectTasks").length;
+  visibility = "hidden";
+  await act(async()=>{document.dispatchEvent(new Event("visibilitychange"));});
+  await act(async()=>{await vi.advanceTimersByTimeAsync(61000);});
+  expect(requests("projectTasks")).toHaveLength(before);
+});
+it("deduplicates native task ids by project without creating a second control", async () => {
+  status.projectTasksVersion = 1;
+  rows = [dispatch({receipt:{taskId:"native-1",status:"running"}})];
+  const task = {taskId:"native-1", kind:"research_task",status:"running",updatedAt:new Date().toISOString()};
+  indexed = ["project-1","project-2"].map(projectId=>({projectId,projectName:projectId,state:"ready",index:{total:1,tasks:[task]}}));
+  await render();
+  expect(container.textContent).toContain("进行中 2");
+  expect(container.textContent).toContain("project-2");
+  expect(container.textContent).toContain("科研任务 · 运行中");
+  await click("跨项目任务中心");
+  expect(document.querySelector("[data-project-task-center]")!.textContent).toContain("进行中 2");
   expect(executed()).toEqual([]);
 });

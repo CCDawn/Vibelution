@@ -97,7 +97,12 @@ export function LauncherShell() {
     const invalidateBranchInstances = () => {
       void queryClient.invalidateQueries({ queryKey: ["launcher", "branch-instances"] });
     };
-    const unsubscribe = onLauncherStateChanged(() => {
+    const unsubscribe = onLauncherStateChanged(snapshot => {
+      if (snapshot?.projectInventoryChanged) {
+        for (const source of ["project-index", "task-cards", "team-task-cards"]) {
+          void queryClient.invalidateQueries({ queryKey: ["launcher-assistant", source] });
+        }
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherStatus() });
       invalidateBranchInstances();
     });

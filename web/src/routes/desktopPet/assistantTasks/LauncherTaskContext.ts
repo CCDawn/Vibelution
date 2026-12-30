@@ -1,3 +1,4 @@
+import type {useProjectActivity} from "./useProjectActivity";
 import { hasLauncherStateRefreshBridge, refreshLauncherState } from "../../../api/launcher";
 import { openLauncherFromAssistant } from "../../../api/launcherAssistant";
 import {centerSummary} from "./taskCenterModel";
@@ -5,7 +6,7 @@ import {createContext,useContext,useRef,useEffect} from "react";
 import type {AssistantTask} from "./assistantTeamRunTasks";
 import {usePublishLauncherNotices, type LauncherNotice} from "../../../app/LauncherNotifications";
 export type TaskReviewRequest={plan?:boolean;task:AssistantTask;nonce:string;identity:string};
-export type LauncherTaskModel={showCenter?:()=>void;projectIndexSupported?:boolean;identity?:string;tasks:AssistantTask[];loading:boolean;unavailable:boolean;refreshing:boolean;teamUnavailable:boolean;projectsSuspended?:boolean;partial:boolean;historyIncomplete?:boolean;legacyUnrecoverable?:number;invalid:number;enabled:boolean;shown:number;hasNextPage:boolean;loadingMore:boolean;selectedId:string|null;cleanableCount:number;cleanupBusy:boolean;canCleanCompleted:boolean;refresh:()=>Promise<void>;more:(group:"attention"|"active"|"ended"|"all")=>Promise<void>;openTask:(task:AssistantTask,trigger?:HTMLElement)=>void;remove:(task:AssistantTask)=>void;cleanCompleted:()=>void;reviewRequest:TaskReviewRequest|null};
+export type LauncherTaskModel={showCenter?:()=>void;projectIndexSupported?:boolean;activity?:ReturnType<typeof useProjectActivity>;identity?:string;tasks:AssistantTask[];loading:boolean;unavailable:boolean;refreshing:boolean;teamUnavailable:boolean;projectsSuspended?:boolean;partial:boolean;historyIncomplete?:boolean;legacyUnrecoverable?:number;invalid:number;enabled:boolean;shown:number;hasNextPage:boolean;loadingMore:boolean;selectedId:string|null;cleanableCount:number;cleanupBusy:boolean;canCleanCompleted:boolean;refresh:()=>Promise<void>;more:(group:"attention"|"active"|"ended"|"all")=>Promise<void>;openTask:(task:AssistantTask,trigger?:HTMLElement)=>void;remove:(task:AssistantTask)=>void;cleanCompleted:()=>void;reviewRequest:TaskReviewRequest|null};
 export const LauncherTaskContext=createContext<LauncherTaskModel|null>(null);
 export const useLauncherTasks=()=>useContext(LauncherTaskContext);
 

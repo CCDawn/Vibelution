@@ -15,6 +15,7 @@ from core.research.kaggle import (
     santa_joint,
     santa_synthesis,
     santa_trials,
+    santa_variants,
     santa_worker,
 )
 from core.research.kaggle.channels import digest
@@ -350,11 +351,8 @@ def _diagnosis(row):
     )
 
 
-def _evaluate(run, puzzles, current, plans, verdict, source=None, memo=None):
-    view = run.view
-    n = view.round
-    view.phase = "evaluate"
-    run.save()
+def _standard(run, puzzles, current, plans, verdict, source, memo):
+    n = run.view.round
     candidates = {}
     clocks = {}
     reports = {}
@@ -398,7 +396,31 @@ def _evaluate(run, puzzles, current, plans, verdict, source=None, memo=None):
             key = tasks[job]
             candidate, clocks[key] = job.result()
             candidates[key] = candidate
-            _store(run, f"{key}-{n}.csv", candidate)
+    return candidates, clocks, reports
+
+
+def _evaluate(run, puzzles, current, plans, verdict, source=None, memo=None, rows=None):
+    view = run.view
+    n = view.round
+    view.phase = "evaluate"
+    run.save()
+    if source is not None and (run.record.get("director") or {}).get("variants"):
+        candidates, clocks, reports = santa_variants.evaluate(
+            puzzles,
+            rows,
+            source,
+            plans,
+            verdict,
+            run.stopped,
+            memo,
+            lambda name, data: _store(run, f"{name}-{n}.csv", data),
+        )
+    else:
+        candidates, clocks, reports = _standard(
+            run, puzzles, current, plans, verdict, source, memo
+        )
+    for key, candidate in candidates.items():
+        _store(run, f"{key}-{n}.csv", candidate)
     run.check()
     best, stats = santa_trials.compare(
         puzzles, current, dict(sorted(candidates.items()))
@@ -562,6 +584,10 @@ def execute(run, puzzles, initial):
         joint = santa_joint.active(common["history"], profile)
         design = None
         source = None
+        rows = None
+        if scouting and director.get("variants"):
+            rows = santa_authored.inputs(puzzles, current)
+            common["profile"]["variantScreen"] = santa_variants.opportunity(rows)
         if authoring:
             context = {
                 **common,
@@ -666,7 +692,7 @@ def execute(run, puzzles, initial):
             verdict = review["reviewer"]["verdict"]
         run.check()
         current, stats, facts = _evaluate(
-            run, puzzles, current, plans, verdict, source, memo
+            run, puzzles, current, plans, verdict, source, memo, rows
         )
         view.phase = "decide"
         if design:
@@ -690,7 +716,9 @@ def execute(run, puzzles, initial):
         decision = {
             **common,
             "plans": run.record["history"][-1]["plans"],
-            "results": stats,
+            "results": santa_variants.decision_stats(stats)
+            if rows is not None
+            else stats,
             "facts": facts,
         }
         exhausted = bool(bank) and not santa_joint.active(

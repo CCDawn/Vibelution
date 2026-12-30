@@ -80,6 +80,10 @@ describe("preload assistant bridge injection by window role", () => {
     expect(bridge.refreshLauncherState).toBeTypeOf("function");
     await bridge.returnToDesktop();
     await bridge.selectProject();
+    await bridge.listProjects();
+    await bridge.selectProject("choice");
+    expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.listProjects);
+    expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.selectProject,"choice");
     expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.returnToDesktop);
     expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.selectProject);
     expect(bridge.openWorkbenchConfig).toBeTypeOf("function");
@@ -96,6 +100,7 @@ describe("preload assistant bridge injection by window role", () => {
     expect(exposed.has("vibelutionLauncher")).toBe(true);
     expect(exposed.get("vibelutionLauncher")!.returnToDesktop).toBeUndefined();
     expect(exposed.get("vibelutionLauncher")!.selectProject).toBeUndefined();
+    expect(exposed.get("vibelutionLauncher")!.listProjects).toBeUndefined();
     expect(exposed.get("vibelutionLauncher")!.openWorkbenchConfig).toBeUndefined();
   });
 

@@ -140,7 +140,9 @@ contextBridge.exposeInMainWorld("vibelutionLauncher", {
         },
         launcherInvoke: (payload: unknown) => ipcRenderer.invoke(IPC_CHANNELS.launcherInvoke, payload),
         returnToDesktop: () => ipcRenderer.invoke(IPC_CHANNELS.returnToDesktop),
-        selectProject: () => ipcRenderer.invoke(IPC_CHANNELS.selectProject),
+        listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.listProjects),
+        selectProject: (id?: string) => id === undefined ? ipcRenderer.invoke(IPC_CHANNELS.selectProject)
+          : ipcRenderer.invoke(IPC_CHANNELS.selectProject, id),
         refreshLauncherState: () => ipcRenderer.invoke(IPC_CHANNELS.refreshLauncherState),
         openWorkbenchConfig: () => ipcRenderer.invoke(IPC_CHANNELS.openWorkbenchConfig)
       }

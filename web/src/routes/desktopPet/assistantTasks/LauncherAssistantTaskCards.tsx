@@ -1,3 +1,4 @@
+import {useProjectActivity} from "./useProjectActivity";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { getLauncherAssistantDispatches, getLauncherAssistantStatus, getLauncherAssistantTeamRuns } from "../../../api/launcherAssistant";
@@ -54,8 +55,9 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
         // The native read still drains through readLauncherAssistantTaskSource.
         const currentIdentity = activeView.current.identity;
         void queryClient.cancelQueries({ predicate: query => query.queryKey[0] === "launcher-assistant"
-          && (query.queryKey[1] === "task-cards" || query.queryKey[1] === "team-task-cards")
-          && JSON.stringify(query.queryKey.slice(2)) === currentIdentity });
+          && (query.queryKey[1] === "project-index" ? query.queryKey[2] === currentIdentity
+            : (query.queryKey[1] === "task-cards" || query.queryKey[1] === "team-task-cards")
+          && JSON.stringify(query.queryKey.slice(2)) === currentIdentity) });
       }
       setVisible(next);
       if (!next) setConfirmedIdentity("");
@@ -180,6 +182,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
   const teamFeed = projectAssistantTeamRunTasks(teamPages.flatMap(page => page.teamRuns), { sourceAvailable: !status.isError && !teamRuns.isError });
   const tasks: AssistantTask[] = [...feed.tasks.map(task => ({ ...task, kind: "dispatch" as const })), ...teamFeed.tasks]
     .sort((left, right) => taskTime(right) - taskTime(left) || left.id.localeCompare(right.id));
+  const activity = useProjectActivity(identity, reading && status.data?.projectTasksVersion === 1, canReadSource, tasks);
   const teamPartial = teamPages.some(assistantTeamRunPageHasUnverifiedProgress)
     || teamFeed.invalidRecords > 0 || teamFeed.tasks.some(task => task.conflictingObservations);
   const historyIncomplete = teamPages.some(page => !page.coverage.historyComplete);
@@ -190,7 +193,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
     if (result.isSuccess && document.visibilityState !== "hidden" && activeView.current.mounted
       && activeView.current.identity === identity
       && JSON.stringify([result.data.assistant.agentId, result.data.assistant.directSessionId]) === identity) {
-      await Promise.allSettled([dispatches.refetch(), ...(result.data.teamRunsVersion === 1 ? [teamRuns.refetch()] : [])]);
+      await Promise.allSettled([dispatches.refetch(), ...(activity && result.data.projectTasksVersion === 1 ? [activity.refresh()] : []), ...(result.data.teamRunsVersion === 1 ? [teamRuns.refetch()] : [])]);
     }
   };
   const more = async (group: "attention"|"active"|"ended"|"all") => {
@@ -291,7 +294,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
    (anchor.id?[...rowTargets,anchor.prior,...categories,...navigation]:[anchor.prior,...categories,...navigation]).find(visible)?.focus();
   });
  };
- const context={showCenter:()=>{if(canReadSource())setCenter(identity);},projectIndexSupported:status.data?.projectTasksVersion===1,identity,tasks,loading,unavailable,refreshing,teamUnavailable:teamSupported&&teamRuns.isError,
+ const context={showCenter:()=>{if(canReadSource())setCenter(identity);},projectIndexSupported:status.data?.projectTasksVersion===1,activity,identity,tasks,loading,unavailable,refreshing,teamUnavailable:teamSupported&&teamRuns.isError,
   partial:teamPartial,historyIncomplete,legacyUnrecoverable,invalid:feed.invalidRecords,enabled:reading,shown,hasNextPage:teamEnabled&&Boolean(teamRuns.hasNextPage)&&!teamRuns.isError,
   loadingMore:teamRuns.isFetchingNextPage,selectedId:selected?.id??null,cleanableCount:cleanable.length,
   cleanupBusy:cleanup.busy,canCleanCompleted:cleanable.length>0||(teamEnabled&&Boolean(teamRuns.hasNextPage)),

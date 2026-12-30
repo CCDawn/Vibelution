@@ -27,9 +27,15 @@ def _run_solver():
         for i,line in enumerate(inputs):
             try:
                 signal.setitimer(signal.ITIMER_PROF,0.040)
-                patches=solve(json.loads(line),i+1)
+                layout=json.loads(line)
+                seed=layout.pop("_row",i+1)
+                counts=layout.get("counts")
+                patches=solve(layout,seed)
                 if not isinstance(patches,list) or len(patches)>16:
                     raise ValueError
+                if counts is not None:
+                    valid=len(counts)==3 and all(type(v) is int and 0<=v<=10000000 for v in counts)
+                    patches={"patches":patches,"counts":counts if valid else None}
                 text=json.dumps(patches,separators=(',',':'),allow_nan=False)
                 if len(text)>16384:
                     raise ValueError
@@ -248,7 +254,7 @@ def _candidate(row, patches, report, memo=None):
     return cell, best
 
 
-def experiment(rows, source, config, stopped, *, probe=False, memo=None):
+def experiment(rows, source, config, stopped, *, probe=False, memo=None, indices=None):
     layouts = [
         dict(
             config,
@@ -259,6 +265,9 @@ def experiment(rows, source, config, stopped, *, probe=False, memo=None):
         )
         for _, p, graph, _, _ in rows
     ]
+    if indices is not None:
+        for layout, index in zip(layouts, indices, strict=True):
+            layout.update(_row=index + 1, counts=[0, 0, 0])
     lines, execution = _execute(source, layouts, stopped, 12 if probe else 65)
     report = dict.fromkeys(
         (
@@ -279,6 +288,22 @@ def experiment(rows, source, config, stopped, *, probe=False, memo=None):
             raise InterruptedError
         try:
             patches = json.loads(line)
+            if indices is not None and isinstance(patches, dict):
+                counts = patches.get("counts")
+                if (
+                    isinstance(counts, list)
+                    and len(counts) == 3
+                    and all(type(v) is int and 0 <= v <= 10_000_000 for v in counts)
+                ):
+                    report["instrumented"] = report.get("instrumented", 0) + 1
+                    for name, count in zip(
+                        ("matched", "constructed", "predicted"), counts, strict=True
+                    ):
+                        report[name] = report.get(name, 0) + count
+                        report[name + "Rows"] = report.get(name + "Rows", 0) + int(
+                            count > 0
+                        )
+                patches = patches.get("patches")
         except (ValueError, RecursionError):
             patches = None
         if (
@@ -315,18 +340,27 @@ def experiment(rows, source, config, stopped, *, probe=False, memo=None):
     return result, report, execution
 
 
-def run(puzzles, current, source, config, stopped, evidence, memo=None):
-    start = time.monotonic_ns()
+def inputs(puzzles, current):
     parsed = santa._puzzles(puzzles, practice=False)
     rows = [
         (k, parsed[k], santa_rewrite._values(parsed[k], cell), cell, n)
         for k, cell, n in santa._programs(parsed, current, santa._SCORED_IDS)
     ]
-    result, report, execution = experiment(rows, source, config, stopped, memo=memo)
-    evidence.update(report, execution=execution)
+    return rows
+
+
+def encode(rows, result):
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(santa._PROGRAM_HEADER)
     for row, (cell, _) in zip(rows, result, strict=True):
         writer.writerow((row[0], cell))
-    return output.getvalue().encode(), [start, time.monotonic_ns()]
+    return output.getvalue().encode()
+
+
+def run(puzzles, current, source, config, stopped, evidence, memo=None):
+    start = time.monotonic_ns()
+    rows = inputs(puzzles, current)
+    result, report, execution = experiment(rows, source, config, stopped, memo=memo)
+    evidence.update(report, execution=execution)
+    return encode(rows, result), [start, time.monotonic_ns()]

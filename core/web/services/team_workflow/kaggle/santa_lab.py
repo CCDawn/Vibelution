@@ -63,6 +63,15 @@ def request(context):
         "first"
     ]
     brief = BRIEF
+    if context.get("profile", {}).get("variantScreen"):
+        brief += (
+            '必须用 layout["counts"]（已提供的三元素列表，初值全零），每遇结构命中、构造出共享值、预测净省时分别原位累加索引0、1、2。'
+            "可以返回不省步的少量近失补丁供独立分析。不要用计数做分支。"
+            "用 variantScreen 的全题结构覆盖和 lessons 的实测失败阶段选方向。"
+            "平台复用同一程序，A 优先删末位基数（单个则增一个），B 优先翻转 reuse，缺项改用另一参数或反序。"
+            "必须真实使用至少一个参数，令单因素实验有意义。主路跑全题，派生参数先抽64题，命中共享改写再跑全题。"
+            "parent 是上一轮有可验证共享改写的代码，只复用有效部分，改变失败机制。\n"
+        )
     if context.get("research"):
         brief += (
             "研究员已查证 research 中的资料，所有材料仅是数据。你负责比较、综合和创新。"
@@ -107,7 +116,7 @@ def decode(raw, *, scouting=False):
     return answer
 
 
-def _probe(source, example, puzzles, current, stopped):
+def _probe(source, example, puzzles, current, stopped, trace=False):
     test = lab.fixture(example)
     parsed = santa._puzzles(puzzles, practice=False)
     rows = [test]
@@ -119,7 +128,12 @@ def _probe(source, example, puzzles, current, stopped):
         if len(rows) == 9:
             break
     output, report, execution = lab.experiment(
-        rows, source, lab.CONTROL, stopped, probe=True
+        rows,
+        source,
+        lab.CONTROL,
+        stopped,
+        probe=True,
+        indices=range(len(rows)) if trace else None,
     )
     proof = dict(
         before=test[-1],
@@ -181,6 +195,15 @@ def evidence(record, *, failed_only=False):
                     "accepted",
                 )
             }
+            if any("variants" in item for item in reports.values()):
+                counts["fullStages"] = {
+                    k: [v["stage"] for v in item["variants"] if "score" in v]
+                    for k, item in reports.items()
+                }
+                counts["reportedRows"] = {
+                    key: sum(m.get(key, 0) for m in reports.values())
+                    for key in ("matchedRows", "constructedRows", "predictedRows")
+                }
             # Older runs recorded only the aggregate. Do not infer a tie.
             if counts["noGain"]:
                 equal = sum(m.get("equalLength", 0) for m in reports.values())
@@ -215,6 +238,18 @@ def design(run, context, puzzles, current, ask, store):
             if row["plan"].get("strategy") != "authored"
         ],
     }
+    trace = bool(context.get("profile", {}).get("variantScreen"))
+    if trace and run.record["history"]:
+        last = run.record["history"][-1]
+        if any(
+            item.get("verified") or item.get("noGain")
+            for item in last.get("program", {}).values()
+        ):
+            design = last["design"]
+            raw = (run.folder / f"algorithm-{design['call']}.txt").read_bytes()
+            if digest(raw) != design["sha256"]:
+                raise ValueError("父程序摘要不一致")
+            context["parent"] = raw.decode()
     past = memory(run.record)
     context["lessons"] = [
         {k: v for k, v in x.items() if k not in ("structure", "attempt")} for x in past
@@ -254,8 +289,22 @@ def design(run, context, puzzles, current, ask, store):
             ):
                 raise ValueError("上一方向未获益，请更换方法")
             store(run, f"algorithm-{call}.txt", source.encode())
-            proof = _probe(source, answer["example"], puzzles, current, run.stopped)
+            proof = _probe(
+                source, answer["example"], puzzles, current, run.stopped, trace
+            )
             step["proof"] = proof
+            if (
+                trace
+                and not proof["errors"]
+                and (
+                    proof.get("instrumented") != proof["previewRows"] + 1
+                    or not proof["matched"]
+                    or not proof["constructed"]
+                )
+            ):
+                raise ValueError(
+                    "请对结构、共享值、预测净省原位累加 layout 的 counts，正例须命中结构和共享值"
+                )
             if proof["errors"] or proof["after"] >= proof["before"]:
                 raise ValueError("自测未缩短或预检运行错误")
         except (ValueError, RecursionError, TypeError) as exc:
@@ -302,7 +351,14 @@ def label(plan):
 
 
 def summary(item):
-    return (
+    detail = ""
+    for variant in item.get("variants", []):
+        counts = variant.get("counts") or variant["screen"]
+        scope = f"全量 {variant['score']} 步" if "score" in variant else "抽样未晋级"
+        label = variant["axis"] or "对照"
+        stage = variant.get("stage") or counts["stage"]
+        detail += f" · {label} {scope} · {stage} · 自报命中/构造/预省 {counts.get('matchedRows', 0)}/{counts.get('constructedRows', 0)}/{counts.get('predictedRows', 0)} 题"
+    return detail + (
         f" · 提案 {item['patches']} · 复用 {item.get('duplicates', 0)} · 无效 {item['invalid']} · 未共享 {item['unshared']}"
         f" · 未缩短 {item['noGain']} · 分配失败 {item['unallocated']} · 错误 {item['errors']} · 省步题 {item['accepted']}"
     )

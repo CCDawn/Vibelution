@@ -139,5 +139,12 @@ describe("LauncherShell launcher state synchronization", () => {
     const invalidated = invalidate.mock.calls.map((call) => JSON.stringify(call[0] ?? {}));
     expect(invalidated.some((item) => item.includes("branch-instances"))).toBe(true);
     expect(invalidated.some((item) => item.includes("freshness"))).toBe(false);
+    expect(invalidated.some(item => item.includes("project-index"))).toBe(false);
+    await act(async () => {
+      for (const listener of launcherBridge.listeners) listener({ revision: 2, projectInventoryChanged:true });
+    });
+    for (const source of ["project-index","task-cards","team-task-cards"]) {
+      expect(invalidate).toHaveBeenCalledWith({queryKey:["launcher-assistant",source]});
+    }
   });
 });

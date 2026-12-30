@@ -336,6 +336,7 @@ export function LauncherRoute() {
             items={branchItems}
             selectedId={selectedId}
             onSelect={setSelectedInstanceId}
+            projectRoot={branchInstancesQuery.data?.integrationRoot}
             launcherTitle={branchInstancesQuery.data?.currentLauncherTitle}
             launcherOnline={Boolean(status && !statusQuery.isError && !controlPlaneStarting)}
             launcherReading={statusQuery.isPending || controlPlaneStarting}

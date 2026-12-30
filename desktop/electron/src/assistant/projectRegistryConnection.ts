@@ -164,6 +164,11 @@ export class AssistantProjectRegistryConnection {
     return value as RecoveryMarker;
   }
 
+  // A remount can resume the very same revision. Readers must still refresh.
+  get appliedRevision(): number | null { return this.projectsSuspended ? null : this.acknowledgedRevision; }
+
+  integrationRoots(): string[] { this.assertOpen(); return this.registry.integrationRoots(); }
+
   /** Trusted main callers only; both reads retain disk/physical-root validation. */
   snapshot(): AssistantProjectRegistrySnapshot { this.assertOpen(); return this.registry.snapshot(); }
   registration(projectId: string): AssistantProjectRegistration | null { this.assertOpen(); return this.registry.registration(projectId); }
