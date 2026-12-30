@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -86,12 +87,20 @@ def _reply(events, names):
 def _team_context(messages, tools):
     """Only narrow explicitly named operations. Never mutate the native conversation."""
     last = next((i for i in range(len(messages)-1, -1, -1) if messages[i].get("role") == "user"), None)
-    if last is None or not os.getenv("VIBELUTION_LAUNCHER_SERVER_FLOW"):
+    if last is None:
         return messages, tools
     text = messages[last].get("content")
     if isinstance(text, list):
         text = " ".join(str(block.get("text", "")) for block in text if isinstance(block, dict))
-    if not isinstance(text, str) or not any(op in text for op in ("server_team_result", "server_team_run")):
+    if not isinstance(text, str):
+        return messages, tools
+    native = re.search(r"(?<![A-Za-z0-9_])flow_(?:start|list|get|result)(?![A-Za-z0-9_])", text)
+    if native and any(tool["name"] == "personal_assistant_action_tool" for tool in tools):
+        # Keep the full action set for mixed requests, and current results for follow-up calls.
+        return _without_old_calls(messages[:last]) + messages[last:], tools
+    if not os.getenv("VIBELUTION_LAUNCHER_SERVER_FLOW") or not any(
+        op in text for op in ("server_team_result", "server_team_run")
+    ):
         return messages, tools
     needed = {"personal_assistant_action_tool"}
     if "server_team_run" in text:
@@ -100,9 +109,20 @@ def _team_context(messages, tools):
     if {tool["name"] for tool in projected} != needed:
         return messages, tools
     # Preserve instructions and final answers. Old tools may contain stale or untrusted data.
-    prefix = [msg for msg in messages[:last] if msg.get("role") != "tool"
-              and not (msg.get("role") == "assistant" and msg.get("tool_calls") and not msg.get("content"))]
-    return prefix + messages[last:], projected
+    return _without_old_calls(messages[:last]) + messages[last:], projected
+
+
+def _without_old_calls(history):
+    kept = []
+    for msg in history:
+        if msg.get("role") == "tool":
+            continue
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            if not msg.get("content"):
+                continue
+            msg = {k: v for k, v in msg.items() if k != "tool_calls"}
+        kept.append(msg)
+    return kept
 
 
 def complete(payload):

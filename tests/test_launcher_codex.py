@@ -160,3 +160,20 @@ def test_bound_team_context_is_turn_local_and_preserves_instructions(monkeypatch
     assert cli._team_context(later, tools) == (later, tools)
     monkeypatch.delenv("VIBELUTION_LAUNCHER_SERVER_FLOW")
     assert cli._team_context(history, tools) == (history, tools)
+
+
+def test_native_flow_context_keeps_constraints_and_current_evidence(monkeypatch):
+    monkeypatch.delenv("VIBELUTION_LAUNCHER_SERVER_FLOW", raising=False)
+    tools = [{"name": "personal_assistant_action_tool"}, {"name": "personal_assistant_manage_tool"}]
+    policy = [dict(role="system", content="policy"), dict(role="user", content="禁止训练")]
+    old = [dict(role="assistant", content="查询中", tool_calls=["call"]),
+           dict(role="tool", content="stale"), dict(role="assistant", content="已派单")]
+    fresh = [dict(role="assistant", tool_calls=["new"]), dict(role="tool", content="actual")]
+    for op in ("flow_start", "flow_result", "flow_list", "flow_get"):
+        turn = [dict(role="user", content=[dict(type="text", text="用" + op + "查一下")])] + fresh
+        history = policy + old + turn
+        assert cli._team_context(history, tools) == (
+            policy + [dict(role="assistant", content="查询中"), old[-1]] + turn, tools)
+        assert old[0]["tool_calls"] == ["call"]
+    other = policy + old + [dict(role="user", content="workflow_starting")]
+    assert cli._team_context(other, tools) == (other, tools)
