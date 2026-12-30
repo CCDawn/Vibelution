@@ -976,3 +976,27 @@ def test_cli_defaults_to_dry_run_requires_existing_db_and_supports_spec_files(
     assert blocked["ok"] is False
     assert blocked["result"] == "blocked"
     assert blocked["arms"][0]["phase"] == "blocked"
+
+
+def test_pending_summary_filters_round_before_limiting(tmp_path: Path) -> None:
+    from core.web.services.research_dawn_cycle import _outbox_summary
+
+    ledger = ResearchLedgerService(tmp_path / "ledger.sqlite3")
+    for i in range(501):
+        _create_project(ledger, key=f"old-{i}")
+    _, rid = _create_ready_scope(ledger)
+    for i in range(100):
+        ledger.propose_experiment(
+            team_id=TEAM, round_id=rid, actor=ASSISTANT,
+            idempotency_key=f"probe-{i}", title="Frozen probe", spec={"probe": i},
+        )
+    report = _outbox_summary(ledger, team_id=TEAM, round_id=rid)
+    assert report["teamPendingCount"] == 604
+    assert not report["teamPendingTruncated"]
+    assert report["roundPendingCount"] == 102
+    assert report["roundPendingByTopic"]["experiment.proposed"] == 100
+    assert len(report["roundPending"]) == 100
+    assert report["roundPendingTruncated"]
+    assert report["roundPending"][0]["aggregateId"] == rid
+    assert _outbox_summary(ledger, team_id="other", round_id=rid)["roundPendingCount"] == 0
+    assert ledger.list_pending_outbox(team_id=TEAM, limit=1)[0]["sequence"] == 1

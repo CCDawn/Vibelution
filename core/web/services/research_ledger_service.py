@@ -2273,6 +2273,44 @@ class ResearchLedgerService:
         finally:
             connection.close()
 
+    def pending_outbox_for_round(
+        self, *, team_id: str, round_id: str, limit: int
+    ) -> tuple[dict[str, int], dict[str, int], list[dict[str, Any]]]:
+        """Count all pending events and bound only the current round's preview."""
+        team = _clean_identifier(team_id, "team_id")
+        rid = _clean_identifier(round_id, "round_id")
+        page_limit = _clean_limit(limit, maximum=MAX_OUTBOX_PAGE_SIZE)
+        scope = """
+            FROM outbox_messages
+            WHERE team_id=? AND status='pending' AND (
+                (aggregate_type='round' AND aggregate_id=?) OR
+                (aggregate_type='experiment' AND aggregate_id IN (
+                    SELECT id FROM experiment_specs WHERE team_id=? AND round_id=?
+                ))
+            )
+        """
+        params = (team, rid, team, rid)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN")
+            self._assert_schema(connection)
+            team_counts = dict(connection.execute(
+                "SELECT topic, COUNT(*) FROM outbox_messages "
+                "WHERE team_id=? AND status='pending' GROUP BY topic ORDER BY topic",
+                (team,),
+            ))
+            round_counts = dict(connection.execute(
+                "SELECT topic, COUNT(*) " + scope + " GROUP BY topic ORDER BY topic",
+                params,
+            ))
+            rows = connection.execute(
+                "SELECT * " + scope + " ORDER BY sequence ASC LIMIT ?",
+                (*params, page_limit),
+            )
+            return team_counts, round_counts, [_outbox_snapshot(row) for row in rows]
+        finally:
+            connection.close()
+
     def list_pending_outbox(
         self, *, team_id: str, limit: int = 100
     ) -> list[dict[str, Any]]:

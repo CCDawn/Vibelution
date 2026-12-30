@@ -1735,20 +1735,11 @@ def _outbox_summary(
     *,
     team_id: str,
     round_id: str,
-    experiment_ids: set[str],
 ) -> dict[str, Any]:
-    pending = ledger.list_pending_outbox(team_id=team_id, limit=500)
-    team_topics = Counter(str(message.get("topic") or "") for message in pending)
-    related = [
-        message
-        for message in pending
-        if (
-            message.get("aggregateType") == "experiment"
-            and message.get("aggregateId") in experiment_ids
-        )
-        or message.get("aggregateId") == round_id
-    ]
-    round_topics = Counter(str(message.get("topic") or "") for message in related)
+    team_topics, round_topics, related = ledger.pending_outbox_for_round(
+        team_id=team_id, round_id=round_id, limit=MAX_OUTBOX_REPORT
+    )
+    round_count = sum(round_topics.values())
     round_pending = [
         {
             "messageId": message.get("messageId"),
@@ -1760,16 +1751,16 @@ def _outbox_summary(
             "attempts": message.get("attempts"),
             "hasError": bool(str(message.get("lastError") or "").strip()),
         }
-        for message in related[:MAX_OUTBOX_REPORT]
+        for message in related
     ]
     return {
-        "teamPendingCount": len(pending),
-        "teamPendingTruncated": len(pending) >= 500,
+        "teamPendingCount": sum(team_topics.values()),
+        "teamPendingTruncated": False,
         "teamPendingByTopic": dict(sorted(team_topics.items())),
-        "roundPendingCount": len(related),
+        "roundPendingCount": round_count,
         "roundPendingByTopic": dict(sorted(round_topics.items())),
         "roundPending": round_pending,
-        "roundPendingTruncated": len(related) > MAX_OUTBOX_REPORT,
+        "roundPendingTruncated": round_count > len(related),
     }
 
 
@@ -2407,7 +2398,6 @@ def advance_cycle(
         ledger,
         team_id=team_id,
         round_id=round_id,
-        experiment_ids={str(item.get("experimentId")) for item in final_experiments},
     )
     next_actions: list[dict[str, Any]] = []
     todos: list[dict[str, Any]] = []
@@ -2572,7 +2562,6 @@ def status_cycle(
         ledger,
         team_id=normalized_team,
         round_id=normalized_round,
-        experiment_ids=experiment_ids,
     )
     next_actions: list[dict[str, Any]] = []
     todos: list[dict[str, Any]] = []
