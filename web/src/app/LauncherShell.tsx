@@ -99,7 +99,9 @@ export function LauncherShell() {
     };
     const unsubscribe = onLauncherStateChanged(snapshot => {
       if (snapshot?.projectInventoryChanged) {
-        void queryClient.invalidateQueries({ queryKey: ["launcher-assistant", "project-index"] });
+        for (const source of ["project-index", "task-cards", "team-task-cards"]) {
+          void queryClient.invalidateQueries({ queryKey: ["launcher-assistant", source] });
+        }
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherStatus() });
       invalidateBranchInstances();
