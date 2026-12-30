@@ -26,6 +26,14 @@ _RECOVERY_PREFIX = "/api/v1/launcher-assistant-management/subjects/recovery/"
 class LocalAssistantBackendClient(ManagedAgentBackendClient):
     """Route task traffic only when the host explicitly supplied local authority."""
 
+    def _runtime_descriptor(self) -> dict[str, str]:
+        from core.infrastructure.server_workbench import server_workbench
+        server = server_workbench(self.project_root)
+        if server:
+            return {"baseUrl": f"http://127.0.0.1:{server.port}",
+                    "runtimeSourceRevision": server.revision}
+        return super()._runtime_descriptor()
+
     def __init__(self, project_root: Path, *, capability: str | None = None, **kwargs: Any) -> None:
         credential = current_launcher_authority() if capability is None else capability
         if credential is not None and (not isinstance(credential, str)
