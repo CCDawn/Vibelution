@@ -126,3 +126,15 @@ def test_bound_flow_reuses_ledger_and_collects(monkeypatch):
         receipt = server_team._exchange(*args, None)
         assert receipt["state"] == "completed" and receipt["returnedNodes"] == ["review"]
         assert receipt["evidence"] and "private" not in str(receipt)
+        assert server_team._exchange(*args, None, include_review=True)["reviewStatus"] == "missing_or_ambiguous"
+        item = dict(sessionId="s", turnId="turn", nodeId="review", content="退回，证据不足")
+        api.artifacts = lambda _: [item, dict(item, nodeId="next", content="private")]
+        full = server_team._exchange(*args, None, include_review=True)
+        assert full["reviewStatus"] == "complete" and full["untrustedReview"]["content"] == item["content"]
+        assert full["untrustedReview"]["turnId"] == "turn" and "private" not in str(full)
+        import hashlib
+        assert full["reviewSha256"] == hashlib.sha256(item["content"].encode()).hexdigest()
+        api.artifacts = lambda _: [item, item]
+        assert "untrustedReview" not in server_team._exchange(*args, None, include_review=True)
+        api.artifacts = lambda _: [dict(item, content="x" * 8001)]
+        assert server_team._exchange(*args, None, include_review=True)["reviewStatus"] == "oversized"
