@@ -1083,3 +1083,38 @@ def test_team_order_claims_once_even_if_manager_is_busy(
     orders.patrol_orders(store)
     assert store.get("watch", "order/work1")["issue"] == ""
     assert orders.report(store)[0]["managerReceipt"] == "received"
+
+
+def test_notice_wait_does_not_hold_management_lock(tmp_path, monkeypatch):
+    import fcntl
+    from scripts.assistant_ops import notice
+
+    def send(thread, message):
+        with (tmp_path / "lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with closing(sqlite3.connect(tmp_path / "ops.db")) as db:
+                store = Ledger(db)
+                event, = store.rows("event")
+                store.put("event", event["id"], dict(event, acknowledged=True))
+
+    with closing(sqlite3.connect(tmp_path / "ops.db")) as db:
+        Ledger(db).mark("platform", "failed")
+        monkeypatch.setattr(notice, "queue_local", send)
+        monkeypatch.setattr("sys.argv", ["notice", "--home", str(tmp_path), "--thread",
+                                        "00000000-1111-2222-3333-444444444444"])
+        assert notice.main() == 0
+        event, = Ledger(db).rows("event")
+        assert event["acknowledged"] and event["queued"]
+
+
+def test_approvals_can_find_new_team_session_before_patrol(store):
+    from types import SimpleNamespace
+    store.put("task", "job", dict(flow="f", target="team", run="r", sessions=["prior"], state="submitted"))
+    store.put("task", "done", dict(flow="f", target="team", run="closed", state="completed"))
+
+    def run(team, rid):
+        assert (team, rid) == ("team", "r")
+        return {"attempts": [{"sessionId": None}, {"sessionId": "fresh"}]}
+
+    assert store.tracked(SimpleNamespace(run=run)) == {"prior", "fresh"}
+    assert store.tracked() == {"prior"}

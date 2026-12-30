@@ -97,7 +97,9 @@ def enqueue(store, thread, send):
     check(str(UUID(thread)) == thread, "invalid_thread")
     send(thread, summary(events))
     for event in events:
-        store.put("event", event["id"], dict(event, queued=now()))
+        current = store.get("event", event["id"])
+        if current:
+            store.put("event", event["id"], dict(current, queued=now()))
     return len(events)
 
 
@@ -233,12 +235,23 @@ def main():
         "private_home_required",
     )
     with (
+        (args.home / "notify.lock").open("a") as notify,
         (args.home / "lock").open("a") as lock,
         closing(sqlite3.connect(args.home / "ops.db")) as db,
     ):
+        # Only other delivery attempts must wait for the desktop queue.
+        fcntl.flock(notify, fcntl.LOCK_EX)
         fcntl.flock(lock, fcntl.LOCK_EX)
+
+        def send(thread, message):
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            try:
+                queue_local(thread, message)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+
         try:
-            count = enqueue(Ledger(db), args.thread, queue_local)
+            count = enqueue(Ledger(db), args.thread, send)
         except (subprocess.SubprocessError, OSError):
             return 1
         print(f"queued_events={count}")

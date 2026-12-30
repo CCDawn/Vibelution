@@ -119,7 +119,7 @@ def operate(a, store, api):
             api, a.session, a.turn, a.replacement, a.accepted_turn, a.evidence, body()
         )
     if cmd == "approvals":
-        return api.approvals(store.tracked())
+        return api.approvals(store.tracked(api))
     if cmd == "decide":
         check(a.confirmed, "confirmation_required")
         receipt = api.decide(a.session, a.request, a.revision, a.decision)
