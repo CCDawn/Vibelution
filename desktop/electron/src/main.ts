@@ -29,6 +29,7 @@ import {
   parseDesktopLifecycleLaunchMetadata
 } from "./cli/desktopCli.js";
 import { IPC_CHANNELS } from "./ipc.js";
+import { linuxAssistantJob } from "./assistant/linuxAssistantJob.js";
 import { AssistantHost } from "./assistant/assistantHost.js";
 import { defaultFetchAssistantCodeFreshness, startAssistantCodeReloadWatch, type AssistantCodeReloadWatchHandle } from "./assistant/codeReloadWatch.js";
 import { acquireAssistantLifecycleLease, combineAssistantActiveWork, type AssistantLifecycleLease } from "./assistant/lifecycleGuard.js";
@@ -685,6 +686,11 @@ async function requestOpenAssistantFromSecondInstance(hiddenPresentation: boolea
   if (shutdownApproved) throw new Error("ASSISTANT_NOT_READY");
   const show = !hiddenPresentation;
   if (launcherAssistantWindow) {
+    if (show && process.platform === "linux" && !app.isPackaged && desktopCliArgs.assistant
+        && process.env.VIBELUTION_LAUNCHER_OPEN_CONVERSATION === "1") {
+      await requestOpenLauncherFromAssistant("conversation");
+      return;
+    }
     await launcherAssistantWindow.open({ show });
     if (show) flushAssistantMigrationFeedback?.();
     return;
@@ -1018,8 +1024,14 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
       }
       return projectMainControl(request);
     };
+    // Standalone mode intentionally discards project settings. The Linux
+    // source distribution carries its own interpreter and host beside the shell.
+    const linuxRoot = !app.isPackaged && process.platform === "linux" && desktopCliArgs.assistant
+      ? resolve(paths.desktopBundleRoot, "../../..") : null;
     const resources = await resolveAssistantResources({ packaged: app.isPackaged, resourcesRoot: paths.resourcesRoot,
-      developmentSourceRoot: paths.workspaceRoot, developmentPythonPath: app.isPackaged ? "" : desktopPythonPath(), env: desktopEnvironment() });
+      developmentSourceRoot: linuxRoot ?? paths.workspaceRoot,
+      developmentPythonPath: linuxRoot ? join(linuxRoot, ".venv", "bin", "python") : app.isPackaged ? "" : desktopPythonPath(),
+      env: desktopEnvironment() });
     if (shutdownApproved) return;
     let migrationPending = false;
     const migrationDialog: { current: AbortController | null } = { current: null };
@@ -1659,6 +1671,7 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
     await new Promise<void>((windowOpened, startupFailed) => {
       void projectConnection.start((snapshot, projectsSuspended) => {
         const host = new AssistantHost({
+          ...(linuxRoot ? { native: linuxAssistantJob } : {}),
           profileRoot: join(paths.userDataRoot, "assistant", "profile"),
           runtimeRoot: join(paths.userDataRoot, "assistant", "runtime"),
           sourceRoot: resources.sourceRoot, pythonPath: resources.pythonPath, pythonArguments: resources.pythonArguments,
@@ -1892,6 +1905,9 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
       });
     });
     retryReminderHandoffs();
+    if (linuxRoot && !desktopCliArgs.hiddenPresentation && process.env.VIBELUTION_LAUNCHER_OPEN_CONVERSATION === "1") {
+      await requestOpenLauncherFromAssistant("conversation").catch(() => console.warn("ASSISTANT_LAUNCHER_UNAVAILABLE"));
+    }
   })();
   return launcherAssistantStarting;
 }
