@@ -46,6 +46,7 @@ def arguments():
         "member-receipt team agent session turn",
         "assign key agent",
         "team-run key team flow revision",
+        "team-order key team cycle receipt flow revision",
         "stop key turn",
         "status key",
         "proof session turn",
@@ -144,6 +145,10 @@ def operate(a, store, api):
         ]
     if cmd == "assign":
         return store.start(api, a.key, a.agent, body(), replaces=a.replaces)
+    if cmd == "team-order":
+        from .orders import dispatch
+
+        return dispatch(a, store, api, json.loads(body()))
     if cmd == "team-run":
         return store.start(
             api, a.key, a.team, json.loads(body()), a.flow, int(a.revision)
@@ -210,7 +215,11 @@ def operate(a, store, api):
         check(a.decision in ("accept", "reject"), "invalid_review")
         return store.review(api, a.key, a.evidence, a.decision, body())
     if cmd == "patrol":
-        return store.patrol(api)
+        from .orders import patrol_orders
+
+        result = store.patrol(api)
+        patrol_orders(store)
+        return result
     raise ValueError("unknown_action")
 
 
@@ -243,8 +252,10 @@ def execute(a, store):
         }
         if cmd == "report":
             from .notice import pending
+            from .orders import report
 
             result.update(
+                orders=report(store),
                 pendingHandoffs=len(pending(store)),
                 active=[e for e in store.rows("watch") if e["issue"]],
                 tasks=store.rows("task"),

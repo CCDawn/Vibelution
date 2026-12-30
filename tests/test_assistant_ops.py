@@ -988,3 +988,98 @@ def test_silent_handoff_batch_survives_reopen_and_keeps_legacy_out_of_inbox(
         check.cycle = "run-2"
         assert [r["receipt"] for r in execute(check, reopened)] == ["plan.md"]
         assert len(store.rows("handoff")) == 5
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_team_order_claims_once_even_if_manager_is_busy(
+    remote, store, tmp_path, monkeypatch, lost
+):
+    import json
+
+    from scripts.assistant_ops import notice, orders
+
+    api, routes, calls = remote
+    routes["teams"]["teams"] = [{"teamId": "lab", "members": [], "status": "active"}]
+    manager = "11111111-2222-3333-4444-555555555555"
+    reviewer = "22222222-3333-4444-5555-666666666666"
+    link = tmp_path / "links/lab.json"
+    link.parent.mkdir()
+    link.write_text(
+        json.dumps({"root": str(tmp_path), "manager": manager, "reviewer": reviewer})
+    )
+    link.chmod(0o600)
+    file = tmp_path / "r1/coordination/plan.md"
+    file.parent.mkdir(parents=True)
+    file.write_text("private note")
+    cmd = Namespace(
+        home=tmp_path,
+        key="work1",
+        team="lab",
+        cycle="r1",
+        receipt="plan.md",
+        revision="1",
+        flow="study",
+    )
+    run = {
+        "id": "run1",
+        "flow": {"id": "study"},
+        "teamId": "lab",
+        "revision": 1,
+        "status": "running",
+        "current": 1,
+        "attempts": [{"sessionId": "member"}],
+    }
+    fields = {"goal": "approved only"}
+    routes["teams/lab/workflows/study/runs"] = (
+        httpx.ReadTimeout("lost") if lost else run
+    )
+    routes["teams/lab/workflow-runs/run1"] = run
+    monkeypatch.setenv("CODEX_THREAD_ID", manager)
+    with pytest.raises(ValueError, match="reviewer_required"):
+        orders.dispatch(cmd, store, api, fields)
+    monkeypatch.setenv("CODEX_THREAD_ID", reviewer)
+    if lost:
+        with pytest.raises(httpx.ReadTimeout):
+            orders.dispatch(cmd, store, api, fields)
+    else:
+        store.start(api, cmd.key, cmd.team, fields, cmd.flow, 1)
+    row = orders.dispatch(cmd, store, api, fields)
+    assert row["managerReceipt"] == "stored" and row["workflow"] == (
+        "uncertain" if lost else "submitted"
+    )
+    assert orders.dispatch(cmd, store, api, fields) == row
+    with pytest.raises(ValueError, match="cycle_order_conflict"):
+        orders.dispatch(Namespace(**dict(vars(cmd), key="second")), store, api, fields)
+    with pytest.raises(ValueError, match="task_key_conflict"):
+        orders.dispatch(cmd, store, api, {"goal": "different"})
+    assert sum(m == "POST" for m, _ in calls) == 1
+    assert "private note" not in str(
+        store.rows("order")
+    ) and "approved only" not in str(store.rows("order"))
+    if lost:
+        return
+    monkeypatch.setattr(orders, "now", lambda: store.rows("order")[0]["created"] + 301)
+    orders.patrol_orders(store)
+    assert store.get("watch", "order/work1")["issue"] == "workflow_not_started"
+    store.refresh(api, "work1")
+    orders.patrol_orders(store)
+    assert store.get("watch", "order/work1")["issue"] == "manager_unread"
+    assert orders.report(store)[0]["memberSessions"] == 1
+    sent = []
+    for _ in range(2):
+        orders.patrol_orders(store)
+        notice.enqueue(store, manager, lambda *a: sent.append(a))
+    assert len(sent) == 1
+    monkeypatch.setenv("CODEX_THREAD_ID", manager)
+    notice.inbox(
+        Namespace(
+            cmd="received",
+            home=tmp_path,
+            team="lab",
+            id=store.rows("order")[0]["delivery"],
+        ),
+        store,
+    )
+    orders.patrol_orders(store)
+    assert store.get("watch", "order/work1")["issue"] == ""
+    assert orders.report(store)[0]["managerReceipt"] == "received"
