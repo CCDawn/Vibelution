@@ -163,3 +163,19 @@ def test_scout_refresh_and_critic_without_fifth_agent(tmp_path, monkeypatch):
     assert len({r["topic"] for r in run.record["reviews"]}) == 2
     assert not view.submissionEligible
     assert all("调研" in r.plans[0] for r in view.rounds)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "note"),
+    [
+        ("both", "两臂仅搜索控制不同，应拒绝。预言合计零收益。"),
+        ("none", "两路都应放行"),
+        ("A", "reject A"),
+    ],
+)
+def test_critic_cannot_issue_another_verdict_in_prose(verdict, note):
+    result = {"challenge": "A", "verdict": verdict, "note": note}
+    with pytest.raises(ValueError, match="理由"):
+        santa_protocol.parse("critic", json.dumps(result), task="challenge")
+    result["note"] = "共享假设与前次相近，若 B 缩短一题即推翻。"
+    assert santa_protocol.parse("critic", json.dumps(result), task="challenge") == result

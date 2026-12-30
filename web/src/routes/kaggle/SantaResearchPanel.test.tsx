@@ -107,6 +107,20 @@ function posts() {
 }
 
 describe("Santa I5 team experiment", () => {
+  it("keeps scout evidence, adaptation and objections distinct in the round details", async () => {
+    research = { ...idle, runId: "run-4", status: "completed", phase: "done", source: "dataset",
+      baseline: 35000, best: 35000, rounds: [
+        { round: 1, a: 35000, b: 35000, best: 35000, improved: 0, overlap: 0, stepsSaved: 0, verdict: "both",
+          plans: ["第1轮调研 · S1 借鉴", "Astra 综合 · S1 · 改用新方法", "独立质疑 · 可能重复"] },
+      ] };
+    await render();
+    await press("第 1 轮");
+    const detail = host.querySelector('[aria-label="第 1 轮"]');
+    expect([...detail!.querySelectorAll("p b")].map(n => n.textContent)).toEqual(["第1轮调研", "Astra 综合", "独立质疑"]);
+    expect(detail?.textContent).toContain("S1 · 改用新方法");
+    expect(posts()).toEqual([]);
+  });
+
   it("starts the synthetic benchmark only on request, polls and stops the current run", async () => {
     await render();
     expect(fetchJson).toHaveBeenCalledWith(path + "?teamId=kaggle-research&researchProjectId=santa");

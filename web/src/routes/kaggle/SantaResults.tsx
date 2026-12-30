@@ -11,13 +11,20 @@ type Text = (cn: string, en: string) => string;
 export const num = (v?: number | null) => v == null ? "—" : v.toLocaleString("en-US");
 
 function Detail({ round: r, t }: { round: Round; t: Text }) {
+  const plans = (r.plans ?? []).filter(Boolean);
+  const hasReview = plans.some(line => line.startsWith("Astra 综合 · "));
   const verdict = r.verdict === "both" ? "A + B" : r.verdict === "none" ? t("无", "None") : r.verdict;
   return <>
     <dl>{[[t("路线 A", "Route A"), num(r.a)], [t("路线 B", "Route B"), num(r.b)], [t("组合", "Combined"), num(r.best)]]
       .map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
     <p>{t("改进题 ", "Improved ")}{num(r.improved)} · {t("重叠改进题 ", "Overlap ")}{num(r.overlap)}
       {verdict && t(" · 准入 ", " · Admitted ") + verdict}</p>
-    <p>{(r.plans ?? []).filter(Boolean).join(" · ")}</p>
+    {hasReview ? plans.map((line, index) => {
+      const split = line.indexOf(" · ");
+      return <p key={index}>
+        {split > 0 ? <><b>{line.slice(0, split)}</b> · {line.slice(split + 3)}</> : line}
+      </p>;
+    }) : <p>{plans.join(" · ")}</p>}
     <p>{r.choice && <b>{r.choice === "stop" ? t("结束", "Stop") : t("继续", "Continue")} · </b>}{r.decision}</p>
   </>;
 }

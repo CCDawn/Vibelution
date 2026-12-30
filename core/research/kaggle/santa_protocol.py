@@ -134,7 +134,9 @@ _SCOUT = {
     ),
     "challenge": (
         "你是独立质疑者，检查与 priorMethods 的重复、可比性及失败条件。只填 challenge（A或B）、"
-        "verdict（both、A、B 或 none）和 note。给出实测可推翻的预言。"
+        "verdict（both=两路都跑，A=只跑A，B=只跑B，none=两路都不跑）和 note。"
+        "只有 verdict 指定准入。note 只写依据与可证伪预言，禁止出现拒绝、否决、放行、准入等决定用语。"
+        "两路本就用于验证同一假设，先比较核心变换与历史，不能只凭两路共用程序判重。"
         "实质重复或不可执行才拒绝，缺少收益证据本身不能拒绝。"
     ),
 }
@@ -363,6 +365,14 @@ def _scout_reply(role, task, answer):
         or answer["verdict"] not in ("A", "B", "both", "none")
     ):
         raise ValueError("质疑未指定有效实验")
+    # Only the verdict controls execution. A second instruction in the prose
+    # must be repaired by the critic, never interpreted as a new verdict.
+    if task == "challenge" and re.search(
+        r"拒绝|否决|放行|准入|驳回|不予通过|应通过|应拒|\b(?:reject|admit|approve|veto)\b",
+        answer["note"],
+        re.IGNORECASE,
+    ):
+        raise ValueError("质疑理由中不得另写准入决定")
     return answer
 
 
