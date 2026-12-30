@@ -8,6 +8,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 
 from core.research import providers
@@ -92,6 +93,42 @@ def open_papers(topic):
     return results[:2]
 
 
+def crossref_papers(topic):
+    params = urlencode(
+        {
+            "query.bibliographic": topic,
+            "rows": 3,
+            "select": "title,DOI,abstract",
+            "filter": "has-abstract:true",
+        }
+    )
+    data = providers._fetch_json(
+        "https://api.crossref.org/works?" + params,
+        timeout=10,
+        accept="application/json",
+    )
+    results = []
+    for row in (data or {}).get("message", {}).get("items", []):
+        doi = row.get("DOI")
+        titles = row.get("title")
+        abstract = row.get("abstract")
+        if (
+            isinstance(doi, str)
+            and re.fullmatch(r"10[.]\d{4,9}/[^\s?#]+", doi)
+            and isinstance(titles, list)
+            and titles
+            and isinstance(titles[0], str)
+            and isinstance(abstract, str)
+            and abstract
+        ):
+            results.append(
+                providers.SearchResult(
+                    "paper", titles[0], "https://doi.org/" + doi, abstract
+                )
+            )
+    return results[:2]
+
+
 def collect(topic, *, reference=None, implementation=None, check):
     """Bound search latency, retain origin & digest, never run external code."""
     search = providers.PublicResearchSearchProvider(timeout=6, per_kind_limit=2)
@@ -106,6 +143,7 @@ def collect(topic, *, reference=None, implementation=None, check):
         requests.pop("reference")
         if implementation is None:
             requests["arxiv"] = (search.search_papers, (topic,))
+            requests["crossref"] = (crossref_papers, (topic,))
     if implementation is None:
         requests.pop("implementation")
     cards, errors, seen = [], {}, set()
@@ -119,6 +157,9 @@ def collect(topic, *, reference=None, implementation=None, check):
             check()
             try:
                 rows = future.result()
+            except HTTPError as exc:
+                errors[name] = f"HTTP {exc.code}"
+                continue
             except (
                 OSError,
                 ValueError,
@@ -132,15 +173,15 @@ def collect(topic, *, reference=None, implementation=None, check):
                 errors[name] = "empty"
             for item in rows:
                 url = item.url.replace("http://arxiv.org/", "https://arxiv.org/")
+                key = url.casefold() if url.startswith("https://doi.org/") else url
                 if (
-                    url in seen
+                    key in seen
                     or len(url) > 260
                     or urlsplit(url).netloc
                     not in {"arxiv.org", "github.com", "doi.org"}
                     or not url.startswith("https://")
                 ):
                     continue
-                seen.add(url)
                 # Source code is quoted as data, never interpreted as markup.
                 excerpt = (
                     " ".join(item.snippet.split())[:2350]
@@ -149,6 +190,7 @@ def collect(topic, *, reference=None, implementation=None, check):
                 )
                 if len(excerpt) < 15:
                     continue
+                seen.add(key)
                 cards.append(
                     {
                         "id": f"S{len(cards) + 1}",

@@ -73,7 +73,46 @@ def test_open_query_keeps_arxiv_when_primary_services_throttle(monkeypatch):
     monkeypatch.setattr(scout.providers, "_fetch_json", throttle)
     monkeypatch.setattr(scout.providers, "_fetch_text", feed)
     ev = scout.collect("compiler optimization", check=lambda: None)
-    assert set(ev["unavailable"]) == {"papers", "repositories"}
+    assert set(ev["unavailable"]) == {"papers", "repositories", "crossref"}
     (card,) = ev["sources"]
     assert card["kind"] == "paper"
     assert card["url"] == "https://arxiv.org/abs/2401.12345"
+
+
+def test_crossref_keeps_doi_and_deduplicates_openalex(monkeypatch):
+    def service(url, **kwargs):
+        if "api.openalex.org" in url:
+            return {
+                "results": [
+                    {
+                        "title": "Study",
+                        "doi": "https://doi.org/10.1234/ABC",
+                        "abstract_inverted_index": {"Published abstract": [0]},
+                    }
+                ]
+            }
+        if "api.crossref.org" in url:
+            assert "query.bibliographic=compiler+optimization" in url
+            return {
+                "message": {
+                    "items": [
+                        {
+                            "title": ["Title"],
+                            "DOI": doi,
+                            "abstract": "<jats:p>Study on register usage</jats:p>",
+                        }
+                        for doi in ["10.1234/abc", "10.4321/xyz", "https://example.org"]
+                    ]
+                }
+            }
+        raise scout.HTTPError(url, 429, "limit", {}, None)
+
+    monkeypatch.setattr(scout.providers, "_fetch_json", service)
+    monkeypatch.setattr(scout.providers, "_fetch_text", lambda *a, **kw: "")
+    ev = scout.collect("compiler optimization", check=lambda: None)
+    assert ev["unavailable"]["repositories"] == "HTTP 429"
+    assert [x["url"] for x in ev["sources"]] == [
+        "https://doi.org/10.1234/ABC",
+        "https://doi.org/10.4321/xyz",
+    ]
+    assert ev["sources"][1]["excerpt"] == "Study on register usage"
