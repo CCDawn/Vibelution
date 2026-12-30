@@ -37,6 +37,170 @@ class Dispatch:
         return await self.dispatch(project_id, **kwargs)
 
 
+_FLOW_QUERY = {
+    "project_id": "test-project", "request_id": "original", "team_id": "team",
+    "flow_id": "flow", "run_id": "run",
+}
+_RUNNING_FLOW = {"status": "partial", "runStatus": "running", "terminal": False}
+_FLOW_PAGE = {"status": "available", "runStatus": "completed", "terminal": True,
+              "text": "first page", "nextOffset": 10, "resultHash": "a" * 64,
+              "businessAcceptance": "not_evaluated"}
+
+
+@pytest.fixture
+def flow_action(monkeypatch):
+    service = None
+
+    def bind(read, binding=lambda _project_id: (1, "original-project")):
+        from core.assistant_runtime import actions
+
+        nonlocal service
+        monkeypatch.setattr(actions, "_FLOW_RESULT_POLL_SECONDS", 0.001, raising=False)
+        service = Dispatch()
+        service.management = SimpleNamespace(flow_result=read, _read_binding=binding)
+        bind_actions(service, asyncio.get_running_loop())
+
+    yield bind
+    if service is not None:
+        unbind_actions(service)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_status", ["running", "queued"])
+async def test_flow_result_polls_the_original_read_until_delivery(flow_action, run_status):
+    calls = []
+
+    async def read(project_id, **query):
+        calls.append({"project_id": project_id, **query})
+        return {**_RUNNING_FLOW, "runStatus": run_status} if len(calls) <= 4 else _FLOW_PAGE
+
+    flow_action(read)
+    assert await asyncio.to_thread(execute_action, "flow_result", _FLOW_QUERY) == _FLOW_PAGE
+    assert calls == [{**_FLOW_QUERY, "offset": 0, "expected_hash": None}] * 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("page", "pagination"), [
+    (_FLOW_PAGE, {}),
+    (_FLOW_PAGE, {"offset": 10, "expected_hash": "a" * 64}),
+    ({"status": "partial", "runStatus": "waiting", "terminal": False}, {}),
+    ({"status": "partial", "runStatus": "failed", "terminal": True}, {}),
+    ({"status": "unavailable", "runStatus": "unknown", "terminal": False}, {}),
+    (_RUNNING_FLOW, {"offset": 0, "expected_hash": "a" * 64}),
+])
+async def test_flow_result_returns_immediate_and_hash_bound_reads(flow_action, page, pagination):
+    calls = []
+
+    async def read(project_id, **query):
+        calls.append({"project_id": project_id, **query})
+        assert len(calls) == 1
+        return page
+
+    flow_action(read)
+    assert await asyncio.to_thread(execute_action, "flow_result", {**_FLOW_QUERY, **pagination}) == page
+    assert calls == [{**_FLOW_QUERY, "offset": 0, "expected_hash": None, **pagination}]
+
+
+@pytest.mark.asyncio
+async def test_flow_result_stops_when_the_original_authorization_is_denied(flow_action):
+    calls = 0
+
+    async def read(_project_id, **_query):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _RUNNING_FLOW
+        raise DispatchError("Original authorization expired.", code="ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE")
+
+    flow_action(read)
+    result = await asyncio.to_thread(execute_action, "flow_result", _FLOW_QUERY)
+    assert result["code"] == "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE"
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_flow_result_stops_before_reading_a_different_binding(flow_action):
+    generation = 1
+
+    async def read(_project_id, **_query):
+        nonlocal generation
+        assert generation == 1
+        asyncio.get_running_loop().call_soon(change_binding)
+        return _RUNNING_FLOW
+
+    def change_binding():
+        nonlocal generation
+        generation = 2
+
+    flow_action(read, binding=lambda _project_id: (generation, "project"))
+    result = await asyncio.to_thread(execute_action, "flow_result", _FLOW_QUERY)
+    assert result["code"] == "PROJECT_REGISTRY_RECONCILE_REQUIRED"
+
+
+@pytest.mark.asyncio
+async def test_flow_result_budget_cancels_slow_retry_and_preserves_partial(flow_action, monkeypatch):
+    from core.assistant_runtime import actions
+
+    calls = 0
+    retry_ended = asyncio.Event()
+
+    async def read(_project_id, **_query):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _RUNNING_FLOW
+        try:
+            await asyncio.Event().wait()
+        finally:
+            retry_ended.set()
+
+    flow_action(read)
+    monkeypatch.setattr(actions, "_FLOW_RESULT_WAIT_SECONDS", 0.1)
+    result = await asyncio.wait_for(asyncio.to_thread(execute_action, "flow_result", _FLOW_QUERY), timeout=2)
+    assert result == _RUNNING_FLOW
+    assert calls == 2 and retry_ended.is_set()
+
+
+@pytest.mark.asyncio
+async def test_launcher_flow_result_tool_cancels_an_inflight_retry(flow_action, monkeypatch):
+    from core.assistant_runtime import actions
+    from core.infrastructure import native_runtime
+    from tools import Key_Tools, personal_assistant_tools
+
+    calls = 0
+    retry_started, retry_ended, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def read(_project_id, **_query):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _RUNNING_FLOW
+        try:
+            retry_started.set()
+            await asyncio.Event().wait()
+        finally:
+            retry_ended.set()
+
+    monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: True)
+    monkeypatch.setattr(personal_assistant_tools, "_identity", lambda: {"agentId": "assistant"})
+    flow_action(read)
+    monkeypatch.setattr(actions, "_FLOW_RESULT_WAIT_SECONDS", 5)
+    Key_Tools._cached_key_tools.cache_clear()
+    try:
+        tool = next(tool for tool in Key_Tools.create_key_tools() if tool.name == "personal_assistant_action_tool")
+        assert set(tool.args_schema.model_fields) == {"action", "parameters"}
+        pending = asyncio.create_task(asyncio.to_thread(
+            tool.func, action="flow_result", parameters=_FLOW_QUERY, _cancel_checker=cancelled.is_set))
+        try:
+            await asyncio.wait_for(retry_started.wait(), timeout=2)
+        finally:
+            cancelled.set()
+        assert json.loads(await asyncio.wait_for(pending, timeout=2))["code"] == "FLOW_RESULT_CANCELLED"
+        assert calls == 2 and retry_ended.is_set()
+    finally:
+        Key_Tools._cached_key_tools.cache_clear()
+
+
 @pytest.mark.asyncio
 async def test_authorization_status_plans_all_missing_scopes_in_one_read():
     calls = []

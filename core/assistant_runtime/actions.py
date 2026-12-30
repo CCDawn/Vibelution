@@ -15,12 +15,13 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Literal
 
+import anyio
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model, model_validator
 
 from core.web.services.external_management.contracts import SCOPES, Scope
 
 from . import action_tiers
-from .dispatch import DispatchError, recovery_cancel_scope
+from .dispatch import DispatchError, _await_with_cancel, _is_cancelled, recovery_cancel_scope
 from .dispatch_approval import DispatchWrite, MAX_WRITE_TASK_CHARS
 from .task_source import TaskSelector
 from .task_preflight import RequiredTools
@@ -1364,6 +1365,44 @@ async def _active_operations(management, project_id, parameters):
                                "parameters": {"project_id": project_id, "actions": ["runtime_list"]}}}
 
 
+_FLOW_RESULT_WAIT_SECONDS = 14
+_FLOW_RESULT_POLL_SECONDS = 2
+_HOST_READ_TIMEOUT_SECONDS = 25
+
+
+async def _read_flow_result(management, project_id, parameters, cancel_checker):
+    async def read_until_ready():
+        deadline = anyio.current_time() + _FLOW_RESULT_WAIT_SECONDS
+        binding = management._read_binding(project_id)
+        page = await management.flow_result(project_id, **parameters)
+        if parameters["expected_hash"] is not None:
+            return page
+
+        def check_binding():
+            if management._read_binding(project_id) != binding:
+                raise DispatchError("Project authorization changed during the result read.",
+                                    code="PROJECT_REGISTRY_RECONCILE_REQUIRED")
+
+        with anyio.move_on_after(max(0, deadline - anyio.current_time())):
+            while (page.get("status") == "partial" and page.get("terminal") is False
+                   and page.get("runStatus") in {"running", "queued"}):
+                await anyio.sleep(_FLOW_RESULT_POLL_SECONDS)
+                check_binding()
+                page = await management.flow_result(project_id, **parameters)
+        check_binding()
+        return page
+
+    completed, page = await _await_with_cancel(
+        read_until_ready(), timeout_seconds=_HOST_READ_TIMEOUT_SECONDS - 1,
+        cancel_checker=cancel_checker,
+    )
+    if completed:
+        return page
+    if _is_cancelled(cancel_checker):
+        raise DispatchError("Flow result read was cancelled.", code="FLOW_RESULT_CANCELLED")
+    raise TimeoutError
+
+
 # Split task-source failures carry their own model-visible next step; the
 # plain-text ``nextStep`` field avoids the structured ``nextAction`` contract.
 _TASK_SOURCE_NEXT_STEPS = {
@@ -1782,7 +1821,7 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
     elif action == "team_result":
         coroutine = service.management.team_result(args.pop("project_id"), **args)
     elif action == "flow_result":
-        coroutine = service.management.flow_result(args.pop("project_id"), **args)
+        coroutine = _read_flow_result(service.management, args.pop("project_id"), args, cancel_checker)
     elif action == "authorization_status":
         project_id = args["project_id"]
         requested_actions = args["actions"]
@@ -1863,7 +1902,7 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         # A management POST alone may use 25s, followed by an authenticated
         # receipt read and diagnostics. Reuse the existing long-operation
         # window so the synchronous tool does not abandon that recovery early.
-        value = future.result(timeout=125 if action in managed or action in {"operator_image_upload", "history_import", "affairs_sync", "episodic_sync", "initial_migration_queue", "knowledge_sync_queue", "knowledge_sync_recover", "reminder_handoff_queue", "reminder_handoff_recover"} else 25)
+        value = future.result(timeout=125 if action in managed or action in {"operator_image_upload", "history_import", "affairs_sync", "episodic_sync", "initial_migration_queue", "knowledge_sync_queue", "knowledge_sync_recover", "reminder_handoff_queue", "reminder_handoff_recover"} else _HOST_READ_TIMEOUT_SECONDS)
         if action == "team_knowledge_list" and isinstance(value, dict):
             from .team_read_guidance import project_team_knowledge_directory
 
@@ -1950,7 +1989,7 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             value = _project_lifecycle_model_result(action, value, runtime, request_project_id, None)
         return value
     except TimeoutError as exc:
-        if action in managed:
+        if action in managed or action == "flow_result":
             # Release local project/request lock waits without cancelling the
             # backend's already admitted native writer.
             future.cancel()

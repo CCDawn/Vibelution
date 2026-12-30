@@ -158,7 +158,7 @@ def _describe_missing_permissions(result, action, parameters):
                       "的 authorization_upgrade 仅申请缺失的权限。不自行宣称已授权，未决写入只查原回执。")
 
 
-def personal_assistant_action_tool(action: str = "index", parameters: dict | None = None) -> str:
+def personal_assistant_action_tool(action: str = "index", parameters: dict | None = None, _cancel_checker=None) -> str:
     """Execute a registered action. In Launcher, use authorization_status with all current project actions to plan project grant recovery.
     用户要求派遣时，先查 projects(include_agents=true)，未附候选再查 agents，有必需工具时用 dispatch_preflight 核实。
     未指定执行者时自行匹配合适的候选，优先近期成功者。只读任务用 dispatch 并按原编号查询 receipt。
@@ -170,7 +170,10 @@ def personal_assistant_action_tool(action: str = "index", parameters: dict | Non
         from core.infrastructure.native_runtime import is_launcher_assistant_process
         if is_launcher_assistant_process():
             from core.assistant_runtime.actions import execute_action
-            result = execute_action(action, parameters or {}, runtime=runtime)
+            if action == "flow_result":
+                result = execute_action(action, parameters or {}, runtime=runtime, cancel_checker=_cancel_checker)
+            else:
+                result = execute_action(action, parameters or {}, runtime=runtime)
             _describe_missing_permissions(result, action, parameters or {})
             if action == "agent_list" and result.get("scope") == "all_registered_agents":
                 result = {**result, "directoryVersion": 1}
