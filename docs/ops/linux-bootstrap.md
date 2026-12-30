@@ -68,6 +68,29 @@ environment separately. Check for incompatible AnyIO and Starlette versions
 even if both import. After switching, verify readiness and the served release.
 Launcher start and restart run the probe automatically.
 
+## Keep the same instance across a Linux release change
+
+The formal msa2 workbench can advance an existing
+`~/.local/share/vibelution-server/releases/vibe-<original-commit-prefix>`
+checkout in place. Keep the real checkout path and the service's existing
+projects and data directories. This preserves the instance ID and its
+Launcher authorization records, including reductions and revocations.
+
+For an in-place upgrade, preflight the candidate as above. During the
+operator's maintenance window, advance the same registered Git worktree to
+a descendant commit and set `VIBELUTION_PINNED_RELEASE_HEAD` in the
+`vibelution-workbench.service` environment to the full lowercase 40-character
+target commit. The worktree must be linked to
+`~/dev-projects/Vibelution-dev/.git`. Both the workbench build and the Launcher
+build need support for this option. The workbench records a matching pin at
+startup. Launcher verifies the running process, checkout HEAD and original
+commit ancestry before recognizing the retained path. Update the pin for
+every in-place change whose HEAD differs from the directory's original
+prefix. A matching directory prefix continues to work with the pin unset.
+
+After startup, verify the served version and the same existing Launcher
+project. A changing symlink destination changes the real instance root.
+
 ## Keep the loopback listener across Linux upgrades
 
 For a systemd user service that starts `scripts/web_workbench.py` directly,
