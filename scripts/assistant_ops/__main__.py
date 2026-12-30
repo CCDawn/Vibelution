@@ -32,12 +32,15 @@ def arguments():
         "tasks",
         "notes",
         "patrol",
+        "santa-tick",
         "alerts",
         "report",
     ]:
         commands.add_parser(name)
     for spec in (
         "init port root",
+        "santa-arm campaign run batches",
+        "santa-cancel run",
         "flows team",
         "team-config team",
         "handoff team cycle receipt",
@@ -96,6 +99,10 @@ def body():
 
 def operate(a, store, api):
     cmd = a.cmd
+    if cmd == "santa-tick":
+        from .continuation import tick
+
+        return tick(store, api)
     if cmd == "health":
         return pick(api.health, "runningVersion status routesReady workspaceRoot")
     if cmd in ("agents", "teams", "sessions"):
@@ -225,6 +232,12 @@ def operate(a, store, api):
 
 def execute(a, store):
     cmd = a.cmd
+    if cmd in ("santa-arm", "santa-cancel"):
+        from .continuation import arm, cancel
+
+        if cmd == "santa-cancel":
+            return cancel(store, a.run)
+        return arm(store, a.campaign, a.run, int(a.batches), json.loads(body()))
     if cmd in ("inbox", "received"):
         from .notice import inbox
 
@@ -251,10 +264,12 @@ def execute(a, store):
             "alerts": [e for e in store.rows("event") if not e["acknowledged"]],
         }
         if cmd == "report":
-            from .notice import pending
+            from .notice import outstanding, pending
             from .orders import report
 
             result.update(
+                notifications=outstanding(store),
+                continuation=store.get("continuation", "santa"),
                 orders=report(store),
                 pendingHandoffs=len(pending(store)),
                 active=[e for e in store.rows("watch") if e["issue"]],
