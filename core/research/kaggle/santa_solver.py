@@ -196,7 +196,9 @@ def _candidate(
     return json.dumps(program.instructions, separators=(",", ":"))
 
 
-def solve(puzzles: bytes, sample: bytes, plan: dict, *, bank=None) -> bytes:
+def solve(
+    puzzles: bytes, sample: bytes, plan: dict, *, bank=None, evidence=None
+) -> bytes:
     """Produce one fully replayable arm. Joint trials also expose legal ties."""
     from . import (
         santa_joint,
@@ -277,11 +279,15 @@ def solve(puzzles: bytes, sample: bytes, plan: dict, *, bank=None) -> bytes:
             # always keeps the incumbent on ties. Never publish an invalid row.
             if puzzle_id in selected:
                 extra = {"values": bank[puzzle_id]} if bank is not None else {}
+                if evidence is not None:
+                    extra["evidence"] = evidence
                 alt = santa_joint.candidate(puzzle, cell, plan, trials=trials, **extra)
                 if alt and santa._replay(puzzle_id, puzzle, alt) <= length - (
                     strategy in santa_joint.EXCHANGES
                 ):
                     cell = alt
+                    if evidence is not None:
+                        evidence["accepted"] += 1
             writer.writerow((puzzle_id, cell))
             continue
         if strategy in ("splice", "synthesize"):

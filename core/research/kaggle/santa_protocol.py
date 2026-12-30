@@ -197,7 +197,14 @@ def prompt(role: str, context: dict) -> str:
                 "order（asc或desc）、reuse（布尔值）和note。"
             )
         instruction += (
-            "frontier只对重复计算题保留多条调度路径，A用frontier_local偏好靠近原序，B用frontier_pressure偏好低占用。"
+            "pressure只对重复计算题去重，A用pressure_move移动完整序列中的指令，B用pressure_rewire还可改写同值算式。"
+            "不增加新值，radices和order只改变种子，reuse偏向超限位置。两组同题，峰值降至48且通过回放才计净节步，同题只计一次。"
+            if profile["netSearch"] == "pressure"
+            else "complement以两个新值联合替换至少三个旧值，按可删范围的并集和连接评分。A为complement_long处理129至320步，"
+            "B为complement_short处理1至128步。radices影响候选优先级，order控制目标遍历，reuse真偏覆盖、假偏连接。"
+            "单删筛选不证明联删成功，回放净省一步才有效。不可比较不同题段的优劣。"
+            if profile["netSearch"] == "complement"
+            else "frontier只对重复计算题保留多条调度路径，A用frontier_local偏好靠近原序，B用frontier_pressure偏好低占用。"
             "任一步需要超过48个寄存器即剪枝。radices之和加128决定保留宽度上限，最多256，受总预算限制。"
             "order仅用于平局，reuse偏好用完旧值，radices不决定数值范围。同一题收益只算一次。"
             if profile["netSearch"] == "frontier"

@@ -13,7 +13,13 @@ from scripts.windowless_subprocess import no_window_subprocess_kwargs
 
 
 def run(
-    folder: Path, checkpoint: str, plan: dict, stopped, *, value_digest=None
+    folder: Path,
+    checkpoint: str,
+    plan: dict,
+    stopped,
+    *,
+    value_digest=None,
+    evidence=None,
 ) -> tuple[bytes, list[int]]:
     if stopped():
         raise InterruptedError
@@ -28,6 +34,7 @@ def run(
             checkpoint,
             json.dumps(plan, separators=(",", ":")),
             value_digest or "",
+            "1" if evidence is not None else "0",
         ],
         cwd=Path(__file__).resolve().parents[3],
         env={"PYTHONUTF8": "1"},
@@ -53,6 +60,16 @@ def run(
                 process.wait()
         if process.returncode or not data or len(data) > 64 * 1024 * 1024:
             raise ValueError("Santa 求解未完成")
+    if evidence is not None:
+        head, _, data = data.partition(b"\n")
+        if not data or len(head) > 2048:
+            raise ValueError("缺失搜索计数")
+        report = json.loads(head)
+        if not isinstance(report, dict) or any(
+            type(v) is not int or v < 0 for v in report.values()
+        ):
+            raise ValueError("非法搜索计数")
+        evidence.update(report)
     return data, [start, time.monotonic_ns()]
 
 
@@ -76,11 +93,14 @@ if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_CPU, (75, 76))
     resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
     root = Path(sys.argv[1])
-    sys.stdout.buffer.write(
-        solve(
-            (root / "puzzles.csv").read_bytes(),
-            (root / sys.argv[2]).read_bytes(),
-            json.loads(sys.argv[3]),
-            bank=_bank(root, sys.argv[4]),
-        )
+    report = {} if sys.argv[5:] == ["1"] else None
+    data = solve(
+        (root / "puzzles.csv").read_bytes(),
+        (root / sys.argv[2]).read_bytes(),
+        json.loads(sys.argv[3]),
+        bank=_bank(root, sys.argv[4]),
+        evidence=report,
     )
+    if report is not None:
+        sys.stdout.buffer.write(json.dumps(report).encode() + b"\n")
+    sys.stdout.buffer.write(data)

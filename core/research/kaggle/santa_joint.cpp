@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bitset>
 #include <cstdint>
+#include <cmath>
 #include <queue>
 #include <random>
 #include <unordered_map>
@@ -35,7 +36,7 @@ struct Search {
 
     // A helper needs two distinct relations: a way to produce it and a way
     // to use it on another path. Never multiply before checking the bound.
-    void expand(bool exchange = false, bool screen = false) {
+    void expand(bool exchange = false, int poolLimit = 256) {
         struct Pair { Value value; int i, j; };
         std::vector<Pair> pairs;
         int n = nodes.size();
@@ -73,7 +74,7 @@ struct Search {
             options.push_back({rank,pairs[i].value});
         }
         std::sort(options.rbegin(),options.rend());
-        int limit=screen ? 4096 : exchange ? 256 : std::min(n,share ? 120 : 56);
+        int limit=exchange ? poolLimit : std::min(n,share ? 120 : 56);
         for (auto [_,v]:options) {
             if (!limit--) break;
             add(v,false,false);
@@ -242,12 +243,13 @@ struct Search {
     }
 };
 #include "santa_exchange.hpp"
+#include "santa_pressure.hpp"
 } // namespace
 
 // The input is a replayed, topologically ordered table: value, goal, lhs, rhs, op.
 // All storage is local to this call. No pointers are retained.
 extern "C" int rebuild(const Value *rows,int size,int inputs,Value cap,const int *widths,
-                       int count,int flags,int trials,const Value *pool,int extra,Value *result) {
+                       int count,int flags,int trials,const Value *pool,int extra,Value *result, Value *stats) {
     if (extra<0 || extra>256 || (extra && !pool) || inputs<1 || inputs>=size || size>368 || count<1 || count>6 || cap<1 ||
         cap>1000000000000000000LL || trials<1 || trials>4096) return -1;
     try {
@@ -276,10 +278,12 @@ extern "C" int rebuild(const Value *rows,int size,int inputs,Value cap,const int
         }
         s.rng.seed(random+flags);
         int mode = flags >> 2;
-        if (flags < 0 || mode > 4 || (mode && extra)) return -1;
-        if (mode || (flags&2)) s.expand(mode != 0,mode==4);
+        if (flags < 0 || mode > 7 || (mode && extra) || !stats) return -1;
+        if (mode < 6 && (mode || (flags&2)))
+            s.expand(mode != 0, mode == 4 ? 4096 : mode == 5 ? 384 : 256);
         s.connect(mode==4 ? size : 0);
-        if (mode) Exchange(s,size,mode,trials).run();
+        if (mode >= 6) relieve(s, seed, mode == 7, trials, stats);
+        else if (mode) Exchange(s,size,mode,trials,stats).run();
         else s.optimize(seed,trials,extra>0);
         int written=0;
         for (auto e:s.best) {

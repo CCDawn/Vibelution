@@ -21,12 +21,12 @@ def test_new_shared_value_actually_pays_for_two_omissions(name):
     assert santa._replay("new", puzzle, new) == 2
     a, b = [set(santa_rewrite._values(puzzle, text)) for text in (cell, new)]
     assert len(a - b) == 2 and len(b - a) == 1
-    for kind in ("exchange", "linked", "split", "cut"):
+    for kind in ("exchange", "linked", "split", "cut", "complement"):
         assert santa_joint.candidate(puzzle, new, recipe(kind + "_short")) is None
 
 
 def test_disjoint_length_bands_and_strict_recipes():
-    for kind in ("exchange", "linked", "split", "cut"):
+    for kind in ("exchange", "linked", "split", "cut", "complement"):
         for band in ("short", "long"):
             plan = {**recipe(kind + "_" + band), "note": "净节步"}
             assert santa_protocol.parse("method", json.dumps(plan)) == plan
@@ -38,16 +38,26 @@ def test_disjoint_length_bands_and_strict_recipes():
 
 
 @pytest.mark.skipif(not santa_joint.available(), reason="native calculator worker")
-@pytest.mark.parametrize("family", ["linked", "split"])
+@pytest.mark.parametrize("family", ["linked", "split", "complement"])
 def test_two_helpers_must_save_multiple_old_values(family):
     puzzle = santa._Puzzle([2, 3], frozenset({840}), 10**18)
     code = [["+", i, x, i + 1] for i, x in enumerate([1, 1, 0, 2, 4, 0], 1)]
     cell = json.dumps([*code, ["*", 7, 6, 8]])
-    new = santa_joint.candidate(puzzle, cell, recipe(family + "_short"), trials=512)
+    evidence = {} if family == "complement" else None
+    new = santa_joint.candidate(
+        puzzle, cell, recipe(family + "_short"), trials=512, evidence=evidence
+    )
     assert santa._replay("new", puzzle, new) < santa._replay("old", puzzle, cell)
     a, b = [santa_rewrite._values(puzzle, text) for text in (cell, new)]
     helpers = b.keys() - a.keys()
     assert len(helpers) == 2 and len(a.keys() - b.keys()) >= 3
+    if evidence is not None:
+        assert evidence["feasible"] == evidence["allocated"] == 1
+        assert evidence["pairPool"] >= evidence["screened"] >= evidence["passed"] > 0
+        assert evidence["witnesses"] == sum(
+            evidence[x] for x in ("unreachable", "unused", "noGain", "feasible")
+        )
+        return
     assert any(helpers.intersection(b[k][1:]) for k in helpers) == (family == "linked")
 
 
@@ -136,12 +146,24 @@ def test_director_retires_mechanism_and_respects_budget(tmp_path, monkeypatch):
     )
     santa_driver.execute(run, puzzles, programs)
     assert options == [
-        ["exchange", "linked", "split", "schedule", "cut", "frontier"],
-        ["linked", "split", "schedule", "cut", "frontier"],
-        ["split", "schedule", "cut", "frontier"],
+        [
+            "exchange",
+            "linked",
+            "split",
+            "schedule",
+            "cut",
+            "frontier",
+            "complement",
+            "pressure",
+        ],
+        ["linked", "split", "schedule", "cut", "frontier", "complement", "pressure"],
+        ["split", "schedule", "cut", "frontier", "complement", "pressure"],
     ]
     assert run.view.calls == 18 and run.view.submissionEligible is False
-    assert santa_director.directions(santa_driver.santa_recall.brief(run)) == ["cut"]
+    assert santa_director.directions(santa_driver.santa_recall.brief(run)) == [
+        "cut",
+        "complement",
+    ]
     assert [r.choice for r in run.view.rounds] == ["continue", "continue", "stop"]
 
 
@@ -175,11 +197,13 @@ def test_measured_pairs_survive_cross_batch_recall():
     rows = [{"plan": recipe(s), "gain": 0} for s in santa_joint.EXCHANGES]
     known = santa_recall._window(run, old + rows[:6])
     assert len(known) == 6
-    assert santa_director.directions(known) == ["cut"]
+    assert santa_director.directions(known) == ["cut", "complement"]
     assert santa_director.directions(known, repeat=True) == [
         "schedule",
         "cut",
         "frontier",
+        "complement",
+        "pressure",
     ]
     assert (
         santa_director.directions(santa_recall._window(run, known + rows), repeat=True)
@@ -199,3 +223,71 @@ def test_beam_reserves_write_slot_and_can_abandon_original_order(mode, monkeypat
     blocked = {5: ("+", 2, 3), 9: ("+", 2, 7), 10: ("+", 3, 7)}
     blocked_puzzle = santa._Puzzle([2, 3, 7], frozenset(blocked), 100)
     assert santa_joint._frontier(blocked_puzzle, blocked, plan, 8) is None
+
+
+@pytest.mark.skipif(not santa_joint.available(), reason="native calculator worker")
+@pytest.mark.parametrize("mode", ["move", "rewire"])
+def test_complete_order_repair_does_not_overwrite_live_inputs(mode):
+    puzzle = santa._Puzzle(
+        list(range(2, 49)),
+        frozenset({143, 94, 142, *(i * 48 for i in range(2, 48))}),
+        4096,
+    )
+    # Recomputing 95 frees a slot for 94. Deduplication alone would require
+    # a 49th register until a source's last use has been moved earlier.
+    cell = json.dumps(
+        [
+            ["+", 45, 46, 47],
+            ["+", 47, 46, 47],
+            ["+", 44, 46, 47],
+            ["+", 45, 46, 47],
+            ["+", 47, 45, 47],
+            *[["*", i, 46, i] for i in range(46)],
+        ]
+    )
+    evidence = {}
+    assert santa._replay("old", puzzle, cell) == 51
+    new = santa_joint.candidate(
+        puzzle, cell, recipe("pressure_" + mode), trials=2, evidence=evidence
+    )
+    assert santa._replay("new", puzzle, new) <= 50
+    assert evidence["initialPeak"] == 49 and evidence["bestPeak"] <= 48
+    assert evidence["initialBlocked"] == 2 and evidence["bestBlocked"] == 0
+    assert evidence["firstOverflow"] == 2 and evidence["moves"] > 0
+    assert mode == "rewire" or not evidence["edgeChanges"]
+
+
+@pytest.mark.skipif(not santa_joint.available(), reason="native calculator worker")
+def test_worker_reports_separate_from_replayed_csv(tmp_path):
+    import csv
+
+    from core.research.kaggle import santa_worker
+    from core.web.services.team_workflow.kaggle import santa_driver
+
+    with (
+        (tmp_path / "puzzles.csv").open("w", newline="") as inputs,
+        (tmp_path / "ref.csv").open("w", newline="") as outputs,
+    ):
+        data, ref = csv.writer(inputs), csv.writer(outputs)
+        data.writerow(santa._PUZZLE_HEADER)
+        ref.writerow(santa._PROGRAM_HEADER)
+        for key in santa._SCORED_IDS:
+            data.writerow([key, "[2,3]", "[10,15]", 40, 48])
+            ref.writerow(
+                [
+                    key,
+                    json.dumps(
+                        [["+", 0, 1, 2], ["*", 2, 0, 2], ["+", 0, 1, 1], ["+", 2, 1, 1]]
+                    ),
+                ]
+            )
+    evidence = {}
+    result, _ = santa_worker.run(
+        tmp_path, "ref.csv", recipe("pressure_move"), lambda: False, evidence=evidence
+    )
+    assert santa.evaluate((tmp_path / "puzzles.csv").read_bytes(), result).score == 3000
+    row = {"eligibleRows": 1000, "shorter": 1000}
+    santa_driver._search(row, "pressure", evidence)
+    assert row["search"]["accepted"] == 1000
+    with pytest.raises(ValueError):
+        santa_driver._search(row, "pressure", dict(evidence, accepted=999))

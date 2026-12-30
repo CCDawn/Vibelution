@@ -4,6 +4,7 @@ struct Exchange {
     using Cuts = std::bitset<368>;
     Search &s;
     int old, mode, budget;
+    Value *stats;
     std::vector<std::vector<Edge>> produces;
     std::vector<Cuts> base, reach;
     std::vector<int> queue, candidates;
@@ -11,8 +12,8 @@ struct Exchange {
     Cuts removable;
     int first = -1, second = -1;
 
-    Exchange(Search &search, int size, int strategy, int trials)
-        : s(search), old(size), mode(strategy), budget(trials),
+    Exchange(Search &search, int size, int strategy, int trials, Value *counts)
+        : s(search), old(size), mode(strategy), budget(trials), stats(counts),
           produces(s.nodes.size()), base(s.nodes.size()), pending(s.nodes.size()) {
         for (int i = 0; i < old; ++i)
             if (!s.nodes[i].input && !s.nodes[i].goal) removable.set(i);
@@ -24,7 +25,7 @@ struct Exchange {
     bool allowed(Edge e) const {
         auto enabled = [&](int x) { return x < old || x == first || x == second; };
         if (!enabled(e.x) || !enabled(e.y) || !enabled(e.result)) return false;
-        if (e.result < old) return true;
+        if (e.result < old || mode == 5) return true;
         if (mode == 2 && e.result == second) return e.x == first || e.y == first;
         return e.x < old && e.y < old;
     }
@@ -59,6 +60,7 @@ struct Exchange {
     // Single-cut reachability is only necessary. Construct an actual
     // topological witness with all omissions enforced at the same time.
     bool witness(int a, int b, int c) {
+        ++stats[3];
         std::vector<bool> done(s.nodes.size()), live(s.nodes.size());
         std::vector<Edge> steps;
         queue.clear();
@@ -78,15 +80,16 @@ struct Exchange {
         }
         queue.clear();
         for (int g : s.goals) {
-            if (!done[g]) return false;
+            if (!done[g]) { ++stats[4]; return false; }
             live[g] = true;
         }
         for (auto it = steps.rbegin(); it != steps.rend(); ++it)
             if (live[it->result]) live[it->x] = live[it->y] = true;
-        if (!live[first] || (second >= 0 && !live[second])) return false;
+        if (!live[first] || (second >= 0 && !live[second])) { ++stats[5]; return false; }
         steps.erase(std::remove_if(steps.begin(), steps.end(),
                     [&](Edge e) { return !live[e.result]; }), steps.end());
-        if (int(steps.size()) >= s.bound) return false;
+        if (int(steps.size()) >= s.bound) { ++stats[6]; return false; }
+        ++stats[7];
         s.best = std::move(steps);
         return true;
     }
@@ -103,9 +106,11 @@ struct Exchange {
     }
 
     bool attempt(int u, int v) {
+        ++stats[1];
         Cuts possible = screen(u, v);
         if (possible.count() < (v < 0 ? 2u : 3u)) return false;
 
+        ++stats[2];
         candidates.clear();
         for (int x = 0; x < old; ++x)
             if (possible[x]) candidates.push_back(x);
@@ -122,6 +127,39 @@ struct Exchange {
         return false;
     }
 
+    // Estimate how many distinct omissions two helpers might jointly cover.
+    // Keep linked pairs in play even when neither works on its own. Ranking
+    // is only a heuristic: rerun closure with both, then prove a joint cut.
+    void complementary(int n) {
+        std::vector<Cuts> single(n);
+        std::vector<std::bitset<384>> linked(n);
+        for (int i = old; i < n; ++i) {
+            single[i] = screen(i, -1);
+            for (auto e : s.nodes[i].uses) {
+                for (int other : {e.x, e.y, e.result}) {
+                    if (other < old || other == i) continue;
+                    linked[i].set(other - old);
+                    linked[other].set(i - old);
+                }
+            }
+        }
+        struct Pair { unsigned score; int i, j; };
+        std::vector<Pair> pairs;
+        for (int i = old; i < n; ++i) for (int j = old; j < i; ++j) {
+            unsigned count = unsigned((single[i] | single[j]).count());
+            bool bridge = linked[i][j - old];
+            unsigned weight = s.share ? 3*count + bridge : count + 3*bridge;
+            pairs.push_back({(weight<<16) + unsigned(s.rng() & 65535), i, j});
+        }
+        stats[0] = Value(pairs.size());
+        auto limit = pairs.begin() + std::min<int>(int(pairs.size()), budget);
+        std::partial_sort(pairs.begin(), limit, pairs.end(), [](auto a,auto b) {
+            return a.score > b.score;
+        });
+        for (auto it = pairs.begin(); it != limit && budget > 0; ++it)
+            if (attempt(it->i, it->j)) break;
+    }
+
     void run() {
         reach = base;
         for (int i = 0; i < old; ++i) if (s.nodes[i].input) {
@@ -132,7 +170,9 @@ struct Exchange {
         base = reach;
         int remaining = budget;
         const int n = int(s.nodes.size());
-        if (mode == 4) {
+        if (mode == 5) {
+            complementary(n);
+        } else if (mode == 4) {
             // Rank by how many individual omissions still permit all outputs.
             // Neither a large mask nor two feasible single cuts prove joint savings.
             std::vector<std::pair<int,int>> ranked;

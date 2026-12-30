@@ -23,6 +23,30 @@ NET = {
     "schedule": "去重重排",
     "cut": "可替代性筛选",
     "frontier": "多路径排程",
+    "complement": "互补双值",
+    "pressure": "峰值修复",
+}
+METRICS = {
+    "complement": (
+        "pairPool",
+        "screened",
+        "passed",
+        "witnesses",
+        "unreachable",
+        "unused",
+        "noGain",
+        "feasible",
+    ),
+    "pressure": (
+        "initialPeak",
+        "firstOverflow",
+        "initialBlocked",
+        "bestPeak",
+        "bestBlocked",
+        "moves",
+        "edgeChanges",
+        "bestFirstOverflow",
+    ),
 }
 BANDS = {"long": "长程序", "short": "短程序"}
 ORDERS = {"forward": "正向", "backward": "逆向"}
@@ -30,6 +54,7 @@ ORDERS = {"forward": "正向", "backward": "逆向"}
 
 SCHEDULERS = {
     "schedule": ORDERS,
+    "pressure": {"move": "移动指令", "rewire": "移动并改写"},
     "frontier": {"local": "靠近原序", "pressure": "低占用"},
 }
 
@@ -60,6 +85,7 @@ def available():
         and Path("/usr/bin/g++").is_file()
         and Path(__file__).with_suffix(".cpp").is_file()
         and Path(__file__).with_name("santa_exchange.hpp").is_file()
+        and Path(__file__).with_name("santa_pressure.hpp").is_file()
     )
 
 
@@ -175,6 +201,7 @@ def _native():
             ct.c_int,
             ptr,
             ct.c_int,
+            ptr,
             ptr,
         ]
         rebuild.restype = ct.c_int
@@ -310,10 +337,39 @@ def _schedule(puzzle, graph, plan, trials):
     return None
 
 
-def candidate(puzzle, cell, plan, *, trials=128, values=()):
+def _collect(report, family, counters, found):
+    for key, value in zip(METRICS[family], counters, strict=True):
+        if key in ("initialPeak", "bestPeak"):
+            report[key] = max(report[key], value)
+        elif key in ("firstOverflow", "bestFirstOverflow"):
+            report[key] = report[key] or value
+        else:
+            report[key] += value
+    if family == "pressure":
+        report["feasible"] += int(found)
+
+
+def candidate(puzzle, cell, plan, *, trials=128, values=(), evidence=None):
     """Input has passed replay. Shared values are interned before constructing edges."""
     if values:
         validate_bank({0: puzzle}, {0: values})
+    family = plan["strategy"].partition("_")[0]
+    if evidence is not None:
+        if not evidence:
+            evidence.update(
+                dict.fromkeys(
+                    (
+                        *METRICS[family],
+                        "rows",
+                        "feasible",
+                        "allocated",
+                        "unallocated",
+                        "accepted",
+                    ),
+                    0,
+                )
+            )
+        evidence["rows"] += 1
     starts = list(dict.fromkeys(puzzle.starting))
     descending = plan["order"] == "desc"
     goals = sorted(puzzle.targets, reverse=descending)
@@ -324,8 +380,12 @@ def candidate(puzzle, cell, plan, *, trials=128, values=()):
     if scheduling(plan["strategy"]):
         if values or len(graph) >= len(json.loads(cell)):
             return None
-        search = _frontier if plan["strategy"].startswith("frontier_") else _schedule
-        return search(puzzle, {v: graph[v] for v in graph if v in live}, plan, trials)
+        live = {v: graph[v] for v in graph if v in live}
+        if family != "pressure":
+            search = _frontier if family == "frontier" else _schedule
+            return search(puzzle, live, plan, trials)
+        if not live:
+            return None
     if len(live) < len(graph) and plan["strategy"] not in EXCHANGES:
         return _allocate(puzzle, live, goals)
     index = {n: i for i, n in enumerate(starts)}
@@ -338,8 +398,19 @@ def candidate(puzzle, cell, plan, *, trials=128, values=()):
     if plan["strategy"] in EXCHANGES:
         if values:
             raise ValueError("净节步替换使用当前程序自有值")
-        family = plan["strategy"].split("_")[0]
-        flags |= {"exchange": 4, "linked": 8, "split": 12, "cut": 16}[family]
+        if family == "pressure":
+            flags |= (24 if plan["strategy"] == "pressure_move" else 28) | (
+                2 if descending else 0
+            )
+        else:
+            flags |= {
+                "exchange": 4,
+                "linked": 8,
+                "split": 12,
+                "cut": 16,
+                "complement": 20,
+            }[family]
+    counters = (ct.c_int64 * 8)()
     result = (ct.c_int64 * (4 * len(live)))()
     count = _native()(
         (ct.c_int64 * len(rows))(*rows),
@@ -353,13 +424,27 @@ def candidate(puzzle, cell, plan, *, trials=128, values=()):
         (ct.c_int64 * len(values))(*values),
         len(values),
         result,
+        counters,
     )
     if not 0 <= count <= len(live):
         raise ValueError("联合重构结果超出范围")
+    if evidence is not None:
+        _collect(evidence, family, counters, count > 0)
     if not count:
         return None
     variant = {}
     for i in range(count):
         value, op, a, b = result[4 * i : 4 * i + 4]
         variant[value] = (chr(op), a, b)
-    return _allocate(puzzle, variant, goals)
+    if family == "pressure":
+        program = _Program(puzzle.starting)
+        alt = (
+            json.dumps(program.instructions, separators=(",", ":"))
+            if program.emit(variant, set(goals))
+            else None
+        )
+    else:
+        alt = _allocate(puzzle, variant, goals)
+    if evidence is not None:
+        evidence["allocated" if alt else "unallocated"] += 1
+    return alt

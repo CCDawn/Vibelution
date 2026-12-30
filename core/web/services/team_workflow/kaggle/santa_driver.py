@@ -254,11 +254,64 @@ def _label(plan):
     name = {"joint": "联合重连", "bridge": "新值桥接"}.get(name, name)
     if plan.get("strategy") in santa_joint.EXCHANGES:
         rank = "多关系优先" if plan["reuse"] else "常规排序"
+        if family == "complement":
+            rank = "覆盖优先" if plan["reuse"] else "连接优先"
+        if family == "pressure":
+            rank = "超限附近优先" if plan["reuse"] else "全局移动"
+            name += " · 种子"
         return (
             f"{name} · {','.join(map(str, plan['radices']))} · {plan['order']} · {rank}"
         )
     return f"{name} · {','.join(map(str, plan['radices']))} · {plan['order']} · " + (
         "复用" if plan["reuse"] else "独立"
+    )
+
+
+def _search(row, family, report):
+    if not row["eligibleRows"] and not report:
+        return
+    required = {
+        *santa_joint.METRICS[family],
+        "rows",
+        "feasible",
+        "allocated",
+        "unallocated",
+        "accepted",
+    }
+    if (
+        report.keys() != required
+        or report["rows"] != row["eligibleRows"]
+        or report["accepted"] != row["shorter"]
+        or report["allocated"] != report["accepted"]
+        or report["feasible"] != report["allocated"] + report["unallocated"]
+        or report["feasible"] > report["rows"]
+    ):
+        raise ValueError("搜索回执与逐题回放不符")
+    if family == "complement" and (
+        not report["passed"] <= report["screened"] <= report["pairPool"]
+        or report["passed"] > report["witnesses"]
+        or report["witnesses"]
+        != sum(report[x] for x in ("unreachable", "unused", "noGain", "feasible"))
+    ):
+        raise ValueError("联合删除计数不符")
+    if family == "pressure" and report["edgeChanges"] > report["moves"]:
+        raise ValueError("移动计数不符")
+    row["search"] = report
+
+
+def _diagnosis(row):
+    item = row.get("search")
+    if not item:
+        return ""
+    if "pairPool" in item:
+        return (
+            f" · 筛选 {item['screened']:,}/{item['pairPool']:,} · 通过 {item['passed']:,}"
+            f" · 联删 {item['witnesses']:,} · 目标未达 {item['unreachable']:,} · 新值未用 {item['unused']:,}"
+            f" · 未缩短 {item['noGain']} · 分配失败 {item['unallocated']}"
+        )
+    return (
+        f" · 峰值 {item['initialPeak']} → {item['bestPeak']} · 超限步数 {item['initialBlocked']} → {item['bestBlocked']}"
+        f" · 尝试 {item['moves']:,} · 其中改写 {item['edgeChanges']:,} · 分配失败 {item['unallocated']}"
     )
 
 
@@ -269,17 +322,22 @@ def _evaluate(run, puzzles, current, plans, verdict):
     run.save()
     candidates = {}
     clocks = {}
+    reports = {}
     with ThreadPoolExecutor(max_workers=2) as pool:
         tasks = {}
         for key, plan in plans.items():
             if verdict in ("both", key):
                 recipe = {k: v for k, v in plan.items() if k != "note"}
+                extra = {}
+                if recipe.get("strategy", "").partition("_")[0] in santa_joint.METRICS:
+                    extra["evidence"] = reports[key] = {}
                 job = pool.submit(
                     santa_worker.run,
                     run.folder,
                     f"best-{n - 1}.csv",
                     recipe,
                     run.stopped,
+                    **extra,
                     **(
                         {"value_digest": run.record["valueBank"]}
                         if "valueBank" in run.record
@@ -307,6 +365,12 @@ def _evaluate(run, puzzles, current, plans, verdict):
             stats.setdefault("rebuild", {})[key] = santa_joint.coverage(
                 current, raw, plans[key]["strategy"], repeat_ids=repeat_ids
             )
+            if key in reports:
+                _search(
+                    stats["rebuild"][key],
+                    plans[key]["strategy"].partition("_")[0],
+                    reports[key],
+                )
     facts = quality.facts(
         candidates,
         santa.evaluate(puzzles, current).lengths,
@@ -332,7 +396,10 @@ def _evaluate(run, puzzles, current, plans, verdict):
         if not row:
             return ""
         if "eligibleRows" in row:
-            return f" · 范围 {row['eligibleRows']} 题 · 缩短 {row['shorter']} 题"
+            return (
+                f" · 范围 {row['eligibleRows']} 题 · 缩短 {row['shorter']} 题"
+                + _diagnosis(row)
+            )
         return f" · 合法改写 {row['validRewrites']} · 缩短 {row['shorter']}"
 
     labels = [
