@@ -279,8 +279,13 @@ class ManagementAdapter:
             raise DispatchError("Invalid management request.", code="INVALID_MANAGEMENT_REQUEST")
         return hashlib.sha256(json.dumps([project_id, str(self._projects[project_id]).casefold(), action, request_id]).encode()).hexdigest()
 
-    def _read(self, path):
+    def _read(self, path, *, missing_ok=False):
         try:
+            if missing_ok:
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    return None
             with path.open("rb") as handle:
                 content = handle.read(64 * 1024 + 1)
             if len(content) > 64 * 1024:
@@ -537,7 +542,11 @@ class ManagementAdapter:
 
     async def receipt(self, project_id: str, *, action: str, request_id: str):
         key = self._key(project_id, action, request_id)
-        record = self._read(self._root / (key + ".json"))
+        record = self._read(self._root / (key + ".json"), missing_ok=True)
+        if record is None:
+            self._check_cleanup_fence(key)
+            raise DispatchError("No local management association for this request ID; remote execution is unconfirmed.",
+                                code="MANAGEMENT_ASSOCIATION_MISSING")
         if action == "flow_start" and "flowObservation" in record:
             run = await self.observed_flow_run(project_id, request_id=request_id)
             return {"status": "completed", "action": action, "requestId": request_id,

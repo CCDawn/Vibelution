@@ -506,6 +506,87 @@ async def test_restart_and_unknown_reply_keep_the_original_operation(tmp_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("state,code", [
+    ("missing", "MANAGEMENT_ASSOCIATION_MISSING"),
+    ("corrupt", "MANAGEMENT_STATE_INVALID"),
+    ("directory", "MANAGEMENT_STATE_INVALID"),
+    ("cleaned", "MANAGEMENT_ALREADY_CLEANED"),
+])
+async def test_flow_receipt_classifies_local_state_without_backend(tmp_path, state, code):
+    profile = tmp_path / "profile"
+
+    def no_backend(*args, **kwargs):
+        pytest.fail("A local receipt failure must not contact the backend")
+
+    service = DispatchService(profile, {"p": tmp_path / "project"}, client_factory=no_backend)
+    path = service.management._root / (service.management._key("p", "flow_start", "flow-1") + ".json")
+    if state == "corrupt":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"{")
+    elif state == "directory":
+        path.mkdir(parents=True)
+    elif state == "cleaned":
+        marker = path.parent / "cleanup_tombstones" / path.name
+        marker.parent.mkdir(parents=True)
+        marker.write_bytes(b"{}")
+
+    bind_actions(service, asyncio.get_running_loop())
+    try:
+        result = await asyncio.to_thread(execute_action, "management_receipt", {
+            "project_id": "p", "action": "flow_start", "request_id": "flow-1",
+        })
+        assert result["ok"] is False and result["code"] == code
+        if state == "missing":
+            assert "remote execution is unconfirmed" in result["message"]
+            assert "直接调用本动作，无需先查回执" in execute_action(
+                "describe", {"action": "flow_start"})["description"]
+        if state == "corrupt":
+            assert path.read_bytes() == b"{"
+        if state in {"missing", "cleaned"}:
+            assert not path.exists()
+    finally:
+        unbind_actions(service)
+
+
+@pytest.mark.anyio
+async def test_fresh_flow_start_reuses_original_id_without_replaying_uncertain_request(tmp_path):
+    writes = []
+
+    class Client:
+        receipt_available = True
+
+        async def diagnostics(self):
+            return {"status": "healthy"}
+
+        async def management_action(self, **values):
+            writes.append(values)
+            return {"status": "completed", "requestId": values["request_id"]}
+
+        async def management_receipt(self, **values):
+            if not self.receipt_available:
+                raise BackendClientError("No target receipt", code="REQUEST_UNAVAILABLE")
+            assert values == {"action": "flow_start", "request_id": "flow-1"}
+            return {"status": "completed", "requestId": "flow-1", "reused": True}
+
+    client = Client()
+    service = DispatchService(tmp_path / "profile", {"p": tmp_path / "project"},
+                              client_factory=lambda *_args, **_options: client)
+    request = {"action": "flow_start", "request_id": "flow-1",
+               "parameters": {"team_id": "team-a", "flow_id": "flow-a", "expectedRevision": 1}}
+    assert (await service.management.invoke("p", **request))["status"] == "completed"
+    assert (await service.management.invoke("p", **request))["reused"] is True
+
+    client.receipt_available = False
+    with pytest.raises(DispatchError) as missing:
+        await service.management.receipt("p", action="flow_start", request_id="flow-1")
+    assert missing.value.code == "REQUEST_UNAVAILABLE"
+    with pytest.raises(DispatchError) as uncertain:
+        await service.management.invoke("p", **request)
+    assert uncertain.value.code == "OPERATION_UNCONFIRMED"
+    assert writes == [{**request, "require_existing_subject": False}]
+
+
+@pytest.mark.anyio
 async def test_corrupt_association_and_unregistered_project_never_replay(tmp_path):
     probe = Probe()
     service = DispatchService(tmp_path / "profile", {"p": tmp_path / "project"}, client_factory=probe.factory)
