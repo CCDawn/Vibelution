@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import itertools
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -129,7 +130,37 @@ def crossref_papers(topic):
     return results[:2]
 
 
-def collect(topic, *, reference=None, implementation=None, check):
+def matches_topic(topic, text):
+    """Require adjacent technical words, not scattered generic search terms."""
+
+    def tokens(s):
+        return [w.removesuffix("s") for w in re.findall(r"[a-z]+", s.casefold())]
+
+    generic = {
+        "multi",
+        "multiple",
+        "target",
+        "optimization",
+        "algorithm",
+        "approach",
+        "problem",
+        "search",
+        "method",
+        "using",
+        "and",
+        "for",
+        "with",
+        "the",
+    }
+    query = tokens(topic)
+    words = tokens(text)
+    pairs = set(itertools.pairwise(words))
+    return any(
+        (a, b) in pairs and {a, b} - generic for a, b in itertools.pairwise(query)
+    )
+
+
+def collect(topic, *, reference=None, implementation=None, check, match_topic=False):
     """Bound search latency, retain origin & digest, never run external code."""
     search = providers.PublicResearchSearchProvider(timeout=6, per_kind_limit=2)
     # The caller maps the agent's choice to public terms. No prompt history here.
@@ -147,6 +178,7 @@ def collect(topic, *, reference=None, implementation=None, check):
     if implementation is None:
         requests.pop("implementation")
     cards, errors, seen = [], {}, set()
+    filtered = 0
     check()
     with ThreadPoolExecutor(max_workers=len(requests)) as pool:
         jobs = {
@@ -191,6 +223,9 @@ def collect(topic, *, reference=None, implementation=None, check):
                 if len(excerpt) < 15:
                     continue
                 seen.add(key)
+                if match_topic and not matches_topic(topic, item.title + " " + excerpt):
+                    filtered += 1
+                    continue
                 cards.append(
                     {
                         "id": f"S{len(cards) + 1}",
@@ -204,6 +239,7 @@ def collect(topic, *, reference=None, implementation=None, check):
     check()
     return {
         "topic": topic,
+        **({"filtered": filtered} if filtered else {}),
         "sources": cards,
         "unavailable": errors,
         "retrievedAt": int(time.time()),

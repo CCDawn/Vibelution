@@ -169,6 +169,11 @@ def prompt(role: str, context: dict) -> str:
             _RULES
             + _SCOUT[task]
             + (
+                " 本轮 A 是公开引擎原版，B 是 Astra 的增量改版。唯一变量是源码，radices/order/reuse 是兼容字段，传相同参数，不参与引擎计算。用 note 写明如何检验收益。"
+                if context.get("profile", {}).get("researchDesign", {}).get("engine")
+                else ""
+            )
+            + (
                 " 本轮唯一变量为起点。A 用当前最佳，B 优先用上轮同长度替代。两路同代码同参数，保持 A、B 参数完全一致。"
                 if context.get("profile", {}).get("pairedStart")
                 else ""

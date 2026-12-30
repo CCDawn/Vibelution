@@ -44,7 +44,18 @@ def arm(store, campaign, run, batches, settings):
     check(0 < settings["goalBelow"] < settings["best"] <= 4096000, "invalid_goal")
     old = store.get("continuation", SLOT)
     check(not old or old["state"] not in ACTIVE | {"uncertain"}, "chain_exists")
-    check(not old or old["run"] != run, "already_used")
+    if old and old["run"] == run:
+        # Only a local explicit re-arm can undo a pause. Preserve expiry,
+        # experiment identity and remaining quota. tick still reserves once.
+        check(
+            old["state"] == "cancelled"
+            and old["campaign"] == campaign
+            and now() < old["expires"]
+            and batches <= old["left"]
+            and all(old[k] == v for k, v in settings.items()),
+            "already_used",
+        )
+        return _save(store, old, "armed", left=batches)
     return _save(
         store,
         dict(

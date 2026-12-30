@@ -163,6 +163,12 @@ def _prior(run, folder, puzzles, prior_lessons=None):
                     and santa_authored.canonical(source.decode())[1] != design["shape"]
                 ):
                     return None
+                if (
+                    design.get("engine")
+                    and key == "A"
+                    and digest(artifact("control.cpp")) != design["controlSha256"]
+                ):
+                    return None
                 stats["design"] = design
             rows.append(observation(folder.name, n, key, recipe, stats))
     if stats["best"] != view["best"]:
@@ -186,7 +192,16 @@ def observation(run_id, n, key, plan, stats):
         row["algorithm"] = {
             k: design[k] for k in ("mechanism", "note", "sha256", "shape")
         }
-        row["algorithm"]["saved"] = stats["before"] - stats["best"]
+        if design.get("engine") and key == "A":
+            row["algorithm"].update(
+                mechanism=design["engine"],
+                note="公开原版",
+                sha256=design["controlSha256"],
+                shape=design["controlSha256"],
+            )
+        row["algorithm"]["saved"] = (
+            row["gain"] if design.get("engine") else stats["before"] - stats["best"]
+        )
     return row
 
 

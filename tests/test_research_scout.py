@@ -116,3 +116,19 @@ def test_crossref_keeps_doi_and_deduplicates_openalex(monkeypatch):
         "https://doi.org/10.4321/xyz",
     ]
     assert ev["sources"][1]["excerpt"] == "Study on register usage"
+
+
+def test_filter_disambiguates_technical_phrases():
+    topic = "multi target addition chain optimization"
+    assert scout.matches_topic(
+        topic, "Efficient addition chains for multiple constants"
+    )
+    assert not scout.matches_topic(
+        topic, "The challenges of multi-target lead optimization"
+    )
+    assert not scout.matches_topic(
+        topic, "Multi target risk measurement and portfolio optimization"
+    )
+    assert scout.matches_topic(
+        "register allocation", "Register-allocation with live ranges"
+    )

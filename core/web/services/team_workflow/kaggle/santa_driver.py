@@ -507,8 +507,14 @@ def _evaluate(
             )
         return f" · 合法改写 {row['validRewrites']} · 缩短 {row['shorter']}"
 
+    engine = (run.record.get("director") or {}).get("engine")
     labels = [
-        f"{key} · {_label(plan)}"
+        f"{key} · "
+        + (
+            engine + (" 公开原版" if key == "A" else " Astra 改版")
+            if engine
+            else _label(plan)
+        )
         + (" · 多解重组" if "valueBank" in run.record else "")
         + (" · 未准入" if key not in candidates else "")
         + measured(key)

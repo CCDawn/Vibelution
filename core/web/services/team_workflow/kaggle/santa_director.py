@@ -13,7 +13,12 @@ from pathlib import Path
 
 from core.infrastructure.canonical_json import sha256_hex
 from core.research.autonomy import quality
-from core.research.kaggle import santa_joint, santa_protocol, study_store
+from core.research.kaggle import (
+    santa_joint,
+    santa_portfolio,
+    santa_protocol,
+    study_store,
+)
 from scripts.windowless_subprocess import no_window_subprocess_kwargs
 
 from . import santa_cpp_lab, santa_data, santa_lab
@@ -88,6 +93,7 @@ def policy(home, identity, pinned=None):
             "peer",
             "focusRows",
             "seedSha256",
+            "engine",
             "blind",
         }
         != keys | {"model", "effort", "goalBelow", "brief"}
@@ -117,6 +123,7 @@ def policy(home, identity, pinned=None):
                 or not re.fullmatch("[0-9a-f]{64}", data["seedSha256"])
             )
         )
+        or ("engine" in data and not santa_portfolio.valid_policy(data))
         or any(data[k] != identity[k] for k in keys)
         or not isinstance(data["model"], str)
         or not re.fullmatch(r"gpt-[0-9]+(?:\.[0-9]+)?-astra", data["model"])

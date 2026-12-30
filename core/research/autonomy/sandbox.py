@@ -148,9 +148,11 @@ def command(unit: str, limits: Limits) -> list[str]:
     return args
 
 
-def launch(unit: str, args: list[str]) -> None:
+def launch(unit: str, args: list[str], *, slots: int = 2) -> None:
     """Serialize admission across all projects of the same OS user."""
     _check(unit)
+    if slots not in (2, 4):
+        raise ValueError("隔离并发上限无效")
     if (
         sys.platform != "linux"
         or Path("/usr/bin/python3").resolve().name != "python3.12"
@@ -174,6 +176,6 @@ def launch(unit: str, args: list[str]) -> None:
             "--state=activating,active,deactivating",
             "vibe-kg-*.service",
         )
-        if len(active.splitlines()) >= 2:
-            raise CapacityExceeded("当前主机的两个作业名额已用完")
+        if len(active.splitlines()) >= slots:
+            raise CapacityExceeded("当前主机的作业名额已用完")
         _run("systemd-run", *args)

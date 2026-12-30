@@ -73,20 +73,82 @@ Program emit(const Puzzle& p,const Rules& rules){
         return true;
     };
     for(ll x:p.targets)if(!visit(visit,x))return {};
-    bitset<48> busy;
-    for(auto [x,i]:loc)if(i>=0 && uses[x])busy.set(i);
-    Program ans;
-    for(ll x:order){
+    // Last uses belong to individual definitions. A legal 48-register
+    // program can compute a value twice to shorten its live range.
+    auto allocate=[&](const vector<ll>& seq)->Program{
+        struct Life { bool keep, releaseA, releaseB; };
+        vector<Life> life(seq.size());
+        set<ll> live;
+        for(size_t n=seq.size();n--;){
+            auto [op,a,b]=rules.at(seq[n]);
+            bool keep=live.erase(seq[n]);
+            life[n]={keep,live.insert(a).second,live.insert(b).second};
+        }
+        bitset<48> busy;
+        for(ll x:p.start)if(live.count(x))busy.set(loc[x]);
+        Program ans;
+        for(size_t n=0;n<seq.size();n++){
+            ll x=seq[n];auto [op,a,b]=rules.at(x);
+            int i=loc[a],j=loc[b];
+            if(life[n].releaseA)busy.reset(i);
+            if(life[n].releaseB)busy.reset(j);
+            int k=0;while(k<48 && busy[k])++k;
+            if(k==48)return {};
+            ans.push_back({op,i,j,k});loc[x]=k;
+            if(life[n].keep)busy.set(k);
+        }
+        return ans;
+    };
+    Program ans=allocate(order);
+    if(!ans.empty()||order.empty())return ans;
+
+    // Replay only timing hints from the incumbent. All emitted operations
+    // still come from the candidate graph, including changed dependencies.
+    vector<ll> reg=p.start,scheduled,split;
+    reg.resize(48);
+    set<ll> done(p.start.begin(),p.start.end()),hinted;
+    auto place=[&](auto&& self,ll x)->void{
+        if(!loc.count(x)||!done.insert(x).second)return;
         auto [op,a,b]=rules.at(x);
-        int i=loc[a],j=loc[b];
-        if(!--uses[a])busy.reset(i);
-        if(!--uses[b])busy.reset(j);
-        int k=0;while(k<48 && busy[k])++k;
-        if(k==48)return {};
-        ans.push_back({op,i,j,k});loc[x]=k;
-        if(uses[x])busy.set(k);
+        self(self,a);self(self,b);scheduled.push_back(x);split.push_back(x);
+    };
+    for(auto [op,i,j,k]:p.base){
+        ll x=calc(op,reg.at(i),reg.at(j),p.limit);
+        reg.at(k)=x;
+        if(!loc.count(x)||!rules.count(x))continue;
+        if(!hinted.insert(x).second && !count(p.start.begin(),p.start.end(),x))
+            split.push_back(x);
+        else place(place,x);
     }
-    return ans;
+    for(ll x:order)place(place,x);
+    if(scheduled!=order){
+        ans=allocate(scheduled);
+        if(!ans.empty())return ans;
+    }
+    if(split.size()>scheduled.size()){
+        ans=allocate(split);
+        if(!ans.empty())return ans;
+    }
+
+    // For new producers, choose a ready instruction that frees the most
+    // inputs after its last use. Original DFS position breaks equal costs.
+    auto left=uses;
+    done=set<ll>(p.start.begin(),p.start.end());
+    scheduled.clear();
+    for(size_t n=0;n<order.size();++n){
+        int cost=3;ll next=0;
+        for(ll x:order){
+            if(done.count(x))continue;
+            auto [op,a,b]=rules.at(x);
+            if(!done.count(a)||!done.count(b))continue;
+            int delta=(left[x]>0)-(left[a]==1+(a==b))-(a!=b&&left[b]==1);
+            if(delta<cost){cost=delta;next=x;}
+        }
+        if(!next)return {};
+        auto [op,a,b]=rules.at(next);
+        --left[a];--left[b];done.insert(next);scheduled.push_back(next);
+    }
+    return allocate(scheduled);
 }
 }
 """
@@ -187,6 +249,15 @@ def evaluate(binary, rows, arm, plan, stopped, *, pilot=False, paired=False):
         binary, data, stopped, seconds=30 if pilot else 180
     )
     receipt.update(inputSha256=digest(data), binarySha256=digest(binary))
+    return score_output(
+        rows, output, arm, stopped, receipt, start, pilot=pilot, paired=paired
+    )
+
+
+def score_output(
+    rows, output, arm, stopped, receipt, start, *, pilot=False, paired=False
+):
+    inputs = paired_rows(rows, arm) if paired else rows
     lines = output.splitlines()
     if len(lines) != len(rows):
         raise ValueError("输出题数不符，禁止向 stdout 打印诊断")

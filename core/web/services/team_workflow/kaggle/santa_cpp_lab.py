@@ -5,7 +5,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 from core.research.autonomy import native, scout
-from core.research.kaggle import santa
+from core.research.kaggle import santa, santa_portfolio
 from core.research.kaggle import santa_cpp as cpp
 from core.research.kaggle.channels import digest
 
@@ -27,6 +27,22 @@ source 以外均为单行中文短字段，basis 填真实来源编号，adaptat
 
 
 def instructions(context, plan):
+    if context.get("engine"):
+        if plan:
+            return (
+                PLAN
+                + " 优先分析 focusIds 中的长题，检索与组合优化或寄存器调度直接相关的术语。"
+            )
+        return (
+            "你是科研负责人。priorSource 为带行号的独立 C++20 引擎。A 为 v569 公开原版，B 为你的修改。"
+            "对比 examples 的 base、peer 和 current，分析长题瓶颈。围绕大范围联合重构改变一项搜索机制。"
+            "只用 @@ 起行:终行 补丁，独占一行，随后给无行号 C++ 原文，区间含两端，多块按旧行号递增。"
+            "保留原 main、协议、随机种子策略、每题时间和版权。禁止读写文件、联网、提交、硬编码题号或输出诊断。"
+            "按原有标准输入读取，输出必须为原生协议，优先给出能复算的寄存器程序。调试以最新 priorSource 为准。"
+            "同输入同限时，两路各两片并行，每片至多4题150秒，预检一题30秒。核对 priorResults，无收益换算子。"
+            "其余字段单行中文。basis 填来源编号，adaptation 说明取舍，mechanism 为名称，note 说明假设，"
+            "method 和 engineer 分别说明原版和改版的控制条件与预期，falsifier 为推翻条件。"
+        )
     if not context.get("blind"):
         return PLAN if plan else CODE
     if plan:
@@ -113,6 +129,14 @@ def load_peer(run, puzzles, store):
     return data
 
 
+def _focus(director, cells):
+    if director.get("blind"):
+        return director["blind"]["ids"]
+    return sorted(cells, key=lambda i: -len(json.loads(cells[i])))[
+        : director.get("focusRows", len(cells))
+    ]
+
+
 def _survey(run, context, rows, ask, store, current, ties):
     previous = run.record["history"]
     used = {i for h in previous for i in h["design"]["sampleIds"]}
@@ -142,6 +166,14 @@ def _survey(run, context, rows, ask, store, current, ties):
             cases={k: v[:3] for k, v in cases.items()},
             columns="起点长度、目标数、初值数",
         )
+    focus = _focus(run.record["director"], current)
+    engine = run.record["director"].get("engine")
+    if engine:
+        survey.update(
+            engine=engine,
+            focusIds=focus,
+            cases={k: cases[k] for k in keys + [str(i) for i in focus]},
+        )
     plan = ask(run, {"lead": survey})["lead"]
     topic = " ".join(plan["query"].replace("-", " ").split())
     if not re.fullmatch(r"[A-Za-z]{1,24}(?: [A-Za-z]{1,24}){1,6}", topic):
@@ -161,7 +193,7 @@ def _survey(run, context, rows, ask, store, current, ties):
             "unavailable": {"external": "隔离盲测禁用外部资料"},
         }
     else:
-        evidence = scout.collect(topic, check=run.check)
+        evidence = scout.collect(topic, check=run.check, match_topic=True)
     cards = evidence["sources"]
     ref = run.record.get("peer") or run.record.get("publicReference")
     if ref and not blind:
@@ -201,7 +233,7 @@ def _survey(run, context, rows, ask, store, current, ties):
     }
     run.record.setdefault("reviews", []).append(review)
     samples = []
-    for key in dict.fromkeys([plan["sample"], plan["contrast"]]):
+    for key in dict.fromkeys([plan["sample"], plan["contrast"], str(focus[0])]):
         idx = int(key)
         p, cell, peer, _ = rows[idx]
         incumbent = json.loads(current[idx])
@@ -222,6 +254,8 @@ def _survey(run, context, rows, ask, store, current, ties):
     return {
         "blind": blind,
         "nativeTask": "code",
+        "engine": engine,
+        "pilotId": focus[0],
         "survey": plan,
         "sources": cards,
         "unavailable": evidence["unavailable"],
@@ -241,7 +275,13 @@ def _parent(run):
         data = santa_recall._file(path, 128 << 10).read_bytes()
         if digest(data) != design["sha256"]:
             raise ValueError("上轮程序摘要不一致")
+        if run.record["director"].get("engine"):
+            return data.decode()
         return data.decode().removeprefix(cpp.HEADER).removesuffix("\n" + cpp.DRIVER)
+    return _seed(run)
+
+
+def _seed(run):
     sha = run.record["director"].get("seedSha256")
     if not sha:
         return ""
@@ -282,8 +322,8 @@ def _numbered(body):
     return "\n".join(f"{i}: {s}" for i, s in enumerate(body.splitlines(), 1))
 
 
-def _diagnostic(error, body):
-    offset = cpp.HEADER.count("\n")
+def _diagnostic(error, body, standalone=False):
+    offset = 0 if standalone else cpp.HEADER.count("\n")
     count = len(body.splitlines())
 
     def reference(match):
@@ -303,6 +343,18 @@ def design(run, context, rows, current, ask, store):
     if run.record["history"]:
         data["priorResults"] = run.record["history"][-1]["native"]
     sample = {int(x["id"]): x for x in data["examples"]}
+    engine = data["engine"]
+    if engine:
+        if not hasattr(run, "control_binary"):
+            source = _seed(run)
+            run.control_binary, compiler = native.compile_cpp(source, run.stopped)
+            run.record["control"] = {
+                "engine": engine,
+                "sha256": digest(source.encode()),
+                "compiler": compiler,
+            }
+            store(run, "control.cpp", source.encode())
+        sample = {data["pilotId"]: sample[data["pilotId"]]}
     builds = run.record.setdefault("builds", [])
     for attempt in range(3):
         run.check()
@@ -311,13 +363,23 @@ def design(run, context, rows, current, ask, store):
         answer = ask(run, {"lead": data})["lead"]
         call = run.view.calls
         try:
+            if engine and not answer["source"].startswith("@@ "):
+                raise ValueError("公开引擎只接受 @@ 局部补丁")
             body = native.revision(parent, answer["source"])
+            if engine and body == parent:
+                raise ValueError("补丁没有改变源码")
         except ValueError as error:
             builds.append({"call": call, "round": run.view.round, "error": str(error)})
             data["debug"] = {"source": answer["source"], "error": str(error)}
             run.save()
             continue
-        code = cpp.HEADER + body + "\n" + cpp.DRIVER
+        code = body if engine else cpp.HEADER + body + "\n" + cpp.DRIVER
+        if engine and not code.startswith("// Modified by Vibelution"):
+            code = (
+                f"// Modified by Vibelution, derived from {santa_portfolio.DATASET}/{engine}.cpp (Apache-2.0)\n"
+                + code
+            )
+            body = code
         record = {
             "call": call,
             "round": run.view.round,
@@ -329,26 +391,40 @@ def design(run, context, rows, current, ask, store):
         store(run, f"algorithm-{call}.txt", code.encode())
         try:
             binary, record["compiler"] = native.compile_cpp(code, run.stopped)
-            for arm in "AB":
-                pilot = {
-                    i: (
-                        rows[i][0],
-                        cells[i],
-                        rows[i][2],
-                        json.dumps(x["tie"]),
+            pilot = {
+                i: (rows[i][0], cells[i], rows[i][2], json.dumps(x["tie"]))
+                for i, x in sample.items()
+            }
+            if engine:
+                binary = {"A": run.control_binary, "B": binary}
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    jobs = {
+                        arm: pool.submit(
+                            santa_portfolio.evaluate,
+                            engine,
+                            binary[arm],
+                            pilot,
+                            arm,
+                            run.stopped,
+                            pilot=True,
+                        )
+                        for arm in "AB"
+                    }
+                    for arm, job in jobs.items():
+                        _, _, result, receipt, _ = job.result()
+                        record[arm] = {"metrics": result, "receipt": receipt}
+            else:
+                for arm in "AB":
+                    _, _, result, receipt, _ = cpp.evaluate(
+                        binary,
+                        pilot,
+                        arm,
+                        {"radices": [2, 3, 5], "order": "asc", "reuse": True},
+                        run.stopped,
+                        pilot=True,
+                        paired=data["blind"] and run.view.round > 1,
                     )
-                    for i, x in sample.items()
-                }
-                _, _, result, receipt, _ = cpp.evaluate(
-                    binary,
-                    pilot,
-                    arm,
-                    {"radices": [2, 3, 5], "order": "asc", "reuse": True},
-                    run.stopped,
-                    pilot=True,
-                    paired=data["blind"] and run.view.round > 1,
-                )
-                record[arm] = {"metrics": result, "receipt": receipt}
+                    record[arm] = {"metrics": result, "receipt": receipt}
         except ValueError as error:
             record["error"] = str(error)[:1200]
             # Keep the failed draft local to this retry. Only a passing build enters history.
@@ -356,7 +432,7 @@ def design(run, context, rows, current, ask, store):
             data["priorSource"] = _numbered(body)
             data["debug"] = {
                 "failedCall": call,
-                "error": _diagnostic(record["error"], body),
+                "error": _diagnostic(record["error"], body, bool(engine)),
             }
             run.save()
             continue
@@ -372,6 +448,8 @@ def design(run, context, rows, current, ask, store):
             sampleIds=list(sample),
             pilotSaved={k: record[k]["metrics"]["saved"] for k in "AB"},
         )
+        if engine:
+            details.update(engine=engine, controlSha256=run.record["control"]["sha256"])
         return details, binary
     run.view.reason = "C++ 编译或真题预检未通过，保留原解"
     raise ValueError(run.view.reason)
@@ -382,24 +460,24 @@ def evaluate(run, puzzles, current, binary, peer, plans, verdict, store):
     candidates, clocks, reports = {}, {}, {}
 
     rows = cpp.dataset(puzzles, current, peer)
-    focus = run.record["director"].get("focusRows", len(rows))
+    engine = run.record["director"].get("engine")
     blind = run.record["director"].get("blind")
-    selected = (
-        blind["ids"]
-        if blind
-        else sorted(rows, key=lambda i: -len(json.loads(rows[i][1])))[:focus]
-    )
+    selected = _focus(run.record["director"], {i: row[1] for i, row in rows.items()})
     ties = _ties(run)
 
     active = {}
     for i in selected:
         p, b, q, _ = rows[i]
-        active[i] = p, b, q, _relay(i, b, ties, n)
+        active[i] = p, b, q, "[]" if engine else _relay(i, b, ties, n)
 
     def trial(k):
-        best, neutral, report, receipt, clock = cpp.evaluate(
-            binary, active, k, plans[k], run.stopped, paired=bool(blind and n > 1)
-        )
+        if engine:
+            result = santa_portfolio.evaluate(engine, binary[k], active, k, run.stopped)
+        else:
+            result = cpp.evaluate(
+                binary, active, k, plans[k], run.stopped, paired=bool(blind and n > 1)
+            )
+        best, neutral, report, receipt, clock = result
         untouched = {i: row[1] for i, row in rows.items() if i not in active}
         best.update(untouched)
         neutral.update(untouched)

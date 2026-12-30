@@ -126,7 +126,7 @@ def experiment(run, common, design, ask):
     plans = {
         k: dict(strategy="authored", **pair[k], note=pair["note"]) for k in ("A", "B")
     }
-    if paired:
+    if paired or design.get("engine"):
         plans["B"] = plans["A"].copy()
     run.view.phase = "review"
     review = ask(

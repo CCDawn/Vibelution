@@ -220,3 +220,23 @@ def test_unavailable_thread_defers_only_before_send(armed, monkeypatch):
     monkeypatch.setattr(notice, "_probe", lambda t: None)
     assert notice.enqueue(store, thread, notice.queue_local) == 1
     assert len(sent) == 1 and not notice.outstanding(store)
+
+
+def test_explicit_rearm_only_preserves_existing_scope_and_remaining_budget(armed):
+    store, api = armed
+    plan = chain.tick(store, api)
+    chain.cancel(store, plan["run"])
+    settings = {
+        k: plan[k]
+        for k in ("snapshot", "archive", "lead", "model", "goalBelow", "best")
+    }
+    for budget, contract in [(3, settings), (2, dict(settings, model="changed"))]:
+        with pytest.raises(ValueError, match="already_used"):
+            chain.arm(store, plan["campaign"], plan["run"], budget, contract)
+    resumed = chain.arm(store, plan["campaign"], plan["run"], 2, settings)
+    assert resumed["expires"] == plan["expires"]
+    assert chain.tick(store, api)["left"] == 2
+    assert len(api.posts) == 1
+    api.finish()
+    assert chain.tick(store, api)["left"] == 1
+    assert len(api.posts) == 2

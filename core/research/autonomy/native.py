@@ -22,7 +22,7 @@ with open('/input','rb') as src,open('/result','wb') as dst,open('/diagnostic','
 """
 
 
-def _stage(files, stopped, seconds, *, build):
+def _stage(files, stopped, seconds, *, build, slots=2):
     limits = sandbox.Limits(seconds=seconds, memoryMiB=512)
     unit = "vibe-kg-" + uuid4().hex + uuid4().hex[:8] + ".service"
     args = sandbox.command(unit, limits)
@@ -82,7 +82,7 @@ def _stage(files, stopped, seconds, *, build):
         )
         if stopped():
             raise InterruptedError
-        sandbox.launch(unit, args)
+        sandbox.launch(unit, args, slots=slots)
         try:
             deadline = time.monotonic() + seconds + 15
             while True:
@@ -122,10 +122,12 @@ def compile_cpp(source: str, stopped):
     return _stage({"solver.cpp": data}, stopped, 60, build=True)
 
 
-def execute(binary: bytes, data: bytes, stopped, *, seconds=180):
+def execute(binary: bytes, data: bytes, stopped, *, seconds=180, slots=2):
     if not binary or len(binary) > 16 << 20 or len(data) > 64 << 20:
         raise ValueError("程序或输入大小无效")
-    return _stage({"solver": binary, "input": data}, stopped, seconds, build=False)
+    return _stage(
+        {"solver": binary, "input": data}, stopped, seconds, build=False, slots=slots
+    )
 
 
 def revision(parent: str, answer: str) -> str:
