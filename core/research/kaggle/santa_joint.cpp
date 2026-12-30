@@ -244,6 +244,7 @@ struct Search {
 };
 #include "santa_exchange.hpp"
 #include "santa_pressure.hpp"
+#include "santa_cones.hpp"
 } // namespace
 
 // The input is a replayed, topologically ordered table: value, goal, lhs, rhs, op.
@@ -278,11 +279,12 @@ extern "C" int rebuild(const Value *rows,int size,int inputs,Value cap,const int
         }
         s.rng.seed(random+flags);
         int mode = flags >> 2;
-        if (flags < 0 || mode > 7 || (mode && extra) || !stats) return -1;
+        if (flags < 0 || mode > 8 || (mode && extra) || !stats) return -1;
         if (mode < 6 && (mode || (flags&2)))
             s.expand(mode != 0, mode == 4 ? 4096 : mode == 5 ? 384 : 256);
-        s.connect(mode==4 ? size : 0);
-        if (mode >= 6) relieve(s, seed, mode == 7, trials, stats);
+        if (mode != 8) s.connect(mode==4 ? size : 0);
+        if (mode == 8) Cones(s,seed,stats).run(trials);
+        else if (mode >= 6) relieve(s, seed, mode == 7, trials, stats);
         else if (mode) Exchange(s,size,mode,trials,stats).run();
         else s.optimize(seed,trials,extra>0);
         int written=0;

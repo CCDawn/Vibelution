@@ -197,7 +197,12 @@ def prompt(role: str, context: dict) -> str:
                 "order（asc或desc）、reuse（布尔值）和note。"
             )
         instruction += (
-            "pressure只对重复计算题去重，A用pressure_move移动完整序列中的指令，B用pressure_rewire还可改写同值算式。"
+            "cone保留出口，只删除无其他用途的子图。逆推1或2个新值，替换至少2或3个旧值。"
+            "A用cone_long处理129至320步，B用cone_short处理1至128步。reuse真加倍并联预算、假加倍串联预算。"
+            "radices偏好可整除的已有操作数，order决定目标遍历顺序。两段不能比较优劣。"
+            "single计反求值，balanced和serial计展开次数。matched为等式命中，blocked为其中依赖已删值或出口者，完整回放净省才算。"
+            if profile["netSearch"] == "cone"
+            else "pressure只对重复计算题去重，A用pressure_move移动完整序列中的指令，B用pressure_rewire还可改写同值算式。"
             "不增加新值，radices和order只改变种子，reuse偏向超限位置。两组同题，峰值降至48且通过回放才计净节步，同题只计一次。"
             if profile["netSearch"] == "pressure"
             else "complement以两个新值联合替换至少三个旧值，按可删范围的并集和连接评分。A为complement_long处理129至320步，"

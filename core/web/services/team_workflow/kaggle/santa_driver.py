@@ -254,6 +254,8 @@ def _label(plan):
     name = {"joint": "联合重连", "bridge": "新值桥接"}.get(name, name)
     if plan.get("strategy") in santa_joint.EXCHANGES:
         rank = "多关系优先" if plan["reuse"] else "常规排序"
+        if family == "cone":
+            rank = "偏并联" if plan["reuse"] else "偏串联"
         if family == "complement":
             rank = "覆盖优先" if plan["reuse"] else "连接优先"
         if family == "pressure":
@@ -296,6 +298,11 @@ def _search(row, family, report):
         raise ValueError("联合删除计数不符")
     if family == "pressure" and report["edgeChanges"] > report["moves"]:
         raise ValueError("移动计数不符")
+    if family == "cone" and (
+        report["matched"] != report["blocked"] + report["feasible"]
+        or report["oneNew"] > report["feasible"]
+    ):
+        raise ValueError("独占子图逆推计数不符")
     row["search"] = report
 
 
@@ -303,6 +310,11 @@ def _diagnosis(row):
     item = row.get("search")
     if not item:
         return ""
+    if "regions" in item:
+        return (
+            f" · 子图 {item['regions']:,} · 单值 {item['single']:,} · 并联 {item['balanced']:,} · 串联 {item['serial']:,}"
+            f" · 算式命中 {item['matched']:,} · 依赖冲突 {item['blocked']:,} · 分配失败 {item['unallocated']}"
+        )
     if "pairPool" in item:
         return (
             f" · 筛选 {item['screened']:,}/{item['pairPool']:,} · 通过 {item['passed']:,}"

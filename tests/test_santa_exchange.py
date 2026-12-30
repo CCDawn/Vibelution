@@ -21,12 +21,12 @@ def test_new_shared_value_actually_pays_for_two_omissions(name):
     assert santa._replay("new", puzzle, new) == 2
     a, b = [set(santa_rewrite._values(puzzle, text)) for text in (cell, new)]
     assert len(a - b) == 2 and len(b - a) == 1
-    for kind in ("exchange", "linked", "split", "cut", "complement"):
+    for kind in ("exchange", "linked", "split", "cut", "complement", "cone"):
         assert santa_joint.candidate(puzzle, new, recipe(kind + "_short")) is None
 
 
 def test_disjoint_length_bands_and_strict_recipes():
-    for kind in ("exchange", "linked", "split", "cut", "complement"):
+    for kind in ("exchange", "linked", "split", "cut", "complement", "cone"):
         for band in ("short", "long"):
             plan = {**recipe(kind + "_" + band), "note": "净节步"}
             assert santa_protocol.parse("method", json.dumps(plan)) == plan
@@ -155,14 +155,25 @@ def test_director_retires_mechanism_and_respects_budget(tmp_path, monkeypatch):
             "frontier",
             "complement",
             "pressure",
+            "cone",
         ],
-        ["linked", "split", "schedule", "cut", "frontier", "complement", "pressure"],
-        ["split", "schedule", "cut", "frontier", "complement", "pressure"],
+        [
+            "linked",
+            "split",
+            "schedule",
+            "cut",
+            "frontier",
+            "complement",
+            "pressure",
+            "cone",
+        ],
+        ["split", "schedule", "cut", "frontier", "complement", "pressure", "cone"],
     ]
     assert run.view.calls == 18 and run.view.submissionEligible is False
     assert santa_director.directions(santa_driver.santa_recall.brief(run)) == [
         "cut",
         "complement",
+        "cone",
     ]
     assert [r.choice for r in run.view.rounds] == ["continue", "continue", "stop"]
 
@@ -197,13 +208,14 @@ def test_measured_pairs_survive_cross_batch_recall():
     rows = [{"plan": recipe(s), "gain": 0} for s in santa_joint.EXCHANGES]
     known = santa_recall._window(run, old + rows[:6])
     assert len(known) == 6
-    assert santa_director.directions(known) == ["cut", "complement"]
+    assert santa_director.directions(known) == ["cut", "complement", "cone"]
     assert santa_director.directions(known, repeat=True) == [
         "schedule",
         "cut",
         "frontier",
         "complement",
         "pressure",
+        "cone",
     ]
     assert (
         santa_director.directions(santa_recall._window(run, known + rows), repeat=True)
@@ -291,3 +303,55 @@ def test_worker_reports_separate_from_replayed_csv(tmp_path):
     assert row["search"]["accepted"] == 1000
     with pytest.raises(ValueError):
         santa_driver._search(row, "pressure", dict(evidence, accepted=999))
+
+
+@pytest.mark.skipif(not santa_joint.available(), reason="native calculator worker")
+@pytest.mark.parametrize("reuse", [False, True])
+def test_cone_keeps_the_exit_and_discards_only_private_predecessors(reuse):
+    # (3*3)*4 - (2/2) can be replaced by (2+3)*(3+4). Keep a downstream
+    # consumer so an identity using that consumer must not be accepted.
+    code = [
+        ["*", 1, 1, 3],
+        ["*", 3, 2, 4],
+        ["/", 0, 0, 5],
+        ["-", 4, 5, 6],
+        ["+", 6, 1, 7],
+    ]
+    cell = json.dumps(code)
+    plan = dict(recipe("cone_short"), reuse=reuse)
+    p = santa._Puzzle([2, 3, 4], frozenset({35, 38}), 200)
+    evidence = {}
+    assert santa._replay("old", p, cell) == 5
+    alt = santa_joint.candidate(p, cell, plan, evidence=evidence)
+    assert santa._replay("new", p, alt) == 4
+    assert {35, 38} <= santa_rewrite._values(p, alt).keys()
+    assert evidence["feasible"] == evidence["allocated"] == 1
+    assert evidence["matched"] == 1 + evidence["blocked"]
+    assert evidence["oneNew"] == 0
+    # The same values, but all intermediate outputs are required too.
+    required = santa._Puzzle([2, 3, 4], frozenset({1, 9, 36, 35, 38}), 200)
+    assert santa_joint.candidate(required, cell, plan) is None
+
+
+@pytest.mark.skipif(not santa_joint.available(), reason="native calculator worker")
+def test_cone_counts_but_does_not_use_circular_or_removed_operands():
+    puzzle = santa._Puzzle([2, 3], frozenset({840}), 10**18)
+    code = [["+", i, x, i + 1] for i, x in enumerate([1, 1, 0, 2, 4, 0], 1)]
+    cell = json.dumps([*code, ["*", 7, 6, 8]])
+    assert santa._replay("old", puzzle, cell) == 7
+    report = {}
+    assert (
+        santa_joint.candidate(puzzle, cell, recipe("cone_short"), evidence=report)
+        is None
+    )
+    assert report["regions"] == 2 and report["matched"] == report["blocked"] > 0
+    assert report["feasible"] == 0
+
+
+@pytest.mark.skipif(not santa_joint.available(), reason="native calculator worker")
+def test_cone_reverse_subtraction_single_helper():
+    puzzle = santa._Puzzle([2, 3], frozenset({7}), 40)
+    cell = json.dumps([["+", 0, 1, 2], ["*", 2, 0, 3], ["-", 3, 1, 4]])
+    report = {}
+    alt = santa_joint.candidate(puzzle, cell, recipe("cone_short"), evidence=report)
+    assert santa._replay("new", puzzle, alt) == 2 and report["oneNew"] == 1

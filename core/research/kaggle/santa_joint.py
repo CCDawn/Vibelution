@@ -25,8 +25,19 @@ NET = {
     "frontier": "多路径排程",
     "complement": "互补双值",
     "pressure": "峰值修复",
+    "cone": "固定出口逆推",
 }
 METRICS = {
+    "cone": (
+        "regions",
+        "single",
+        "balanced",
+        "serial",
+        "matched",
+        "blocked",
+        "oneNew",
+        "feasible",
+    ),
     "complement": (
         "pairPool",
         "screened",
@@ -86,6 +97,7 @@ def available():
         and Path(__file__).with_suffix(".cpp").is_file()
         and Path(__file__).with_name("santa_exchange.hpp").is_file()
         and Path(__file__).with_name("santa_pressure.hpp").is_file()
+        and Path(__file__).with_name("santa_cones.hpp").is_file()
     )
 
 
@@ -409,6 +421,7 @@ def candidate(puzzle, cell, plan, *, trials=128, values=(), evidence=None):
                 "split": 12,
                 "cut": 16,
                 "complement": 20,
+                "cone": 32,
             }[family]
     counters = (ct.c_int64 * 8)()
     result = (ct.c_int64 * (4 * len(live)))()
