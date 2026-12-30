@@ -542,6 +542,8 @@ async def test_flow_receipt_classifies_local_state_without_backend(tmp_path, sta
                 "describe", {"action": "flow_start"})["description"]
         if state == "corrupt":
             assert path.read_bytes() == b"{"
+        if state == "directory":
+            assert path.is_dir()
         if state in {"missing", "cleaned"}:
             assert not path.exists()
     finally:
