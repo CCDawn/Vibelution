@@ -30,6 +30,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -421,6 +422,12 @@ def write_running_code_fingerprint(
         "startedAt": started_at,
         "source": source,
     }
+    # Capture the one startup pin without inspecting the service environment
+    # from the Launcher or exposing unrelated environment values.
+    from core.infrastructure.server_workbench import PINNED_RELEASE_HEAD_ENV
+
+    if re.fullmatch(r"[0-9a-f]{40}", head) and os.environ.get(PINNED_RELEASE_HEAD_ENV) == head:
+        payload["pinnedReleaseHead"] = head
     if isinstance(serving_metadata, dict) and isinstance(frontend_value, dict):
         payload.update(
             {
