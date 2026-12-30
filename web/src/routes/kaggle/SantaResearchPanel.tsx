@@ -95,6 +95,11 @@ export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, 
   });
   const state = query.data;
   const active = isActive(state?.status);
+  const policy = state?.nextDatasetPolicy;
+  const conflictingModels = !!policy && Object.keys(models).length > 0;
+  const datasetBlock = !datasetVerified ? t("题集实验需要先核验 ZIP。", "Verify the ZIP first.")
+    : state?.datasetPolicyInvalid ? t("请先核对服务器上的题集策略。", "Check the dataset policy on the server.")
+    : conflictingModels ? t("题集已绑定负责人，请先清除角色模型覆盖。", "Clear role overrides to use the assigned research lead.") : undefined;
   const canStart = !!state && state.submissionEligible === false && !active && !command.isPending && !query.isError;
   const send = (action: SantaResearchAction) => command.mutate({ action, runId: state?.runId ?? null });
   const { trend, records } = useSantaResults(state, t);
@@ -158,7 +163,7 @@ export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, 
       {state?.reason && <p role="status">{state.reason}</p>}
       {dataset && state && <div className={styles.reference}>
         <VMetricChip label={t("历史公榜第 794 名", "Historical public rank 794")} value={num(state.bronze)}/>
-        {state.best !== null && <VMetricChip label={t("差距（最佳 − 参考）", "Gap (best − reference)")} value={num(state.best - state.bronze)}/>}
+        {!state.blindRows && state.best !== null && <VMetricChip label={t("差距（最佳 − 参考）", "Gap (best − reference)")} value={num(state.best - state.bronze)}/>}
         <time dateTime={state.bronzeAt}>{state.bronzeAt.slice(0, 10)}</time>
       </div>}
     </>}
@@ -168,8 +173,18 @@ export function SantaResearchPanel({ item, zh, datasetVerified, browser, files, 
         roles={roles.map(([id, cn, en]) => ({ id, label: t(cn, en) }))}
         onApply={next => setDraft({ scope, models: next })}/>}
       {files}
-      {!active && <VButton variant="secondary" onPress={() => send("start_dataset")} isDisabled={!canStart || !datasetVerified}
-        disabledReason={!datasetVerified ? t("题集实验需要先核验 ZIP。", "Verify the ZIP first.") : undefined}>
+      {!active && policy && <div className={styles.reference}>
+        <span>{t("下次题集实验", "Next dataset run")} · {policy.blindRows
+          ? t(`盲测 ${policy.blindRows} 题`, `Blind test · ${policy.blindRows}`)
+          : t("常规", "Regular")}</span>
+        <span>{policy.lead} · {policy.solver === "builtin" ? t("内置算法", "Built-in")
+          : policy.solver === "cpp" ? "C++" : "Python"}</span>
+      </div>}
+      {!active && conflictingModels && <VButton variant="ghost" onPress={() => setDraft(undefined)}>
+        {t("清除本次模型覆盖", "Clear model overrides")}
+      </VButton>}
+      {!active && <VButton variant="secondary" onPress={() => send("start_dataset")} isDisabled={!canStart || !!datasetBlock}
+        disabledReason={datasetBlock}>
         {t("运行题集实验", "Run dataset experiment")}
       </VButton>}
       {projects && <VButton variant="ghost" className={styles.new} onPress={projects}>{t("＋ 添加比赛", "+ Add competition")}</VButton>}

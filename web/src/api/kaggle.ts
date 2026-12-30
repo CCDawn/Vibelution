@@ -214,6 +214,10 @@ export type SantaResearch = {
   elapsedSeconds?: number;
   importedReference?: boolean;
   publicSteps?: number | null;
+  blindRows?: number;
+  formalBest?: number | null;
+  nextDatasetPolicy?: { lead: string; solver: "cpp" | "python" | "builtin"; blindRows: number } | null;
+  datasetPolicyInvalid?: boolean;
   proxyHistory?: Array<{ name: string; steps: number; improved: number; worse: number }>;
   phase: string;
   round: number;

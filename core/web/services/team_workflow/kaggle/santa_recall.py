@@ -14,7 +14,7 @@ from core.research.kaggle import (
 )
 from core.research.kaggle.channels import digest
 
-from . import santa_data, santa_lab
+from . import santa_data, santa_lab, santa_resume
 
 
 def _file(path, limit):
@@ -265,6 +265,19 @@ def recall(run, puzzles, initial, baseline):
             measured = santa.evaluate(puzzles, merged).score
             if measured < best:
                 initial, best, source = merged, measured, run_id
+    # The memory window bounds prompt cost, never the lifetime of a better result.
+    if getattr(getattr(run, "view", None), "source", None) == "dataset":
+        run.check()
+        saved = santa_resume.best(run.home, run.record, digest(puzzles), below=best)
+        if saved:
+            score, path, checksum = saved
+            candidate = _file(path, 64 << 20).read_bytes()
+            if digest(candidate) != checksum:
+                raise ValueError("历史最佳文件已改变")
+            initial = santa.merge(puzzles, [initial, candidate])
+            if santa.evaluate(puzzles, initial).score > score:
+                raise ValueError("历史最佳复算不一致")
+            source = path.parent.name
     if lessons is not None:
         run.record["priorLessons"] = novelty.lessons(lessons)
     run.record.update(recall=_window(run, rows), resumedFrom=source)

@@ -335,3 +335,87 @@ def test_scope_claim_exactly_once_with_admitted_owner_and_pinned_bindings(
     assert len(dispatched) == (0 if mutate else 1)
     if mutate:
         assert api.get(url, params=scope).json()["reason"] == "worker_validation_failed"
+
+
+def test_operator_only_policy_and_missing_worker_identity(project, monkeypatch):
+    api, url, scope, body = project
+    assert api.post(url, json={**body, "policyDigest": "a" * 64}).status_code == 422
+    runs = []
+    monkeypatch.setattr(santa_research, "_schedule", runs.append)
+    assert api.post(url, json=body).status_code == 200
+    run = runs[0]
+    run.record["startTicks"] = None
+    run.save()
+    monkeypatch.setattr(santa_research, "_identity", lambda pid: None)
+    state = api.get(url, params=scope).json()
+    assert state["status"] == "failed" and state["reason"] == "worker_interrupted"
+    assert len(runs) == 1
+
+
+def test_default_policy_display_and_pinned_admission(project, monkeypatch):
+    from types import SimpleNamespace
+
+    from core.infrastructure.canonical_json import sha256_hex
+    from core.web.services.team_workflow.kaggle import santa_data
+
+    api, url, scope, body = project
+    context = {}
+    original = santa_research._location
+
+    def location(sel):
+        home, campaign = original(sel)
+        context.update(
+            home=home,
+            operator=santa_research.require_server_operator(),
+            campaign=campaign,
+        )
+        return home, campaign
+
+    monkeypatch.setattr(santa_research, "_location", location)
+    api.get(url, params=scope)
+    home = context["home"]
+    home.mkdir(exist_ok=True)
+    ds = SimpleNamespace(archiveSha256="c" * 64)
+    monkeypatch.setattr(santa_research, "_dataset", lambda *args: ds)
+    selector = santa_data.Scope(**scope, campaignId=url.split("/")[-2])
+    monkeypatch.setattr(
+        santa_research, "require_server_operator", lambda: context["operator"]
+    )
+    monkeypatch.setattr(
+        santa_research, "_location", lambda scope: (home, context["campaign"])
+    )
+    settings = {
+        **santa_research._policy_identity(selector, context["campaign"], ds),
+        "model": "gpt-6.3-astra",
+        "effort": "xhigh",
+        "goalBelow": 1,
+        "brief": "default",
+    }
+    path = home / "director.json"
+    study_store.write(path, settings)
+    path.chmod(0o600)
+    saved = path.read_bytes()
+    assert api.get(url, params=scope).json()["nextDatasetPolicy"]["solver"] == "builtin"
+    other = {**settings, "brief": "isolated"}
+    pin = sha256_hex(other)
+    pinned = home / f"director-{pin}.json"
+    study_store.write(pinned, other)
+    pinned.chmod(0o600)
+    runs = []
+    monkeypatch.setattr(santa_research, "_schedule", runs.append)
+    monkeypatch.setattr(
+        santa_native,
+        "bindings",
+        lambda *args, **kw: {
+            role: {"modelId": "test"} for role in santa_research.native_run.ROLES
+        },
+    )
+    santa_research.command(
+        selector, "start_dataset", body["snapshotId"], None, policy_digest=pin
+    )
+    assert runs[0].record["director"]["brief"] == "isolated"
+    study_store.write(pinned, settings)
+    monkeypatch.setattr(santa_research.campaigns, "_event", lambda *args, **kw: None)
+    runs[0].drive()
+    assert runs[0].view.status == "failed" and not runs[0].record["calls"]
+    assert path.read_bytes() == saved

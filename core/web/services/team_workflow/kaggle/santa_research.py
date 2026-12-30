@@ -61,6 +61,12 @@ class Comparison(BaseModel):
     worse: int = Field(ge=0, le=1000)
 
 
+class DatasetPolicy(BaseModel):
+    lead: str
+    solver: Literal["cpp", "python", "builtin"]
+    blindRows: int = 0
+
+
 class Status(BaseModel):
     status: Literal["idle", "running", "stopping", "completed", "stopped", "failed"] = (
         "idle"
@@ -72,6 +78,10 @@ class Status(BaseModel):
     elapsedSeconds: int = 0
     importedReference: bool = False
     publicSteps: int | None = None
+    blindRows: int = 0
+    formalBest: int | None = None
+    nextDatasetPolicy: DatasetPolicy | None = None
+    datasetPolicyInvalid: bool = False
     phase: str = "preparing"
     round: int = 0
     roundLimit: int = 3
@@ -109,7 +119,7 @@ def _identity(pid):
         return None
 
 
-def _current(home, scope):
+def _current(home, scope, campaign=None):
     path = home / "current.json"
     santa_data._unlinked(path)
     if not path.exists():
@@ -121,8 +131,29 @@ def _current(home, scope):
     ):
         raise PermissionError("command_forbidden")
     view = Status.model_validate(record["view"])
+    view.formalBest = None
+    blind = (record.get("director") or {}).get("blind")
+    view.blindRows = len(blind["ids"]) if blind else 0
+    if (
+        campaign
+        and view.source == "dataset"
+        and campaign.snapshotId == record["snapshotId"]
+    ):
+        from . import santa_resume
+
+        key = record.get("artifacts", {}).get("puzzles.csv")
+        if key and record["evaluator"] == santa.EVALUATOR:
+            try:
+                saved = santa_resume.best(home, record, key)
+                if saved:
+                    view.formalBest = saved[0]
+            except OSError:
+                pass  # Optional history must not block stop controls.
     if view.status in _ACTIVE:
-        if _identity(record["pid"]) != record["startTicks"]:
+        if (
+            not record.get("startTicks")
+            or _identity(record["pid"]) != record["startTicks"]
+        ):
             view.status = "failed"
             view.reason = "worker_interrupted"
         elif (home / view.runId / "stop").exists():
@@ -132,7 +163,35 @@ def _current(home, scope):
 
 def status(scope):
     home, campaign = _location(scope)
-    view = _current(home, scope)
+    view = _current(home, scope, campaign)
+    # The last worker may have used a one-off policy. Show the actual next default.
+    view.nextDatasetPolicy = None
+    view.datasetPolicyInvalid = False
+    if (home / "director.json").exists():
+        from . import santa_director
+
+        try:
+            ds = _dataset(scope, campaign)
+            policy = santa_director.policy(home, _policy_identity(scope, campaign, ds))
+            if policy:
+                view.nextDatasetPolicy = DatasetPolicy(
+                    lead=santa_director.label(policy),
+                    solver="cpp"
+                    if policy.get("cpp")
+                    else "python"
+                    if policy.get("authoring")
+                    else "builtin",
+                    blindRows=len(santa_director.blind_ids(policy)),
+                )
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            campaigns.CampaignConflict,
+            PermissionError,
+        ):
+            view.datasetPolicyInvalid = True
     # Display only. The worker independently validates its input CSV.
     view.proxyHistory = []
     path = home / "proxy-comparison.json"
@@ -163,6 +222,15 @@ def status(scope):
         # The optional offline comparison must never disable run controls.
         pass
     return view
+
+
+def _policy_identity(scope, view, ds):
+    return {
+        "scope": scope.model_dump(),
+        "owner": require_server_operator().operator_id,
+        "snapshotId": view.snapshotId,
+        "sourceId": ds.archiveSha256,
+    }
 
 
 def _dataset(scope, view):
@@ -300,9 +368,9 @@ class Run:
             if self.view.source == "dataset":
                 from . import santa_director
 
-                if santa_director.policy(self.home, self.record) != self.record.get(
-                    "director"
-                ):
+                if santa_director.policy(
+                    self.home, self.record, self.record.get("policyDigest")
+                ) != self.record.get("director"):
                     raise ValueError("研究负责人配置已改变")
             execute(self, *self._inputs())
             self.check()
@@ -346,7 +414,12 @@ def _schedule(run):
     ).start()
 
 
-def command(scope, action, snapshot_id, run_id, *, role_models=None):
+def command(
+    scope, action, snapshot_id, run_id, *, role_models=None, policy_digest=None
+):
+    # Local admission only. The web request schema accepts no policy path or digest.
+    if policy_digest is not None and action != "start_dataset":
+        raise campaigns.CampaignConflict("单批策略仅用于正式题集")
     home, _ = _location(scope)
     home.mkdir(mode=0o700, exist_ok=True)
     with (
@@ -374,13 +447,7 @@ def command(scope, action, snapshot_id, run_id, *, role_models=None):
 
             try:
                 director = santa_director.policy(
-                    home,
-                    {
-                        "scope": scope.model_dump(),
-                        "owner": require_server_operator().operator_id,
-                        "snapshotId": view.snapshotId,
-                        "sourceId": ds.archiveSha256,
-                    },
+                    home, _policy_identity(scope, view, ds), policy_digest
                 )
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 raise campaigns.CampaignConflict(
@@ -404,6 +471,10 @@ def command(scope, action, snapshot_id, run_id, *, role_models=None):
         run = Run(home, scope, view.snapshotId, ds, bindings)
         if director:
             run.record["director"] = director
+            if policy_digest:
+                run.record["policyDigest"] = policy_digest
+            if director.get("blind"):
+                run.view.blindRows = len(director["blind"]["ids"])
             if scouting:
                 run.view.agents = [a for a in run.view.agents if a.role in bindings]
             for agent in run.view.agents:

@@ -103,7 +103,10 @@ export function useSantaResults(state: SantaResearch | undefined, t: Text) {
   }));
   const points = rows.map(r => ({ label: r.name, short: r.short, values: [r.best, (base ?? r.best) - r.best] }));
   if (!historical && base != null) points.unshift({ label: t("对照", "Control"), short: t("对照", "Ref"), values: [base, 0] });
+  const blind = state?.source === "dataset" && !!state.blindRows;
   const source = historical ? t("独立实验 · 同一套合成题", "Independent · Same synthetic puzzles")
+    : blind ? t(`盲测仅优化 ${num(state.blindRows)} 题，整套题复算。结果不计入正式最佳，未提交。`,
+        `Blind test on ${num(state.blindRows)} puzzles, scored on the full set. Excluded from the regular best. No submission.`)
     : state?.source === "dataset" && state.publicSteps != null
       ? t(`公开解 ${num(state.publicSteps)} 步 · 本批从核验后的逐题最优解起算，未提交。`,
         `Public solution ${num(state.publicSteps)} steps · Batch starts from verified per-puzzle bests. No submission.`)
@@ -114,11 +117,13 @@ export function useSantaResults(state: SantaResearch | undefined, t: Text) {
     metrics: [t("总步数", "Steps"), t("节省步数", "Saved")], points, source,
     empty: t("等待第一份复算结果", "Waiting for a verified result"),
     summary: [
-      { label: historical ? t("历史最佳 · 步", "Previous best") : t("本批最佳 · 步", "Batch best"), value: num(best),
+      { label: historical ? t("历史最佳 · 步", "Previous best") : blind ? t("盲测最佳 · 步", "Blind test best") : t("本批最佳 · 步", "Batch best"), value: num(best),
         gain: base && saved && saved > 0 ? "↓ " + (100 * saved / base).toFixed(2) + "%" : undefined },
       { label: historical ? t("初始步数", "Initial") : state?.importedReference ? t("历史合成对照", "Prior synthetic run") : t("基线", "Baseline"), value: num(base) },
       { label: t("累计节省", "Total saved"), value: num(saved), highlight: true },
-      { label: historical ? t("改善题数", "Improved") : t("上轮改善", "Last improved"),
+      state?.source === "dataset" && state.formalBest != null
+        ? { label: t("正式最佳 · 步", "Regular best"), value: num(state.formalBest) }
+        : { label: historical ? t("改善题数", "Improved") : t("上轮改善", "Last improved"),
         value: num(historical ? rows.find(r => r.best === best)?.improved : rows.at(-1)?.improved) },
     ],
     footer: state?.runId && history.length ? <VButton variant="ghost" icon={<ArrowRightLeft size={14}/>} onPress={() => pick(historical ? undefined : state.runId!)}>

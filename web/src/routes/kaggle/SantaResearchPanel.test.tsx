@@ -200,6 +200,16 @@ describe("Santa I5 team experiment", () => {
     await advance(15100);
     expect(host.textContent).not.toContain("查看历史对照");
     expect(host.textContent).toContain("公开解 35,600 步");
+    research = { ...research, blindRows: 13, formalBest: 35590,
+      nextDatasetPolicy: { lead: "Astra · xhigh", solver: "builtin", blindRows: 0 } };
+    await advance(15100);
+    expect(host.textContent).toContain("盲测最佳");
+    expect(host.textContent).toContain("正式最佳");
+    expect(host.textContent).toContain("下次题集实验");
+    expect(host.textContent).toContain("Astra · xhigh · 内置算法");
+    expect(host.textContent).toContain("35,590");
+    expect(host.textContent).toContain("盲测仅优化 13 题");
+    expect(host.textContent).not.toContain("差距（最佳");
     expect(host.textContent).not.toContain("41,000");
     expect(posts()).toEqual([]);
   });

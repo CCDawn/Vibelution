@@ -293,3 +293,25 @@ def test_extended_code_budget_still_kills_expired_child(monkeypatch):
         director._call([], "test", {}, lambda: False, timeout=600)
     child.communicate.assert_called_once_with(b"test", timeout=0.5)
     assert killed == [54]
+
+
+def test_run_policy_is_local_and_never_changes_default(tmp_path):
+    from core.infrastructure.canonical_json import sha256_hex
+
+    meta, default = registered(tmp_path)
+    path = tmp_path / "director.json"
+    study_store.write(path, default)
+    path.chmod(0o600)
+    saved = path.read_bytes()
+    policy = {**default, "brief": "one batch"}
+    pin = sha256_hex(policy)
+    target = tmp_path / f"director-{pin}.json"
+    study_store.write(target, policy)
+    target.chmod(0o600)
+    assert director.policy(tmp_path, meta, pin)["brief"] == "one batch"
+    assert director.policy(tmp_path, meta)["brief"] == default["brief"]
+    study_store.write(target, default)
+    for key in (pin, "a" * 64, "../director", ""):
+        with pytest.raises(ValueError):
+            director.policy(tmp_path, meta, key)
+    assert path.read_bytes() == saved

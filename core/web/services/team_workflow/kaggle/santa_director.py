@@ -52,11 +52,17 @@ def _peer(data):
     )
 
 
-def policy(home, identity):
+def policy(home, identity, pinned=None):
     """No executable, model, effort or extra arguments are accepted from the API."""
-    path = home / "director.json"
+    if pinned is not None and (
+        not isinstance(pinned, str) or not re.fullmatch("[a-f0-9]{64}", pinned)
+    ):
+        raise ValueError("无效的单批策略摘要")
+    path = home / (f"director-{pinned}.json" if pinned else "director.json")
     santa_data._unlinked(path)
     if not path.exists():
+        if pinned:
+            raise ValueError("单批策略不存在")
         return None
     info = path.stat()
     if (
@@ -67,6 +73,8 @@ def policy(home, identity):
     ):
         raise ValueError("科研负责人配置权限无效")
     data = study_store.read(path)
+    if pinned and sha256_hex(data) != pinned:
+        raise ValueError("单批策略已改变")
     keys = {"scope", "snapshotId", "owner", "sourceId"}
     if (
         not isinstance(data, dict)
