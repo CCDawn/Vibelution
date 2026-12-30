@@ -69,7 +69,12 @@ def test_real_sample_debug_ties_and_single_target_savings(tmp_path, monkeypatch)
     puzzles, base = synthetic()
     cells = santa_cpp.programs(base)
     cells[1] = '[["+",0,1,2],["*",0,1,3],["+",0,1,2]]'
+    cells[2] = cells[1]
     base = santa_cpp.csv_bytes(cells)
+    cells[2] = '[["+",0,1,2],["*",0,1,3]]'
+    peer = santa_cpp.csv_bytes(cells)
+    sha = santa_cpp.digest(peer)
+    (tmp_path / f"public-{sha}.csv").write_bytes(peer)
     view = santa_research.Status(source="dataset", roundLimit=2)
     view.agents = [x for x in view.agents if x.role != "reviewer"]
     settings = {
@@ -81,6 +86,12 @@ def test_real_sample_debug_ties_and_single_target_savings(tmp_path, monkeypatch)
         "authoring": True,
         "scouting": True,
         "cpp": True,
+        "peer": {
+            "dataset": "sample/example/versions/1",
+            "sha256": sha,
+            "license": "Apache 2.0",
+        },
+        "focusRows": 32,
     }
     run = SimpleNamespace(
         home=tmp_path,
@@ -122,20 +133,29 @@ def test_real_sample_debug_ties_and_single_target_savings(tmp_path, monkeypatch)
             }
         elif ctx.get("nativeTask") == "code":
             assert ctx["examples"][0]["targets"] == [5, 6]
+            second = ctx["examples"][1]
+            assert (
+                len(second["base"]) == 3
+                and len(second["peer"]) == len(second["current"]) == 2
+            )
+            assert ctx["focusRows"] == 32
+            if view.round == 2:
+                assert set(second["ties"]) == {"A", "B"}
             if view.round == 1 and "debug" not in ctx:
                 code = "invalid C++"
             else:
                 if view.round == 1:
                     assert "编译" in ctx["debug"]["error"]
                 else:
-                    assert (
-                        ctx["priorSource"] and ctx["priorResults"]["A"]["ties"] == 999
-                    )
+                    assert ctx["priorSource"] and ctx["priorResults"]["A"]["ties"] == 31
                 code = """Program solve(const Puzzle& p){
+                    if(!p.pilot && p.cases!=32) abort();
                     if(p.base.size()==3) return Program(p.base.begin(),p.base.begin()+2);
                     if(!p.tie.empty()) return p.tie;
                     auto t=p.base; swap(t[0],t[1]);return t;
                 }"""
+            if view.round == 2:
+                code = "@@ 4:4\n                    if(!p.tie.empty()) return p.tie;"
             reply = {
                 "source": code,
                 "note": "删冗余",
@@ -181,3 +201,33 @@ def test_real_sample_debug_ties_and_single_target_savings(tmp_path, monkeypatch)
         santa.evaluate(puzzles, (run.folder / "tie-A-1.csv").read_bytes()).score == 2000
     )
     assert run.record["history"][0]["design"]["repairs"] == 1
+    assert view.baseline == 2001
+    assert run.record["history"][1]["design"]["incremental"]
+    for arm in "AB":
+        metrics = run.record["history"][1]["native"][arm]
+        assert metrics["receivedTies"] == 31 and metrics["searched"] == 32
+
+
+def test_revision_uses_immutable_coordinates():
+    base = "first\nsecond\nthird\n"
+    assert native.revision(base, "@@ 1:1\nx\ny\n@@ 3:3\nz") == "x\ny\nsecond\nz\n"
+    assert native.revision(base, "@@ 2:2\n") == "first\nthird\n"
+    for invalid in ("@@ 0:1", "@@ 2:3\na\n@@ 3:3\nb", "@@ 4:4", "@@ x"):
+        with pytest.raises(ValueError):
+            native.revision(base, invalid)
+
+
+def test_pinned_seed_and_rejected_digest(tmp_path):
+    from core.web.services.team_workflow.kaggle import santa_cpp_lab
+
+    data = b"Program solve(const Puzzle& p){return p.base;}"
+    sha = santa_cpp.digest(data)
+    path = tmp_path / f"native-{sha}.cpp"
+    path.write_bytes(data)
+    run = SimpleNamespace(
+        home=tmp_path, record={"history": [], "director": {"seedSha256": sha}}
+    )
+    assert santa_cpp_lab._parent(run) == data.decode()
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="摘要"):
+        santa_cpp_lab._parent(run)

@@ -131,7 +131,7 @@ _SCOUT = {
         "你是实验工程师。依据 direction 同时制定 A、B 两路参数，明确控制变量及可观察结果。"
         "只填 A、B、note，A 与 B 都是仅含 radices、order、reuse 的对象。"
         "radices 为 1 到 6 个不重复的 2 至 32 整数，order 为 asc 或 desc，reuse 为布尔值。"
-        "两路同题并行，arm 本身也可能是控制变量。"
+        "两路同题并行，保持其他条件相同，仅改变一个参数。若算法按 arm 区别机制，则参数完全相同。"
     ),
     "challenge": (
         "你是独立质疑者，检查与 priorMethods 的重复、可比性及失败条件。只填 challenge（A或B）、"
@@ -282,7 +282,7 @@ def prompt(role: str, context: dict) -> str:
                 "stop表示结束整批，仅在没有可测方向、达标、预算不足或安全异常时使用。"
             )
     if isinstance(profile, dict) and profile.get("cpp"):
-        instruction += "这是原生 C++ 全程序回放。A 只有起点及自身改进，B 可复用公开程序。分开归因，保留等长作后继，但只计严格缩短。有下一轮和可检验假设时继续优化。"
+        instruction += "这是原生 C++ 全程序回放。两路从同一已验证起点出发，核对实际搜索范围，区分公开改进和自研净省。分开归因，保留等长作后继，但只计严格缩短。有下一轮和可检验假设时继续优化。"
     elif isinstance(profile, dict) and profile.get("authoring"):
         instruction += (
             "本轮实验为负责人编写并自测的新算法。测试样例不是成绩。两路在相同的全部题上复算。"

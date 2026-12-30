@@ -51,7 +51,16 @@ def policy(home, identity):
     if (
         not isinstance(data, dict)
         or data.keys()
-        - {"netSearch", "authoring", "scouting", "variants", "cpp", "peer"}
+        - {
+            "netSearch",
+            "authoring",
+            "scouting",
+            "variants",
+            "cpp",
+            "peer",
+            "focusRows",
+            "seedSha256",
+        }
         != keys | {"model", "effort", "goalBelow", "brief"}
         or type(data.get("netSearch", False)) is not bool
         or type(data.get("authoring", False)) is not bool
@@ -63,6 +72,22 @@ def policy(home, identity):
         or type(data.get("cpp", False)) is not bool
         or (data.get("cpp") and (not data.get("scouting") or data.get("variants")))
         or ("peer" in data and not _peer(data))
+        or (
+            "focusRows" in data
+            and (
+                not data.get("cpp")
+                or type(data["focusRows"]) is not int
+                or not 1 <= data["focusRows"] <= 1000
+            )
+        )
+        or (
+            "seedSha256" in data
+            and (
+                not data.get("cpp")
+                or not isinstance(data["seedSha256"], str)
+                or not re.fullmatch("[0-9a-f]{64}", data["seedSha256"])
+            )
+        )
         or any(data[k] != identity[k] for k in keys)
         or not isinstance(data["model"], str)
         or not re.fullmatch(r"gpt-[0-9]+(?:\.[0-9]+)?-astra", data["model"])

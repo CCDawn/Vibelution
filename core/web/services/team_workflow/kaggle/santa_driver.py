@@ -494,7 +494,7 @@ def _evaluate(
     def measured(key):
         if cpp and key in reports:
             m = reports[key]
-            return f" · {'无外部候选' if key == 'A' else '允许公开对照'} · 自身起点减少 {m['saved']} 步 · 等长保留 {m['ties']} 题"
+            return f" · 搜索 {m['searched']} 题 · 净省 {m['saved']} 步 · 收到等长 {m['receivedTies']} 题 · 保留 {m['ties']} 题"
         if source is not None and key in reports:
             return santa_lab.summary(reports[key])
         row = stats.get("rebuild", {}).get(key)
@@ -527,9 +527,17 @@ def execute(run, puzzles, initial):
             bank, sort_keys=True, separators=(",", ":"), ensure_ascii=False
         ).encode()
         run.record["valueBank"] = digest(payload)
+    original = initial
     previous = santa_recall.recall(run, puzzles, initial, reference.score)
     if previous is not initial:
         initial = previous
+        reference = santa.evaluate(puzzles, initial)
+    run.record["artifacts"] = {}
+    cpp = bool((run.record.get("director") or {}).get("cpp"))
+    peer = santa_cpp_lab.load_peer(run, puzzles, _store) if cpp else None
+    if peer:
+        _store(run, "example-base.csv", original)
+        initial = santa.merge(puzzles, [initial, peer])
         reference = santa.evaluate(puzzles, initial)
     profile = santa_trials.profile(puzzles, reference)
     profile["source"] = view.source
@@ -543,7 +551,7 @@ def execute(run, puzzles, initial):
             )
     if (run.record.get("director") or {}).get("netSearch"):
         profile["repeatRows"] = len(santa_joint.repeats(puzzles, initial))
-    run.record.update(artifacts={}, profile=profile, timing=[])
+    run.record.update(profile=profile, timing=[])
     if bank:
         rows = bank["rows"]
         profile.update(
@@ -560,8 +568,6 @@ def execute(run, puzzles, initial):
     view.rows = reference.rows
     view.baseline = view.best = reference.score
     current = initial
-    cpp = bool((run.record.get("director") or {}).get("cpp"))
-    peer = santa_cpp_lab.load_peer(run, puzzles, _store) if cpp else None
     retired = set()
     memo = novelty.Evaluations()
     for n in range(1, view.roundLimit + 1):
@@ -616,11 +622,13 @@ def execute(run, puzzles, initial):
                 "previousDecision": view.rounds[-1].decision if view.rounds else "",
             }
             if cpp:
-                sample = run.folder / "best-0.csv"
-                data = santa_cpp_lab.cpp.dataset(puzzles, sample.read_bytes(), peer)
-                design, source = santa_cpp_lab.design(run, context, data, _ask, _store)
+                data = santa_cpp_lab.cpp.dataset(puzzles, original, peer)
+                design, source = santa_cpp_lab.design(
+                    run, context, data, current, _ask, _store
+                )
                 common["profile"].update(
                     cpp=True,
+                    focusRows=director.get("focusRows", view.rows),
                     peerSteps=run.record.get("peer", {}).get("steps"),
                     researchDesign={
                         k: v for k, v in design.items() if k not in ("sha256", "shape")
@@ -735,7 +743,7 @@ def execute(run, puzzles, initial):
             if cpp:
                 view.rounds[-1].plans.insert(
                     0,
-                    f"Astra C++20 · {design['mechanism']} · 真题 {design['sampleIds']} · 修复 {design['repairs']} 次 · 公开对照 {run.record.get('peer', {}).get('steps', '无')}",
+                    f"Astra C++20 · {design['mechanism']} · 真题 {design['sampleIds']} · 修复 {design['repairs']} 次 · {'增量修改' if design['incremental'] else '完整编写'} · 公开对照 {run.record.get('peer', {}).get('steps', '无')}",
                 )
             elif authoring:
                 view.rounds[-1].plans.insert(

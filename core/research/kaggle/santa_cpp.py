@@ -17,7 +17,7 @@ using ll = long long;
 struct Op { char op; int a,b,d; };
 using Program=vector<Op>;
 struct Puzzle {
-    int id; ll limit;
+    int id, cases; ll limit;
     vector<ll> start, targets;
     Program base, peer, tie;
     char arm; vector<int> radices; bool reuse, desc, pilot;
@@ -32,6 +32,7 @@ int main(){
     auto program=[](Program& v){int n;cin>>n;v.resize(n);for(auto &x:v)cin>>x.op>>x.a>>x.b>>x.d;};
     cin>>count>>p.arm>>p.reuse>>p.desc>>p.pilot;
     read(p.radices);
+    p.cases=count;
     while(count--){
         cin>>p.id>>p.limit;
         read(p.start);read(p.targets);program(p.base);program(p.peer);program(p.tie);
@@ -158,6 +159,8 @@ def evaluate(binary, rows, arm, plan, stopped, *, pilot=False):
         best,
         neutral,
         {
+            "searched": len(rows),
+            "receivedTies": sum(t != "[]" for _, _, _, t in rows.values()),
             "saved": saved,
             "ties": tied,
             "longer": worse,

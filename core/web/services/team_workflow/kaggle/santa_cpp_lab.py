@@ -12,7 +12,7 @@ from core.research.kaggle.channels import digest
 from . import santa_recall
 
 PLAN = """你主导 Santa 2026 科研。根据真实统计、旧实验和剩余成本自主调研，提出英文公开检索词 query（2至7个纯英文单词，空格分隔，不含数字、账号、题目或私有信息），
-从 cases 里选两个不同题号 sample 和 contrast 深入检查。note 用中文简述要验证的机制。检索只用公开技术术语。"""
+从 cases 中选不同的 sample 和 contrast。优先选择未读过且已知改进的两例。曾经无结果的检索词换方向，结合实际算法需求选题。note 用中文简述要验证的机制。检索只用公开技术术语。"""
 CODE = (
     """你是算法作者。阅读选中的真实题、已有完整程序和调研证据，分析具体瓶颈，自主编写 C++20 求解器。
 给出 source，包含完整 Program solve(const Puzzle& p) 定义，可有辅助函数。平台已提供下列声明及 main。禁止自行读写文件、联网、提交、stdout和硬编码特定题。可以用标准库。不要重写声明。
@@ -20,8 +20,9 @@ CODE = (
     + cpp.HEADER
     + """
 Op 是 (运算符,左寄存器,右寄存器,写入寄存器)。48 个寄存器从0编号，初始按 start 顺序写入。+ - * / 为正整数运算，除尽，结果不能超过 limit。乘法用 __int128。各 targets 在任意时刻出现过即可，不必最终保留。返回完整指令序列，返回空表示保留 base。
-A 只拿原起点及自身改进。B 可选更短的公开 peer 作为搜索起点，应先保住已有改进，再争取自主净省。两臂同时对千题全量执行，pilot=true 时仅做小规模真题冒烟。无单题限时，每臂总限180秒、单核、512MiB，按难度灵活分配，保留安全余量。等长可保留给下轮 tie，也可在程序内部临时变长、重排或重建。无共享限制。
-priorSource 若有为上轮完整程序，结合 priorResults 有效部分继续改进或转向。debug 是上一版程序及隔离诊断，据此修正。优先做简洁、可复算的创新，尽量控制在100行以内。source 以外均为单行中文短字段，basis 填真实来源编号，adaptation 说明采纳或拒绝理由。mechanism 是名称，note 解释真题发现和算法，method、engineer 分别指导 DS 设置 A/B 的 radices（1至6个2到32互异整数）、reuse、desc（order 为 asc/desc），说明实际用途，falsifier 是推翻条件。"""
+examples 里 base 是早期程序，peer 是公开对照，current 是实际计分起点。对照两份指令，说明具体删改和能否推广，禁止把公开收益当作自研。p.base 已为本轮当前最佳，A/B 共享相同起点和公开对照。p.cases 是进程实际题数，p.pilot 指小样本编译预检。每路正式总限180秒、单核、512MiB，预检30秒，按实际题数分配并留余量。无共享要求。若 p.tie 非空要尝试利用前轮的等长程序。允许内部暂时变长。找不到更短解时主动返回合法且结构不同的等长方案供下一轮接力，不要只换寄存器编号。不得硬编码题目。
+若有 priorSource，它是带行号的已验源码正文。可优先增量修改，source 以 @@ 起行:终行 独占第一行，随后写替换用的 C++ 原文，不带行号。可按旧行号递增放多个块，区间含两端，空块表示删除。也可直接给完整函数和辅助函数。修复时以同一 priorSource 为准，debug 中有失败回复与错误。若继承代码中写死1000题，请依据 p.cases 修改。priorResults 是实测。A/B 只改变一个因素。
+source 以外均为单行中文短字段，basis 填真实来源编号，adaptation 说明采纳或拒绝理由。mechanism 是名称，note 解释真题发现和算法，method、engineer 分别指导 DS 设置 A/B 的 radices（1至6个2到32互异整数）、reuse、desc（order 为 asc/desc），说明实际用途，falsifier 是推翻条件。"""
 )
 
 
@@ -92,27 +93,30 @@ def load_peer(run, puzzles, store):
     return data
 
 
-def _survey(run, context, rows, ask, store):
+def _survey(run, context, rows, ask, store, current, ties):
+    previous = run.record["history"]
+    used = {i for h in previous for i in h["design"]["sampleIds"]}
     cases = {}
     for i, (p, base, peer, _) in rows.items():
         n = len(json.loads(base))
         cases[str(i)] = [n, len(p.targets), len(p.starting), len(json.loads(peer)) or n]
     ordered = sorted(cases, key=lambda k: cases[k][0], reverse=True)
-    keys = (
-        [k for k in ordered if cases[k][3] < cases[k][0]][:18]
-        + ordered[:8]
-        + ordered[::100]
-    )
+    changed = [k for k in ordered if cases[k][3] < cases[k][0]]
+    changed.sort(key=lambda k: (int(k) in used, cases[k][3] - cases[k][0]))
+    keys = changed[:18] + ordered[:8] + ordered[::100]
     survey = {
         "nativeTask": "survey",
         "cases": {k: cases[k] for k in keys},
         "columns": "旧程序长度、目标数、初值数、公开参考长度",
+        "previousSamples": sorted(used),
+        "previousSearches": [x["topic"] for x in run.record.get("reviews", [])],
+        "focusRows": run.record["director"].get("focusRows", len(rows)),
         "prior": context["prior"],
         "previousDecision": context["previousDecision"],
         "profile": context["profile"],
     }
     plan = ask(run, {"lead": survey})["lead"]
-    topic = plan["query"].strip()
+    topic = " ".join(plan["query"].replace("-", " ").split())
     if not re.fullmatch(r"[A-Za-z]{1,24}(?: [A-Za-z]{1,24}){1,6}", topic):
         raise ValueError("检索词只能包含公开英文术语")
     evidence = scout.collect(topic, check=run.check)
@@ -156,7 +160,9 @@ def _survey(run, context, rows, ask, store):
     run.record.setdefault("reviews", []).append(review)
     samples = []
     for key in dict.fromkeys([plan["sample"], plan["contrast"]]):
-        p, cell, _, _ = rows[int(key)]
+        idx = int(key)
+        p, cell, peer, _ = rows[idx]
+        incumbent = json.loads(current[idx])
         samples.append(
             {
                 "id": key,
@@ -164,6 +170,14 @@ def _survey(run, context, rows, ask, store):
                 "targets": sorted(p.targets),
                 "limit": p.limit,
                 "base": json.loads(cell),
+                "peer": json.loads(peer),
+                "current": incumbent,
+                "ties": {
+                    k: json.loads(t[idx])
+                    for k, t in ties.items()
+                    if len(json.loads(t[idx])) == len(incumbent)
+                    and json.loads(t[idx]) != incumbent
+                },
             }
         )
     return {
@@ -173,22 +187,56 @@ def _survey(run, context, rows, ask, store):
         "unavailable": evidence["unavailable"],
         "analysis": summary,
         "examples": samples,
+        "focusRows": survey["focusRows"],
         "previousDecision": context["previousDecision"],
         "prior": context["prior"],
     }
 
 
-def design(run, context, rows, ask, store):
-    data = _survey(run, context, rows, ask, store)
-    if run.record["history"]:
-        last = run.record["history"][-1]
-        data.update(
-            priorResults=last.get("native", {}),
-            priorSource=(
-                run.folder / f"algorithm-{last['design']['call']}.txt"
-            ).read_text(),
+def _parent(run):
+    history = run.record["history"]
+    if history:
+        design = history[-1]["design"]
+        path = run.folder / f"algorithm-{design['call']}.txt"
+        data = santa_recall._file(path, 128 << 10).read_bytes()
+        if digest(data) != design["sha256"]:
+            raise ValueError("上轮程序摘要不一致")
+        return data.decode().removeprefix(cpp.HEADER).removesuffix("\n" + cpp.DRIVER)
+    sha = run.record["director"].get("seedSha256")
+    if not sha:
+        return ""
+    path = run.home / f"native-{sha}.cpp"
+    data = santa_recall._file(path, 128 << 10).read_bytes()
+    if digest(data) != sha:
+        raise ValueError("初始程序摘要不一致")
+    return data.decode()
+
+
+def _ties(run):
+    result = {}
+    for arm in "AB":
+        name = f"tie-{arm}-{run.view.round - 1}.csv"
+        sha = run.record["artifacts"].get(name)
+        if sha:
+            data = santa_recall._file(run.folder / name, 64 << 20).read_bytes()
+            if digest(data) != sha:
+                raise ValueError("等长程序摘要不一致")
+            result[arm] = cpp.programs(data)
+    return result
+
+
+def design(run, context, rows, current, ask, store):
+    cells = cpp.programs(current)
+    ties = _ties(run)
+    data = _survey(run, context, rows, ask, store, cells, ties)
+    parent = _parent(run)
+    if parent:
+        data["priorSource"] = "\n".join(
+            f"{i}: {s}" for i, s in enumerate(parent.splitlines(), 1)
         )
-    sample = {int(x["id"]): rows[int(x["id"])] for x in data["examples"]}
+    if run.record["history"]:
+        data["priorResults"] = run.record["history"][-1]["native"]
+    sample = {int(x["id"]): x for x in data["examples"]}
     builds = run.record.setdefault("builds", [])
     for attempt in range(3):
         run.check()
@@ -196,11 +244,20 @@ def design(run, context, rows, ask, store):
             break
         answer = ask(run, {"lead": data})["lead"]
         call = run.view.calls
-        code = cpp.HEADER + answer["source"] + "\n" + cpp.DRIVER
+        try:
+            body = native.revision(parent, answer["source"])
+        except ValueError as error:
+            builds.append({"call": call, "round": run.view.round, "error": str(error)})
+            data["debug"] = {"source": answer["source"], "error": str(error)}
+            run.save()
+            continue
+        code = cpp.HEADER + body + "\n" + cpp.DRIVER
         record = {
             "call": call,
             "round": run.view.round,
             "sha256": digest(code.encode()),
+            "parent": digest(parent.encode()) if parent else None,
+            "incremental": answer["source"].startswith("@@ "),
         }
         builds.append(record)
         store(run, f"algorithm-{call}.txt", code.encode())
@@ -208,8 +265,13 @@ def design(run, context, rows, ask, store):
             binary, record["compiler"] = native.compile_cpp(code, run.stopped)
             for arm in "AB":
                 pilot = {
-                    i: (p, b, peer if arm == "B" else "[]", t)
-                    for i, (p, b, peer, t) in sample.items()
+                    i: (
+                        rows[i][0],
+                        cells[i],
+                        rows[i][2],
+                        json.dumps(x["ties"].get(arm, [])),
+                    )
+                    for i, x in sample.items()
                 }
                 _, _, result, receipt, _ = cpp.evaluate(
                     binary,
@@ -231,6 +293,7 @@ def design(run, context, rows, ask, store):
             family="authored",
             language="cpp20",
             sha256=record["sha256"],
+            incremental=record["incremental"],
             shape=record["sha256"],
             repairs=attempt,
             sampleIds=list(sample),
@@ -245,19 +308,28 @@ def evaluate(run, puzzles, current, binary, peer, plans, verdict, store):
     n = run.view.round
     candidates, clocks, reports = {}, {}, {}
 
+    rows = cpp.dataset(puzzles, current, peer)
+    focus = run.record["director"].get("focusRows", len(rows))
+    selected = sorted(rows, key=lambda i: -len(json.loads(rows[i][1])))[:focus]
+    ties = _ties(run)
+
     def trial(k):
-        base = current
-        if k == "A":
-            base = (run.folder / "best-0.csv").read_bytes()
-            for j in reversed(range(1, n)):
-                if "A" in run.record["history"][j - 1]["unique"]:
-                    base = (run.folder / f"A-{j}.csv").read_bytes()
-                    break
-        tie = None
-        if n > 1 and f"tie-{k}-{n - 1}.csv" in run.record["artifacts"]:
-            tie = (run.folder / f"tie-{k}-{n - 1}.csv").read_bytes()
-        rows = cpp.dataset(puzzles, base, peer if k == "B" else None, tie)
-        return cpp.evaluate(binary, rows, k, plans[k], run.stopped)
+        active = {}
+        for i in selected:
+            p, b, q, _ = rows[i]
+            t = ties.get(k, {}).get(i, "[]")
+            if t != "[]":
+                prior, start = json.loads(t), json.loads(b)
+                if prior == start or len(prior) != len(start):
+                    t = "[]"
+            active[i] = p, b, q, t
+        best, neutral, report, receipt, clock = cpp.evaluate(
+            binary, active, k, plans[k], run.stopped
+        )
+        untouched = {i: row[1] for i, row in rows.items() if i not in active}
+        best.update(untouched)
+        neutral.update(untouched)
+        return best, neutral, report, receipt, clock
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = {k: pool.submit(trial, k) for k in plans if verdict in (k, "both")}
