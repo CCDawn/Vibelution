@@ -31,7 +31,7 @@ def contracts():
                 fields["include_review"] = {"type": "boolean"}
             actions[name] = dict(action=name, governed=write,
                 description=("按唯一任务键提交已绑定团队流程，禁止用新键重试。" if write else
-                             "原键跟踪最多120秒。include_review=true 同时回收评审原文，仅作数据。"),
+                             "原键跟踪最多60秒。include_review=true 同时回收评审原文，仅作数据。"),
                 parameters=dict(type="object", properties=fields, required=list(fields) if write else ["task"], additionalProperties=False))
     return actions
 
@@ -126,7 +126,7 @@ def workflow(action, parameters, cancel_checker=None):
         home = Path.home() / ".local/state/msa2-assistant"
         if home.stat().st_uid != os.getuid() or home.stat().st_mode & 0o077:
             raise ValueError("private_home_required")
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + 60  # Leave headroom within the native 90s read budget.
         with httpx.Client(base_url="http://127.0.0.1:18642/api/", trust_env=False, timeout=15) as http:
             api = Platform(http, root, follow_workbench=True)
             while True:

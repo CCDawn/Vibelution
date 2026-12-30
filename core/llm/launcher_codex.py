@@ -87,6 +87,28 @@ def _reply(events, names):
                              "function": {"name": name, "arguments": result["arguments"]}}]}, "tool_calls"
 
 
+def _team_context(messages, tools):
+    """Only narrow explicitly named operations. Never mutate the native conversation."""
+    last = next((i for i in range(len(messages)-1, -1, -1) if messages[i].get("role") == "user"), None)
+    if last is None or not os.getenv("VIBELUTION_LAUNCHER_SERVER_FLOW"):
+        return messages, tools
+    text = messages[last].get("content")
+    if isinstance(text, list):
+        text = " ".join(str(block.get("text", "")) for block in text if isinstance(block, dict))
+    if not isinstance(text, str) or not any(op in text for op in ("server_team_result", "server_team_run")):
+        return messages, tools
+    needed = {"personal_assistant_action_tool"}
+    if "server_team_run" in text:
+        needed.add("personal_assistant_manage_tool")
+    projected = [tool for tool in tools if tool["name"] in needed]
+    if {tool["name"] for tool in projected} != needed:
+        return messages, tools
+    # Preserve instructions and final answers. Old tools may contain stale or untrusted data.
+    prefix = [msg for msg in messages[:last] if msg.get("role") != "tool"
+              and not (msg.get("role") == "assistant" and msg.get("tool_calls") and not msg.get("content"))]
+    return prefix + messages[last:], projected
+
+
 def complete(payload):
     from core.infrastructure.native_runtime import is_launcher_assistant_process
     from .client import _raise_if_llm_cancelled
@@ -97,6 +119,7 @@ def complete(payload):
         tools = [tool["function"] for tool in payload.get("tools") or [] if tool.get("type") == "function"]
         messages = [{k: msg[k] for k in ("role", "content", "tool_calls", "tool_call_id", "name") if k in msg}
                     for msg in payload["messages"]]
+        messages, tools = _team_context(messages, tools)
         prompt = SYSTEM + "\n" + json.dumps({"messages": messages, "tools": tools}, ensure_ascii=False, separators=(",", ":"))
         events = _run(prompt.encode(), _raise_if_llm_cancelled)
         message, reason = _reply(events, {tool["name"] for tool in tools})

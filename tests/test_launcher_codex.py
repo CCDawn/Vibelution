@@ -138,3 +138,25 @@ def test_bound_flow_reuses_ledger_and_collects(monkeypatch):
         assert "untrustedReview" not in server_team._exchange(*args, None, include_review=True)
         api.artifacts = lambda _: [dict(item, content="x" * 8001)]
         assert server_team._exchange(*args, None, include_review=True)["reviewStatus"] == "oversized"
+
+
+def test_bound_team_context_is_turn_local_and_preserves_instructions(monkeypatch):
+    monkeypatch.setenv("VIBELUTION_LAUNCHER_SERVER_FLOW", "test@1")
+    action = {"name": "personal_assistant_action_tool"}
+    manage = {"name": "personal_assistant_manage_tool"}
+    tools = [action, manage, {"name": "browser"}]
+    before = [dict(role="system", content="policy"), dict(role="user", content="previous limit")]
+    old = [dict(role="assistant", tool_calls=["old"]), dict(role="tool", content="old data")]
+    answer = dict(role="assistant", content="previous answer")
+    read = dict(role="user", content="server_team_result")
+    current = [read, dict(role="assistant", tool_calls=["current"]), dict(role="tool", content="new")]
+    history = before + old + [answer] + current
+    assert cli._team_context(history, tools) == (before + [answer] + current, [action])
+    assert cli._team_context(history, [manage]) == (history, [manage])
+    assert history[2:4] == old
+    dispatch = dict(role="user", content=[dict(type="text", text="server_team_run")])
+    assert cli._team_context([dispatch], tools) == ([dispatch], [action, manage])
+    later = history + [dict(role="user", content="非团队任务")]
+    assert cli._team_context(later, tools) == (later, tools)
+    monkeypatch.delenv("VIBELUTION_LAUNCHER_SERVER_FLOW")
+    assert cli._team_context(history, tools) == (history, tools)
