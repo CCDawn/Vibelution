@@ -11,6 +11,7 @@ import { InitialMigrationResults } from "../src/assistant/initialMigrationResult
 import { createReminderTransportWarningGate, REMINDER_TRANSPORT_FAILURE_LIMIT, startAssistantReminderPump } from "../src/assistant/reminderPump.js";
 import { AssistantProjectLifecycleRequestStore } from "../src/assistant/projectLifecycleRequestStore.js";
 import { unwrapSource } from "../src/state/launcherStateStore.js";
+import { serverProjectView } from "../src/launch/launcherProjects.js";
 import { createSingleInstanceEnvelope, resolveSecondInstanceIntent, resolveSingleInstanceCliIntent, resolveSingleInstanceProvenance } from "../src/appLock.js";
 import { parseDesktopCliArgs } from "../src/cli/desktopCli.js";
 import { applyDesktopLaunchSettingsToEnvironment, resolveDesktopLaunchSettings } from "../src/launch/desktopLaunchSettings.js";
@@ -1549,7 +1550,7 @@ describe("native Launcher inventory wiring", () => {
       currentLauncherWindowTruth: () => ({ instances: [], workbench: null }),
       orchestrateLauncherApi: vi.fn(async () => state), scheduleRegistryReconciliation: vi.fn(),
       launcherAssistantProjects: { reconcile: vi.fn(async (_payload: unknown) => undefined) },
-      unwrapSource,
+      unwrapSource, serverProjectView,
       console: { warn: vi.fn() }, refresh: undefined as any,
     };
     runInNewContext(transpileModule(`globalThis.refresh = ${stateRefresh};`, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText, context);
