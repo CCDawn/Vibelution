@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="442" viewBox="0 0 620 442">
+<rect width="620" height="442" rx="18" fill="#131e3a"/>
+<path stroke="#6a819f" stroke-width="3" stroke-dasharray="6 7" d="M76 85V360"/>
+<g transform="translate(42 42) scale(4)">
+<path fill="#101933" d="M8 0h1v1h-1zM7 1h1v1h-1zM9 1h1v1h-1zM8 2h1v1h-1zM3 3h11v1h-11zM2 4h1v1h-1zM14 4h1v1h-1zM1 5h1v1h-1zM15 5h1v1h-1zM1 6h1v1h-1zM3 6h11v1h-11zM15 6h1v1h-1zM0 7h2v1h-2zM3 7h11v1h-11zM15 7h2v1h-2zM0 8h1v1h-1zM3 8h2v1h-2zM7 8h3v1h-3zM12 8h2v1h-2zM16 8h1v1h-1zM0 9h1v1h-1zM3 9h2v1h-2zM7 9h3v1h-3zM12 9h2v1h-2zM16 9h1v1h-1zM0 10h2v1h-2zM3 10h11v1h-11zM15 10h2v1h-2zM1 11h1v1h-1zM15 11h1v1h-1zM2 12h13v1h-13zM4 13h1v1h-1zM12 13h1v1h-1zM2 14h4v1h-4zM11 14h4v1h-4zM2 15h1v1h-1zM4 15h2v1h-2zM11 15h2v1h-2zM14 15h1v1h-1zM2 16h1v1h-1zM4 16h9v1h-9zM14 16h1v1h-1zM3 17h2v1h-2zM6 17h1v1h-1zM8 17h1v1h-1zM10 17h1v1h-1zM12 17h2v1h-2zM5 18h3v1h-3zM9 18h3v1h-3z"/>
+<path fill="#fff7df" d="M3 4h10v1h-10zM2 5h12v1h-12zM2 6h1v1h-1zM14 6h1v1h-1zM2 7h1v1h-1zM14 7h1v1h-1zM2 8h1v1h-1zM14 8h1v1h-1zM2 9h1v1h-1zM14 9h1v1h-1zM2 10h1v1h-1zM14 10h1v1h-1zM5 13h7v1h-7zM3 15h1v1h-1zM13 15h1v1h-1z"/>
+<path fill="#5fc8bc" d="M8 1h1v1h-1zM13 4h1v1h-1zM14 5h1v1h-1zM1 8h1v1h-1zM15 8h1v1h-1zM1 9h1v1h-1zM15 9h1v1h-1zM2 11h13v1h-13zM6 14h2v1h-2zM9 14h2v1h-2zM6 15h5v1h-5zM3 16h1v1h-1zM13 16h1v1h-1zM7 17h1v1h-1zM9 17h1v1h-1z"/>
+<path fill="#8dfdea" d="M5 8h2v1h-2zM10 8h2v1h-2zM5 9h2v1h-2zM10 9h2v1h-2zM8 14h1v1h-1z"/>
+</g>
+<g font-family="Arial,Microsoft YaHei,sans-serif">
+<text font-size="32" font-weight="700" x="146" y="74" fill="#80e5dd">Research canvas</text>
+<text x="146" y="120" font-size="26" fill="#eef1f5">Break a question into tasks.</text>
+</g>
+<g transform="translate(42 172) scale(4)">
+<path fill="#101933" d="M3 3h11v1h-11zM2 4h1v1h-1zM14 4h1v1h-1zM1 5h1v1h-1zM15 5h1v1h-1zM1 6h1v1h-1zM3 6h11v1h-11zM15 6h1v1h-1zM0 7h2v1h-2zM3 7h11v1h-11zM15 7h2v1h-2zM0 8h1v1h-1zM3 8h2v1h-2zM7 8h3v1h-3zM12 8h2v1h-2zM16 8h1v1h-1zM0 9h1v1h-1zM3 9h2v1h-2zM7 9h3v1h-3zM12 9h2v1h-2zM16 9h1v1h-1zM0 10h2v1h-2zM3 10h11v1h-11zM15 10h2v1h-2zM1 11h1v1h-1zM15 11h1v1h-1zM2 12h13v1h-13zM4 13h1v1h-1zM12 13h1v1h-1zM2 14h4v1h-4zM11 14h4v1h-4zM2 15h1v1h-1zM4 15h2v1h-2zM11 15h2v1h-2zM14 15h1v1h-1zM2 16h1v1h-1zM4 16h9v1h-9zM14 16h1v1h-1zM3 17h2v1h-2zM6 17h1v1h-1zM8 17h1v1h-1zM10 17h1v1h-1zM12 17h2v1h-2zM5 18h3v1h-3zM9 18h3v1h-3z"/>
+<path fill="#fff7df" d="M3 4h10v1h-10zM2 5h12v1h-12zM2 6h1v1h-1zM14 6h1v1h-1zM2 7h1v1h-1zM14 7h1v1h-1zM2 8h1v1h-1zM14 8h1v1h-1zM2 9h1v1h-1zM14 9h1v1h-1zM2 10h1v1h-1zM14 10h1v1h-1zM5 13h7v1h-7zM3 15h1v1h-1zM13 15h1v1h-1z"/>
+<path fill="#f3a85a" d="M13 4h1v1h-1zM14 5h1v1h-1zM1 8h1v1h-1zM15 8h1v1h-1zM1 9h1v1h-1zM15 9h1v1h-1zM2 11h13v1h-13zM6 14h2v1h-2zM9 14h2v1h-2zM6 15h5v1h-5zM3 16h1v1h-1zM13 16h1v1h-1zM7 17h1v1h-1zM9 17h1v1h-1z"/>
+<path fill="#ffe682" d="M5 8h2v1h-2zM10 8h2v1h-2zM5 9h2v1h-2zM10 9h2v1h-2zM8 14h1v1h-1z"/>
+<path fill="#101933" d="M1 1h3v4h-3z"/>
+<path fill="#101933" d="M13 1h3v4h-3z"/>
+<path fill="#f3a85a" d="M2 2h1v2h-1z"/>
+<path fill="#f3a85a" d="M14 2h1v2h-1z"/>
+</g>
+<g font-family="Arial,Microsoft YaHei,sans-serif">
+<text font-size="32" font-weight="700" x="146" y="204" fill="#ffd68f">Team discussion</text>
+<text x="146" y="250" font-size="26" fill="#eef1f5">Compare evidence and objections.</text>
+</g>
+<g transform="translate(42 302) scale(4)">
+<path fill="#101933" d="M8 0h1v1h-1zM7 1h1v1h-1zM9 1h1v1h-1zM8 2h1v1h-1zM3 3h11v1h-11zM2 4h1v1h-1zM14 4h1v1h-1zM1 5h1v1h-1zM15 5h1v1h-1zM1 6h1v1h-1zM3 6h11v1h-11zM15 6h1v1h-1zM0 7h2v1h-2zM3 7h11v1h-11zM15 7h2v1h-2zM0 8h1v1h-1zM3 8h2v1h-2zM7 8h3v1h-3zM12 8h2v1h-2zM16 8h1v1h-1zM0 9h1v1h-1zM3 9h2v1h-2zM7 9h3v1h-3zM12 9h2v1h-2zM16 9h1v1h-1zM0 10h2v1h-2zM3 10h11v1h-11zM15 10h2v1h-2zM1 11h1v1h-1zM15 11h1v1h-1zM2 12h13v1h-13zM4 13h1v1h-1zM12 13h1v1h-1zM2 14h4v1h-4zM11 14h4v1h-4zM2 15h1v1h-1zM4 15h2v1h-2zM11 15h2v1h-2zM14 15h1v1h-1zM2 16h1v1h-1zM4 16h9v1h-9zM14 16h1v1h-1zM3 17h2v1h-2zM6 17h1v1h-1zM8 17h1v1h-1zM10 17h1v1h-1zM12 17h2v1h-2zM5 18h3v1h-3zM9 18h3v1h-3z"/>
+<path fill="#fff7df" d="M3 4h10v1h-10zM2 5h12v1h-12zM2 6h1v1h-1zM14 6h1v1h-1zM2 7h1v1h-1zM14 7h1v1h-1zM2 8h1v1h-1zM14 8h1v1h-1zM2 9h1v1h-1zM14 9h1v1h-1zM2 10h1v1h-1zM14 10h1v1h-1zM5 13h7v1h-7zM3 15h1v1h-1zM13 15h1v1h-1z"/>
+<path fill="#b49bfc" d="M8 1h1v1h-1zM13 4h1v1h-1zM14 5h1v1h-1zM1 8h1v1h-1zM15 8h1v1h-1zM1 9h1v1h-1zM15 9h1v1h-1zM2 11h13v1h-13zM6 14h2v1h-2zM9 14h2v1h-2zM6 15h5v1h-5zM3 16h1v1h-1zM13 16h1v1h-1zM7 17h1v1h-1zM9 17h1v1h-1z"/>
+<path fill="#e9d5ff" d="M5 8h2v1h-2zM10 8h2v1h-2zM5 9h2v1h-2zM10 9h2v1h-2zM8 14h1v1h-1z"/>
+<path fill="#b49bfc" d="M4 3h10v2h-10z"/>
+<path fill="#b49bfc" d="M6 2h6v1h-6z"/>
+<path fill="#b49bfc" d="M6 5h11v1h-11z"/>
+</g>
+<g font-family="Arial,Microsoft YaHei,sans-serif">
+<text font-size="32" font-weight="700" x="146" y="334" fill="#d4c1ff">Knowledge graph</text>
+<text x="146" y="380" font-size="26" fill="#eef1f5">Trace a claim back to its sources.</text>
+</g>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="92" height="23" viewBox="0 0 92 23">
+<title>Node.js · 24.x</title>
+<clipPath id="r">
+<rect width="92" height="23" rx="5"/>
+</clipPath>
+<g clip-path="url(#r)">
+<path fill="#293548" d="M0 0h92v23H0z"/>
+<path fill="#795986" d="M55 0h37v23h-37z"/>
+</g>
+<g text-anchor="middle" font-family="Arial,sans-serif" fill="white" font-size="11.5">
+<text x="27.5" y="16">Node.js</text>
+<text x="73.5" y="16" font-weight="bold">24.x</text>
+</g>
+</svg>
