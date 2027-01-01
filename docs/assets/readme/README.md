@@ -2,6 +2,49 @@
 
 本目录服务仓库首页。素材日期与演示性质分别标注，不以截图代替功能验收。
 
+## 八个亮点的取景与数据
+
+2027-01-01 在 msa2 使用本地开发版取景。首页截图展示产品组件，部分能力可能领先于公开版本。中英文各有独立的桌面和窄屏图。保留组件原有排版和宽高比，只在外面加日出配色边框。图中没有个人工作区数据。
+
+The screenshots show the local development build. Some features may be ahead of the public release. The compression chart uses a measured offline run. Other scenes use sample data in real UI components, including a staged conversation and synthetic market data. The assistant and finance views pair related components for illustration.
+
+| 首页场景 | 界面与内容 | 桌面 / 窄屏取景（CSS 像素） |
+| --- | --- | --- |
+| 多 Agent 协作 · `canvas` | 团队组织画布，两个平行任务交给同一位评审员 | 880 × 460 / 400 × 560 |
+| 个人助理 · `assistant` | `ConversationView` 与 `LauncherTeamMonitor` 并排展示，窄屏聚焦项目状态 | 900 × 560 / 400 × 530 |
+| 自我进化 · `evolve` | `AutonomousDetail` 的候选修改示例，停在待批准状态，未实际执行合入 | 840 × 456 / 400 × 534 |
+| 自主科研 · `benchmark` | `ResearchComparison` 读取下方实验的四组结果 | 840 × 542 / 400 × 520 |
+| 编程工作台 · `patch` | `ConversationPatchDiff` 展示示例函数和测试的改动 | 780 × 448 / 400 × 418 |
+| 长期记忆 · `map` | 知识图谱中的芯片功耗主题，窄屏只展示部分关联条目 | 800 × 480 / 400 × 450 |
+| 金融研究 · `finance-chart` | `FinanceStockChart` 的模拟行情与 `FinanceReportEvidenceNotice` 的报告核验提示，分属两项功能 | 880 × 550 / 472 × 510 |
+| 虚拟人 · `companion-scene` | `CompanionSceneWorkspace` 的图书馆场景和示例对话。立绘来自仓库内的 `web/preview/companion-ui-alignment/portrait-cutout-v1.png` 预览素材 | 940 × 710 / 400 × 760 |
+
+本次新增的六组截图基于 `7646239ea`，虚拟人按 1.5 倍取景，其他按 2 倍取景。团队画布和知识图谱沿用下方同日的取景。示例状态和对话不代表实际模型调用、Windows 桌面联调或实盘交易。
+
+<a id="compression"></a>
+
+### 复现无损压缩对比 / Reproduce the compression trial
+
+在包含 `core/research/autonomy/benchmarks.py` 的开发版仓库根目录运行。固定的三份 UTF-8 文本分别压缩、解压核对后，统计压缩总字节数。实验不调用模型或外部数据服务。
+
+Run from a development checkout containing the benchmark module. The benchmark compresses three fixed UTF-8 texts, verifies a lossless round trip, and totals their compressed sizes. The script repeats each trial without calling a model.
+
+```python
+from core.research.autonomy import benchmarks as b
+
+trials = [b.evaluate("compression", name) for name in b.candidates("compression")]
+for trial in trials:
+    assert b.evaluate("compression", trial.candidate) == trial
+    print(trial.candidate, trial.evidence)
+print(b.review("compression", trials))
+```
+
+| Baseline · zlib-6 | zlib-9 | bz2-9 | xz-6 | zlib-1 |
+| ---: | ---: | ---: | ---: | ---: |
+| 926 B | 925 B | 900 B | 880 B | 1,036 B |
+
+## 封面与历史素材
+
 | 文件 | 来源与用途 |
 | --- | --- |
 | `dawn.svg`、`dawn-mobile.svg` | 2027-01-01 原创日出封面。中英文首页共用，窄屏使用单独排版。三个像素角色代表协作的 Agent。 |
@@ -25,7 +68,7 @@
 
 科研演示来自已确认的历史回放展示页，包含研究画布、讨论、资料搜集、内容提炼、图谱、交接、假说与评审修订。它不是当次现场运行，也不代表实验结论或正式比赛验收。配音与字幕为中文。
 
-首页在团队画布下方单独链接历史回放，点击图片可查看画布原图。
+首页在多 Agent 协作章节单独链接历史回放，点击画布可查看原图。
 
 2026 年旧封面复用的角色资产与人物配置相同。角色名称和第三方素材的权利归各自权利人所有；仓库代码许可证不替代素材授权。
 
